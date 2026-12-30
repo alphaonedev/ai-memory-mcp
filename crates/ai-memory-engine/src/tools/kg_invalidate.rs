@@ -55,7 +55,7 @@ impl McpTool for KgInvalidateTool {
         crate::tool_schema::tool_names::MEMORY_KG_INVALIDATE
     }
     fn description() -> &'static str {
-        "Mark a KG link as superseded by setting its valid_until column."
+        "Invalidate KG link."
     }
     fn docs() -> &'static str {
         "Pillar 2 / Stream C: set valid_until on (source_id, target_id, relation). valid_until \

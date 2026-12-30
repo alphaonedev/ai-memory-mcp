@@ -458,7 +458,7 @@ impl McpTool for RoutineFreezeTool {
         crate::tool_schema::tool_names::MEMORY_ROUTINE_FREEZE
     }
     fn description() -> &'static str {
-        "Freeze a routine (draft -> frozen), Ed25519-attested when signing (#1709)."
+        "Freeze routine (attested)."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): freeze a routine into its immutable regulatory-hold form; the frozen template self-signs when a signing keypair is available."
@@ -480,7 +480,7 @@ impl McpTool for RoutineRunTool {
         crate::tool_schema::tool_names::MEMORY_ROUTINE_RUN
     }
     fn description() -> &'static str {
-        "Run a frozen routine — materialise its template into action rows (#1709)."
+        "Run frozen routine template."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): materialise a frozen routine under a concrete argument binding into first-class action+edge rows; a malformed template records the run as failed rather than panicking."
@@ -524,7 +524,7 @@ impl McpTool for RoutineListTool {
         crate::tool_schema::tool_names::MEMORY_ROUTINE_LIST
     }
     fn description() -> &'static str {
-        "List a namespace's routines by state, newest-first (#1709)."
+        "List routines by state."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): list a namespace's routines, optionally narrowed by lifecycle state, newest-first."

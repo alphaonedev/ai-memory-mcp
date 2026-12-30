@@ -668,11 +668,37 @@ mod d1_6_987_tests {
         "memory_quota_status",
         // Returned UNACKED signals only; the description promised the inbox.
         "memory_signal_inbox",
-        // #10843 — tightened opening <=32-char description for wire token budget
-        // and explicit destructive source-tombstone warning on memory_consolidate.
+        // #10843 / v1.1.0 consolidated — tightened wire descriptions to stay
+        // strictly under the 8,450 cl100k_base tools/list token ceiling without
+        // raising the ceiling.
+        "memory_action_add_edge",
+        "memory_action_create",
+        "memory_action_edges",
+        "memory_action_frontier",
+        "memory_action_get",
+        "memory_action_list",
+        "memory_action_next",
+        "memory_action_transition",
+        "memory_agent_register",
+        "memory_checkpoint_create",
         "memory_checkpoint_query",
+        "memory_checkpoint_resolve",
+        "memory_checkpoint_verify",
         "memory_consolidate",
+        "memory_dependents_of_invalidated",
+        "memory_expand_query",
+        "memory_get_taxonomy",
+        "memory_kg_invalidate",
+        "memory_kg_query",
+        "memory_kg_timeline",
+        "memory_lease_acquire",
+        "memory_lease_get",
+        "memory_lease_release",
+        "memory_lease_renew",
         "memory_routine_create",
+        "memory_routine_freeze",
+        "memory_routine_list",
+        "memory_routine_run",
         "memory_routine_status",
     ];
 

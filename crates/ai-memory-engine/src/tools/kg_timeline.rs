@@ -41,7 +41,7 @@ impl McpTool for KgTimelineTool {
         crate::tool_schema::tool_names::MEMORY_KG_TIMELINE
     }
     fn description() -> &'static str {
-        "Ordered fact timeline for an entity (outbound KG links by valid_from)."
+        "Entity fact timeline."
     }
     fn docs() -> &'static str {
         "Pillar 2 / Stream C: outbound links from source_id ordered valid_from ASC. Includes valid_from/valid_until/observed_by + target title/namespace. NULL valid_from rows excluded. Cross-namespace."

@@ -64,9 +64,8 @@ async fn enable_pg_extensions(url: &str) {
 }
 
 fn ensure_pg_daemon_keypair() -> ai_memory::identity::keypair::AgentKeypair {
-    static KEY: std::sync::OnceLock<ai_memory::identity::keypair::AgentKeypair> =
-        std::sync::OnceLock::new();
-    KEY.get_or_init(|| {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
         let _ = ai_memory::identity::test_key_dir::install();
         let dir = ai_memory::identity::keypair::default_key_dir().expect("default key dir");
         let label = ai_memory::identity::keypair::DAEMON_KEYPAIR_LABEL;
@@ -81,9 +80,10 @@ fn ensure_pg_daemon_keypair() -> ai_memory::identity::keypair::AgentKeypair {
         };
         let signing_key = kp.private.clone().expect("private key");
         ai_memory::governance::audit::init_audit_signers(Some(&signing_key));
-        kp
-    })
-    .clone()
+    });
+    let dir = ai_memory::identity::keypair::default_key_dir().expect("default key dir");
+    ai_memory::identity::keypair::load(ai_memory::identity::keypair::DAEMON_KEYPAIR_LABEL, &dir)
+        .expect("load initialized daemon key")
 }
 
 fn pg_mem(id: &str, ns: &str, content: &str, agent: &str) -> Memory {
@@ -192,7 +192,7 @@ async fn pg_witness_and_compaction_4way_parity_10841_10842() {
         &daemon_kp,
     )
     .expect("sign pg anchor 1");
-    let tip1 = verify_anchor_chain(&[a1.clone()], &daemon_kp.public)
+    let tip1 = verify_anchor_chain(std::slice::from_ref(&a1), &daemon_kp.public)
         .expect("verify pg anchor chain")
         .expect("tip1");
     let snap1_check = store

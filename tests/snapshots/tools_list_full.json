@@ -558,7 +558,7 @@
       "name": "memory_smart_load"
     },
     {
-      "description": "Return a hierarchical tree of namespaces with memory counts",
+      "description": "Namespace tree with counts.",
       "inputSchema": {
         "properties": {
           "depth": {
@@ -675,7 +675,7 @@
       "name": "memory_entity_get_by_alias"
     },
     {
-      "description": "Ordered fact timeline for an entity (outbound KG links by valid_from)",
+      "description": "Entity fact timeline.",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -709,7 +709,7 @@
       "name": "memory_kg_timeline"
     },
     {
-      "description": "Mark a KG link as superseded by setting its valid_until column",
+      "description": "Invalidate KG link.",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -751,7 +751,7 @@
       "name": "memory_kg_invalidate"
     },
     {
-      "description": "Outbound KG traversal from a source memory (<=5 hops)",
+      "description": "Traverse outbound KG (<=5 hops).",
       "inputSchema": {
         "properties": {
           "allowed_agents": {
@@ -1312,7 +1312,7 @@
       "name": "memory_replay"
     },
     {
-      "description": "Atomically resolve a superseding",
+      "description": "Atomically supersede memory.",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -1500,7 +1500,7 @@
       "name": "memory_reflection_origin"
     },
     {
-      "description": "List dependents flagged by the L2-3 invalidation walker",
+      "description": "List invalidated dependents.",
       "inputSchema": {
         "properties": {
           "memory_id": {
@@ -1611,7 +1611,7 @@
       "name": "memory_corroborate"
     },
     {
-      "description": "Inspect live per-namespace or per-lineage",
+      "description": "Inspect token/cost rollups.",
       "inputSchema": {
         "properties": {
           "all_namespaces": {
@@ -1774,7 +1774,7 @@
       "name": "memory_share"
     },
     {
-      "description": "Create a coordination action",
+      "description": "Create coordination action.",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -1810,7 +1810,7 @@
       "name": "memory_action_create"
     },
     {
-      "description": "Fetch a coordination action by id (#1709)",
+      "description": "Get action by id.",
       "inputSchema": {
         "properties": {
           "id": {
@@ -1825,7 +1825,7 @@
       "name": "memory_action_get"
     },
     {
-      "description": "State-guarded transition of a coordination action (#1709)",
+      "description": "Transition action state.",
       "inputSchema": {
         "properties": {
           "claimed_by": {
@@ -1858,7 +1858,7 @@
       "name": "memory_action_transition"
     },
     {
-      "description": "List coordination actions by namespace/state (#1709)",
+      "description": "List actions by state.",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -1895,7 +1895,7 @@
       "name": "memory_action_list"
     },
     {
-      "description": "Add a typed DAG edge between two coordination actions (#1709)",
+      "description": "Add action DAG edge.",
       "inputSchema": {
         "properties": {
           "edge_type": {
@@ -1925,7 +1925,7 @@
       "name": "memory_action_add_edge"
     },
     {
-      "description": "List DAG edges for a coordination action (#1709)",
+      "description": "List action DAG edges.",
       "inputSchema": {
         "properties": {
           "id": {
@@ -1940,7 +1940,7 @@
       "name": "memory_action_edges"
     },
     {
-      "description": "Rank the UNBLOCKED",
+      "description": "Rank unblocked action frontier.",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -1962,7 +1962,7 @@
       "name": "memory_action_frontier"
     },
     {
-      "description": "Return the top UNBLOCKED",
+      "description": "Get next unblocked action.",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -1983,7 +1983,7 @@
       "name": "memory_action_next"
     },
     {
-      "description": "Acquire a single-holder lease",
+      "description": "Acquire action lease.",
       "inputSchema": {
         "properties": {
           "action_id": {
@@ -2009,7 +2009,7 @@
       "name": "memory_lease_acquire"
     },
     {
-      "description": "Heartbeat-renew an owned lease",
+      "description": "Renew owned action lease.",
       "inputSchema": {
         "properties": {
           "action_id": {
@@ -2035,7 +2035,7 @@
       "name": "memory_lease_renew"
     },
     {
-      "description": "Release an owned lease on a coordination action (#1709)",
+      "description": "Release action lease.",
       "inputSchema": {
         "properties": {
           "action_id": {
@@ -2054,7 +2054,7 @@
       "name": "memory_lease_release"
     },
     {
-      "description": "Read the lease on a coordination action (#1709)",
+      "description": "Get action lease.",
       "inputSchema": {
         "properties": {
           "action_id": {
@@ -2214,7 +2214,7 @@
       "name": "memory_signal_ack"
     },
     {
-      "description": "Create a pending",
+      "description": "Create checkpoint or anchor.",
       "inputSchema": {
         "properties": {
           "compaction_snapshot": {},
@@ -2263,7 +2263,7 @@
       "name": "memory_checkpoint_create"
     },
     {
-      "description": "Resolve a checkpoint",
+      "description": "Resolve checkpoint (attested).",
       "inputSchema": {
         "properties": {
           "id": {
@@ -2371,7 +2371,7 @@
       "name": "memory_checkpoint_query"
     },
     {
-      "description": "Fetch a checkpoint by id and verify its attested resolution (#1709)",
+      "description": "Verify checkpoint resolution.",
       "inputSchema": {
         "properties": {
           "id": {
@@ -2414,7 +2414,7 @@
       "name": "memory_routine_create"
     },
     {
-      "description": "Freeze a routine (draft ->",
+      "description": "Freeze routine (attested).",
       "inputSchema": {
         "properties": {
           "id": {
@@ -2429,7 +2429,7 @@
       "name": "memory_routine_freeze"
     },
     {
-      "description": "Run a frozen routine —",
+      "description": "Run frozen routine template.",
       "inputSchema": {
         "properties": {
           "arguments": {},
@@ -2475,7 +2475,7 @@
       "name": "memory_routine_status"
     },
     {
-      "description": "List a namespace's routines by state, newest-first (#1709)",
+      "description": "List routines by state.",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -2666,7 +2666,7 @@
       "name": "memory_capture_turn"
     },
     {
-      "description": "LLM-expand a search query into related terms (smart/autonomous tier)",
+      "description": "LLM-expand search query.",
       "inputSchema": {
         "properties": {
           "query": {
@@ -3035,7 +3035,7 @@
       "name": "memory_pending_reject"
     },
     {
-      "description": "Register an agent in the reserved _agents namespace",
+      "description": "Register agent in _agents.",
       "inputSchema": {
         "properties": {
           "agent_id": {

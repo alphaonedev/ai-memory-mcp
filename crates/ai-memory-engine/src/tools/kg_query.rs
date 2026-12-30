@@ -62,7 +62,7 @@ impl McpTool for KgQueryTool {
         crate::tool_schema::tool_names::MEMORY_KG_QUERY
     }
     fn description() -> &'static str {
-        "Outbound KG traversal from a source memory (<=5 hops)."
+        "Traverse outbound KG (<=5 hops)."
     }
     fn docs() -> &'static str {
         "Pillar 2 / Stream C: BFS/CTE traversal with cycle detection. Each row carries valid_from/valid_until/observed_by + target title/namespace. Filters chain across every hop. max_depth ceiling 5."

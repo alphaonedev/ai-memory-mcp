@@ -47,10 +47,10 @@ impl McpTool for ResolveTool {
         crate::tool_schema::tool_names::MEMORY_RESOLVE
     }
     fn description() -> &'static str {
-        "Atomically resolve a superseding memory pair (link + demote/archive loser + refresh winner TTL)."
+        "Atomically supersede memory."
     }
     fn docs() -> &'static str {
-        "Atomic single-transaction supersede. Inserts winner_id --supersedes--> loser_id, applies mode ('demote' sets priority=1, confidence=0.1; 'archive' snapshots edges into archived_memory_links, archives loser with archive_reason='superseded', and deletes live loser row), and extends winner TTL. Enforces caller ownership on both endpoints (#1786/#1929)."
+        "Atomic supersede: links winner_id->loser_id, applies mode ('demote' sets priority=1/confidence=0.1; 'archive' moves loser + edges to archive), refreshes winner TTL. Owner-gated (#1786/#1929)."
     }
     fn input_schema() -> Value {
         crate::tool_schema::input_schema_for::<ResolveRequest>()

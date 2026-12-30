@@ -11,7 +11,7 @@ layout: doc
 >
 > **It is not a parity backend, and this guide does not claim it is.** At
 > v1.0.5 postgres serves **95 of the 104** unique production HTTP paths
-> (`109` of `117` route registrations);
+> (`109` of `118` route registrations);
 > the other **8 return `501 NOT IMPLEMENTED`**, and the **stdio MCP path
 > is SQLite-only** (`ai-memory mcp` always opens a local rusqlite
 > connection, so a postgres deployment serves MCP clients through the
@@ -713,7 +713,7 @@ The eight remaining sqlite-only surfaces land here.
 > standard endpoints" — the 501 being merely a safety net for unknown
 > or future routes. That OVERSTATED the delivered surface and is
 > **RETRACTED**. The measured, gate-pinned inventory is **94
-> pg-supported unique paths, 8 fully-501 paths, 103 unique paths
+> pg-supported unique paths, 8 fully-501 paths, 104 unique paths
 > total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 96` /
 > `EXPECTED_FULLY_501_PATHS = 8` / `EXPECTED_TOTAL_UNIQUE_PATHS = 104`,
 > `tests/pg_supported_route_inventory_gate_2799.rs`), and the

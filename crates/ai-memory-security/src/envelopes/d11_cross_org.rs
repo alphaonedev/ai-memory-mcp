@@ -24,13 +24,15 @@
 //! [6] suite_tag                          (uint; advisory only per §2.4)
 //! ```
 
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey};
 
 use ai_memory_core::models::sovereign_class::ClassificationLevel;
 
 use crate::envelopes::decode::{CborReader, EnvelopeDecodeError};
 use crate::identity::cbor_array::{CROSS_ORG_AGREEMENT_V1_DOMAIN, CborItem, encode};
-use crate::identity::suite::{SuiteError, SuiteId, verify_suite_binding};
+use crate::identity::suite::{
+    SuiteError, SuiteId, SuiteVerifyError, verifier_for_suite, verify_suite_binding,
+};
 
 /// Fixed element count for `ai-memory/cross-org-agreement/v1`.
 pub const CROSS_ORG_AGREEMENT_V1_ELEMENTS: usize = 7;
@@ -233,24 +235,14 @@ fn verify_one_operator(
         .ok_or(CrossOrgAgreementError::OperatorNotEnrolled)?;
     // Enrolled suite is sole authority; cross-check both record and op tags.
     verify_suite_binding(entry.enrolled_suite, record_suite_tag)?;
-    verify_suite_binding(entry.enrolled_suite, op.suite_tag)?;
-    match entry.enrolled_suite {
-        SuiteId::Ed25519Sha256 => {
-            let pk_arr: [u8; ed25519_dalek::PUBLIC_KEY_LENGTH] = op
-                .pubkey
-                .try_into()
-                .map_err(|_| CrossOrgAgreementError::MalformedPublicKey)?;
-            let vk = VerifyingKey::from_bytes(&pk_arr)
-                .map_err(|_| CrossOrgAgreementError::MalformedPublicKey)?;
-            let sig_arr: [u8; ed25519_dalek::SIGNATURE_LENGTH] = op
-                .signature
-                .try_into()
-                .map_err(|_| CrossOrgAgreementError::MalformedSignature)?;
-            let sig = Signature::from_bytes(&sig_arr);
-            vk.verify_strict(preimage, &sig)
-                .map_err(|_| CrossOrgAgreementError::SignatureInvalid)
-        }
-    }
+    verifier_for_suite(entry.enrolled_suite)
+        .verify(op.suite_tag, op.pubkey, preimage, op.signature)
+        .map_err(|err| match err {
+            SuiteVerifyError::Suite(e) => CrossOrgAgreementError::Suite(e),
+            SuiteVerifyError::MalformedPublicKey => CrossOrgAgreementError::MalformedPublicKey,
+            SuiteVerifyError::MalformedSignature => CrossOrgAgreementError::MalformedSignature,
+            SuiteVerifyError::SignatureInvalid => CrossOrgAgreementError::SignatureInvalid,
+        })
 }
 
 /// Verify a `D11` cross-org agreement signed by **dual distinct enrolled

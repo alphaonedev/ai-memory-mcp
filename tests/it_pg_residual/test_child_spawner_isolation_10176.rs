@@ -701,6 +701,10 @@ const OTHER_CRATES: &[(&str, &str)] = &[
         "load-test package; drives a running server over the network",
     ),
     (
+        "sdk/rust",
+        "standalone Rust client SDK package (#10813 A2A 1.0 + HTTP client), not linked into ai-memory",
+    ),
+    (
         "tools/auto-link-detector",
         "standalone tool package, not linked into ai-memory",
     ),

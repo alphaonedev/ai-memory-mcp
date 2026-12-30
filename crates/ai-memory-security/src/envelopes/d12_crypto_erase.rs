@@ -27,11 +27,13 @@
 //! [8] recorded_at                         (text; RFC3339)
 //! ```
 
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey};
 
 use crate::envelopes::decode::{CborReader, EnvelopeDecodeError};
 use crate::identity::cbor_array::{CRYPTO_ERASE_RECEIPT_V1_DOMAIN, CborItem, encode};
-use crate::identity::suite::{SuiteError, SuiteId, verify_suite_binding};
+use crate::identity::suite::{
+    SuiteError, SuiteId, SuiteVerifyError, verifier_for_suite, verify_suite_binding,
+};
 
 /// Fixed element count for `ai-memory/crypto-erase-receipt/v1`.
 pub const CRYPTO_ERASE_RECEIPT_V1_ELEMENTS: usize = 9;
@@ -237,21 +239,19 @@ pub fn verify_crypto_erase_receipt_v1(
     if !r.key_destroyed {
         return Err(CryptoEraseReceiptError::KeyNotDestroyed);
     }
-    match enrolled_suite {
-        SuiteId::Ed25519Sha256 => {
-            let pk_arr: [u8; ed25519_dalek::PUBLIC_KEY_LENGTH] = peer_pubkey
-                .try_into()
-                .map_err(|_| CryptoEraseReceiptError::MalformedPublicKey)?;
-            let vk = VerifyingKey::from_bytes(&pk_arr)
-                .map_err(|_| CryptoEraseReceiptError::MalformedPublicKey)?;
-            let sig_arr: [u8; ed25519_dalek::SIGNATURE_LENGTH] = signature
-                .try_into()
-                .map_err(|_| CryptoEraseReceiptError::MalformedSignature)?;
-            let sig = Signature::from_bytes(&sig_arr);
-            vk.verify_strict(&canonical_cbor_crypto_erase_receipt_v1(r), &sig)
-                .map_err(|_| CryptoEraseReceiptError::SignatureInvalid)
-        }
-    }
+    verifier_for_suite(enrolled_suite)
+        .verify(
+            r.suite_tag,
+            peer_pubkey,
+            &canonical_cbor_crypto_erase_receipt_v1(r),
+            signature,
+        )
+        .map_err(|err| match err {
+            SuiteVerifyError::Suite(e) => CryptoEraseReceiptError::Suite(e),
+            SuiteVerifyError::MalformedPublicKey => CryptoEraseReceiptError::MalformedPublicKey,
+            SuiteVerifyError::MalformedSignature => CryptoEraseReceiptError::MalformedSignature,
+            SuiteVerifyError::SignatureInvalid => CryptoEraseReceiptError::SignatureInvalid,
+        })
 }
 
 #[cfg(test)]

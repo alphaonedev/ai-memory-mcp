@@ -4,7 +4,7 @@
 #   default        — local dev, fail-fast off, surface flakes
 #   macos          — local macOS dev (alias of default with retries=1)
 #   ci             — CI (every platform), retries=0, one PASS/FAIL line per test
-#   ci-pg-pool     — CI Linux enterprise-fed PgTestPool (N=10 slots, #10749 Phase 2.3)
+#   ci-pg-pool     — CI Linux enterprise-fed PgTestPool (N=6 slots, #10749 Phase 2.3)
 #   ci-pg-pool-macos — CI macOS enterprise-fed PgTestPool (N=6 slots, #10749 Phase 2.3)
 #
 # Usage:
@@ -64,7 +64,7 @@ test-threads = "num-cpus"
 # (pinned by scripts/ci/tests/test_nextest_config_7259.py).
 [test-groups]
 pg-lib-serial = { max-threads = 1 }
-pg-pool = { max-threads = 10 }
+pg-pool = { max-threads = 6 }
 pg-pool-macos = { max-threads = 6 }
 g11-detector = { max-threads = 1 }
 

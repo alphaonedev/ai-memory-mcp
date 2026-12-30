@@ -518,7 +518,7 @@
       "name": "memory_smart_load"
     },
     {
-      "description": "Return a hierarchical tree of namespaces with memory counts",
+      "description": "Namespace tree with counts.",
       "inputSchema": {
         "properties": {
           "depth": {
@@ -603,7 +603,7 @@
       "name": "memory_entity_get_by_alias"
     },
     {
-      "description": "Ordered fact timeline for an entity (outbound KG links by valid_from)",
+      "description": "Entity fact timeline.",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -637,7 +637,7 @@
       "name": "memory_kg_timeline"
     },
     {
-      "description": "Mark a KG link as superseded by setting its valid_until column",
+      "description": "Invalidate KG link.",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -679,7 +679,7 @@
       "name": "memory_kg_invalidate"
     },
     {
-      "description": "Outbound KG traversal from a source memory (<=5 hops)",
+      "description": "Traverse outbound KG (<=5 hops).",
       "inputSchema": {
         "properties": {
           "allowed_agents": {
@@ -972,7 +972,7 @@
       "name": "memory_replay"
     },
     {
-      "description": "Atomically resolve a superseding",
+      "description": "Atomically supersede memory.",
       "inputSchema": {
         "properties": {
           "agent_id": {

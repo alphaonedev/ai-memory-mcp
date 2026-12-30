@@ -56,18 +56,13 @@ impl McpTool for CostTool {
     }
 
     fn description() -> &'static str {
-        "Inspect live per-namespace or per-lineage token/cost rollups and optional LLM spend attribution (read-only)."
+        "Inspect token/cost rollups."
     }
 
     fn docs() -> &'static str {
-        "#3323 (G-12) read-only cost observability. Pass `namespace` for one namespace rollup, \
-         `lineage_id` (with optional `max_depth` 1..=5) for a root + provenance-descendants \
-         cascade rollup, or `all_namespaces: true` (default when no selector is passed) for all \
-         metered namespaces ordered most-expensive first. Reports deterministic cl100k content-token \
-         metering (`tokens_written`, `tokens_recalled`, `micro_usd`, `usd`) plus optional \
-         caller-reported LLM spend attribution (`model`, `estimated_usd_micros`) when attached in \
-         memory metadata. Recall tokens/cost derive from recall_observations; recall never mutates \
-         token_cost_counters (#1953). Pure read — stays live under record-stop."
+        "#3323 (G-12) read-only cost rollup by `namespace`, `lineage_id` (`max_depth` 1..=5), or \
+         `all_namespaces: true` (default). Reports cl100k token/micro-USD totals + optional \
+         metadata LLM spend. Pure read (#1953); live under record-stop."
     }
 
     fn input_schema() -> Value {

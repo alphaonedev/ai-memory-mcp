@@ -588,17 +588,11 @@ impl McpTool for GcTool {
         "GC expired memories; archives first when enabled."
     }
     fn docs() -> &'static str {
-        "GC expired memories. Archives first when archive_on_gc is on (default); with it OFF \
-         this is a PERMANENT hard-delete + crypto-erase with no recoverable copy. #3171: the \
-         response carries `archived` so a caller can tell a recoverable move from an \
-         unrecoverable erase — do not infer it from the tool name. The sweep is \
-         SUBSTRATE-WIDE (every namespace, every owner). A real sweep is GATED (#3204): K9 \
-         permission rules, delete-governance refuse on a destructive (non-archiving) sweep \
-         when any reapable namespace is non-Any, and a forensic allow row before the write. \
-         dry_run is a count-only preview and stays ungated. Also prunes the \
-         recall_observations ledger and expired signals. Per #3161 an ARCHIVING sweep \
-         snapshots link edges into archived_memory_links; memory_archive_restore re-inserts \
-         them. A HARD (archive=false) sweep is irreversible by design."
+        "GC expired memories substrate-wide. Archives first (snapshotting edges into \
+         archived_memory_links, #3161) when archive_on_gc is on (default); otherwise irreversible \
+         hard-delete + crypto-erase (response `archived` reports disposition, #3171). Live sweeps \
+         enforce K9 + delete-governance + forensic log (#3204); dry_run previews ungated. Also \
+         prunes recall_observations and expired signals."
     }
     fn input_schema() -> Value {
         crate::tool_schema::input_schema_for::<GcRequest>()

@@ -206,6 +206,11 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                 ),
                 ("falsifiers", Some("[]"), "[]"),
                 ("payload_encoding", Some("utf8_text"), "utf8_text"),
+                (
+                    "payload_blake3_digest",
+                    Some("\\x2222222222222222222222222222222222222222222222222222222222222222"),
+                    "\\x2222222222222222222222222222222222222222222222222222222222222222",
+                ),
                 ("sovereign_class", Some("internal"), "internal"),
                 ("verifier_kind", Some("2"), "2"),
                 ("verifier_model_family", Some("gemini"), "gemini"),

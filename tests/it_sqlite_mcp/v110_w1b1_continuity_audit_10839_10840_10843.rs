@@ -63,6 +63,8 @@ fn make_mem(
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -418,6 +420,27 @@ fn issue_10840_corroboration_source_uri_dedup_sqlite() {
     );
     claim.source_uri = Some("https://docs.example.com/launch-plan/".to_string());
     db::insert(&conn, &claim).expect("insert claim");
+    // CV-B1 / M-13: enroll operator-signed model attestations for distinct
+    // model families so independent writers earn non-zero corroboration weight.
+    for (agent, provider, model_ref, family) in [
+        ("ai:author", "anthropic", "claude-sonnet-4", "claude"),
+        ("ai:bot-1", "anthropic", "claude-sonnet-4", "claude"),
+        ("ai:bot-2", "anthropic", "claude-sonnet-4", "claude"),
+        ("ai:bot-3", "anthropic", "claude-sonnet-4", "claude"),
+        ("ai:bot-4", "openai", "gpt-5", "gpt"),
+        ("ai:bot-5", "google", "gemini-2.5-pro", "gemini"),
+        ("ai:bot-6", "google", "gemini-2.5-pro", "gemini"),
+    ] {
+        ai_memory::storage::model_attest::enroll_operator_signed(
+            &conn,
+            provider,
+            model_ref,
+            family,
+            agent,
+            format!("sig-{agent}").as_bytes(),
+        )
+        .expect("enroll model attestation");
+    }
     let policy = ResolvedCorroborationConfig::default();
 
     // 3 bots citing canonical variants of the SAME source_uri as the claim ->

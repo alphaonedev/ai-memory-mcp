@@ -55,7 +55,7 @@ impl McpTool for ExpandQueryTool {
         crate::tool_schema::tool_names::MEMORY_EXPAND_QUERY
     }
     fn description() -> &'static str {
-        "LLM-expand a search query into related terms (smart/autonomous tier)."
+        "LLM-expand search query."
     }
     fn docs() -> &'static str {
         "LLM query expansion. Smart/autonomous tier."

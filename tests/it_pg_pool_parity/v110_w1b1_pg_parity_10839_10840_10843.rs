@@ -61,6 +61,8 @@ fn pg_mem(
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -224,6 +226,34 @@ async fn pg_10840_corroboration_source_uri_dedup_parity() {
     );
     claim.source_uri = Some("https://docs.example.com/pg-freeze/".to_string());
     store.store(&author, &claim).await.expect("store claim");
+    // CV-B1 / M-13: enroll operator-signed model attestations so distinct
+    // model-family corroborators earn non-zero weight under anti-echo rules.
+    let now_enroll = chrono::Utc::now().to_rfc3339();
+    for (agent, provider, model_ref, family) in [
+        ("ai:author", "anthropic", "claude-sonnet-4", "claude"),
+        ("ai:pg-bot-1", "anthropic", "claude-sonnet-4", "claude"),
+        ("ai:pg-bot-2", "anthropic", "claude-sonnet-4", "claude"),
+        ("ai:pg-bot-3", "anthropic", "claude-sonnet-4", "claude"),
+        ("ai:pg-bot-4", "openai", "gpt-5", "gpt"),
+        ("ai:pg-bot-5", "google", "gemini-2.5-pro", "gemini"),
+    ] {
+        sqlx::query(
+            "INSERT INTO model_attestations \
+             (id, provider, model_ref, model_digest, model_family, attest_level, agent_id, signature, created_at) \
+             VALUES ($1, $2, $3, NULL, $4, 'operator_signed', $5, $6, $7) \
+             ON CONFLICT (provider, model_ref, model_family, agent_id) DO NOTHING",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(provider)
+        .bind(model_ref)
+        .bind(family)
+        .bind(agent)
+        .bind(format!("sig-{agent}").into_bytes())
+        .bind(&now_enroll)
+        .execute(store.pool())
+        .await
+        .expect("enroll pg model attestation");
+    }
 
     for (bot, uri) in [
         (

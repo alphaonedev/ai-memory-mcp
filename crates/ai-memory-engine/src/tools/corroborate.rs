@@ -58,7 +58,9 @@ impl McpTool for CorroborateTool {
         "Record multi-writer corroboration on a memory and advance asserted -> corroborated -> established."
     }
     fn docs() -> &'static str {
-        "#10646 G-03b. Rejects self-corroboration and duplicate writers; applies same-model-family discount so monoculture echo cannot reach established; promotes to corroborated at required_corroboration distinct writers and established with >=2 distinct model families or operator endorsement. Record-stop gated; appends signed memory.corroborated event."
+        "#10646 G-03b / CV-B1. Rejects self/duplicate writers; anti-echo collapses same-family \
+         weight; promotes to corroborated at required_corroboration writers and established at >=2 \
+         attested model families or operator endorsement. Record-stop gated; signs audit event."
     }
     fn input_schema() -> Value {
         crate::tool_schema::input_schema_for::<CorroborateRequest>()

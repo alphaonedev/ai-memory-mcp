@@ -63,9 +63,8 @@ fn seed_memory(conn: &rusqlite::Connection, id: &str, ns: &str, content: &str) {
 }
 
 fn ensure_daemon_keypair() -> ai_memory::identity::keypair::AgentKeypair {
-    static KEY: std::sync::OnceLock<ai_memory::identity::keypair::AgentKeypair> =
-        std::sync::OnceLock::new();
-    KEY.get_or_init(|| {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
         let _ = ai_memory::identity::test_key_dir::install();
         let dir = ai_memory::identity::keypair::default_key_dir().expect("default key dir");
         let label = ai_memory::identity::keypair::DAEMON_KEYPAIR_LABEL;
@@ -80,9 +79,10 @@ fn ensure_daemon_keypair() -> ai_memory::identity::keypair::AgentKeypair {
         };
         let signing_key = kp.private.clone().expect("private key");
         ai_memory::governance::audit::init_audit_signers(Some(&signing_key));
-        kp
-    })
-    .clone()
+    });
+    let dir = ai_memory::identity::keypair::default_key_dir().expect("default key dir");
+    ai_memory::identity::keypair::load(ai_memory::identity::keypair::DAEMON_KEYPAIR_LABEL, &dir)
+        .expect("load initialized daemon key")
 }
 
 #[tokio::test]
@@ -452,7 +452,7 @@ fn compaction_anchor_roundtrip_and_4way_continuity_verdict_sqlite_10842() {
                 "session_id": "sess-w1b2-1",
                 "thread_id": "thread-alpha",
                 "exact_ids": ["mem-intact", "PR-10842"],
-                "paths": ["src/cli/witness.rs"],
+                "paths": ["docs/operations/witness-push.md"],
                 "decisions": ["zero schema migration bump"],
                 "approvals": ["operator approved v1.1.0"],
                 "active_limits": ["tools/list <= 8450"],
@@ -495,7 +495,10 @@ fn compaction_anchor_roundtrip_and_4way_continuity_verdict_sqlite_10842() {
     assert_eq!(restore["fail_closed"], false);
     assert_eq!(restore["can_advance_cursor"], true);
     assert_eq!(restore["snapshot"]["session_id"], "sess-w1b2-1");
-    assert_eq!(restore["snapshot"]["paths"][0], "src/cli/witness.rs");
+    assert_eq!(
+        restore["snapshot"]["paths"][0],
+        "docs/operations/witness-push.md"
+    );
     assert_eq!(
         restore["snapshot"]["active_limits"][0],
         "tools/list <= 8450"

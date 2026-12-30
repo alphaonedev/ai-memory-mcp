@@ -39,7 +39,7 @@ impl McpTool for GetTaxonomyTool {
         crate::tool_schema::tool_names::MEMORY_GET_TAXONOMY
     }
     fn description() -> &'static str {
-        "Return a hierarchical tree of namespaces with memory counts."
+        "Namespace tree with counts."
     }
     fn docs() -> &'static str {
         "Pillar 1 / Stream A: namespace tree (live rows only). Each node has count + subtree_count. Response includes total_count and truncated flag."

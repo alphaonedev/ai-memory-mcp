@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import http.server
+import importlib.util
 import ipaddress
 import json
 import math
@@ -136,18 +137,41 @@ def summarize(tier: str, samples_ms: Sequence[float], budget_ms: float | None = 
     return report
 
 
+def _load_workflow_annotation():
+    path = os.path.normpath(
+        os.path.join(os.path.dirname(os.path.realpath(__file__)), "../ci/workflow_annotation.py")
+    )
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        return loaded
+    spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("workflow_annotation.py not found")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    sys.modules["workflow_annotation"] = module
+    return module
+
+
+wa = _load_workflow_annotation()
+
+
 def _read_key_file(path: str) -> str:
     p = Path(path)
     st = os.lstat(p)
     if stat.S_ISLNK(st.st_mode):
-        raise SystemExit(f"error: api key file must not be a symlink: {path}")
+        wa.err(f"error: api key file must not be a symlink: {path}")
+        raise SystemExit(2)
     if not stat.S_ISREG(st.st_mode):
-        raise SystemExit(f"error: api key file must be a regular file: {path}")
+        wa.err(f"error: api key file must be a regular file: {path}")
+        raise SystemExit(2)
     if (st.st_mode & 0o077) != 0:
-        raise SystemExit(f"error: api key file must have mode 0600 or stricter: {path}")
+        wa.err(f"error: api key file must have mode 0600 or stricter: {path}")
+        raise SystemExit(2)
     data = p.read_text(encoding="utf-8").strip()
     if not data:
-        raise SystemExit(f"error: api key file is empty: {path}")
+        wa.err(f"error: api key file is empty: {path}")
+        raise SystemExit(2)
     return data
 
 
@@ -271,7 +295,12 @@ def run_tier2_grpc_test() -> int:
         "--", "a2a_http::grpc::tests::grpc_roundtrip_cross_tier_push_isolation_attestation_and_sub10ms_p99",
         "--nocapture",
     ]
-    return subprocess.call(cmd, cwd=repo_root)
+    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+    if proc.stdout:
+        wa.out(proc.stdout, end="")
+    if proc.stderr:
+        wa.err(proc.stderr, end="")
+    return proc.returncode
 
 
 def _run_security_self_checks() -> None:
@@ -418,11 +447,10 @@ def run_self_test() -> int:
         server.shutdown()
         server.server_close()
 
-    print(json.dumps(report, indent=2))
+    wa.out(json.dumps(report, indent=2))
     if not report["within_budget"]:
-        print(
+        wa.err(
             f"FAIL: local SSE push p99 {report['p99_ms']}ms >= {LOCAL_PUSH_P99_BUDGET_MS}ms",
-            file=sys.stderr,
         )
         return 1
     return 0
@@ -456,13 +484,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             warmup=args.warmup,
             ca_cert=args.ca_cert,
         )
-        print(json.dumps(report, indent=2))
+        wa.out(json.dumps(report, indent=2))
         return 0 if report.get("within_budget", True) else 1
     if args.tier == "3":
         if not args.wan_url:
             parser.error("--wan-url required for tier 3")
         report = bench_tier3_wan(args.wan_url, samples=args.samples, ca_cert=args.ca_cert)
-        print(json.dumps(report, indent=2))
+        wa.out(json.dumps(report, indent=2))
         return 0
     parser.print_help()
     return 2
