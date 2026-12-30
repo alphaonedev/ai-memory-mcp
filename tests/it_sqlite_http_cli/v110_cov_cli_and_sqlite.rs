@@ -5,12 +5,12 @@
 //! `#10521`, `#10765`, `#10806`).
 //!
 //! Exercises:
-//! - `src/cli/witness.rs` (push/verify file, dir, HTTPS TLS loopback sink, state file, errors, human & JSON)
-//! - `src/cli/commands/a2a.rs` (`send`, `inbox`, `watch` SSE, `ack`, `card` public/JWS/extended)
-//! - `src/cli/keys.rs` (`init`, `status`, `recover`, `rotate-recovery`, `prune`)
-//! - `src/cli/init.rs` (`workstation`, `team`, `enterprise-fed`, `--force-config`, human & JSON)
-//! - `src/cli/audit/ceremony.rs` (`audit re-anchor` validation, sqlite empty/no-custody, ambiguous target)
-//! - `crates/ai-memory-mcp/src/tools/v110_surfaces/handlers.rs` (exhaustive error & happy arms)
+//! - `cli::witness.rs` (push/verify file, dir, HTTPS TLS loopback sink, state file, errors, human & JSON)
+//! - `cli::commands/a2a.rs` (`send`, `inbox`, `watch` SSE, `ack`, `card` public/JWS/extended)
+//! - `cli::keys.rs` (`init`, `status`, `recover`, `rotate-recovery`, `prune`)
+//! - `cli::init.rs` (`workstation`, `team`, `enterprise-fed`, `--force-config`, human & JSON)
+//! - `cli::audit/ceremony.rs` (`audit re-anchor` validation, sqlite empty/no-custody, ambiguous target)
+//! - `ai_memory_mcp::tools/v110_surfaces/handlers.rs` (exhaustive error & happy arms)
 
 use std::path::Path;
 use std::sync::Arc;
@@ -237,8 +237,7 @@ async fn cov_cli_witness_push_and_verify_full_surface() {
 
     // 2. Empty signed_events chain refused on push.
     let empty_db = dir.path().join("empty_chain.db");
-    let _c_empty = db::open(&empty_db).expect("open empty");
-    drop(_c_empty);
+    drop(db::open(&empty_db).expect("open empty"));
     {
         let mut out = CliOutput::from_std(&mut out_buf, &mut err_buf);
         let push_empty = WitnessArgs {
@@ -938,8 +937,7 @@ fn cov_cli_keys_init_audit_ceremony_and_mcp_v110() {
             .expect("chmod 0700");
     }
     let keys_db = dir.path().join("keys_cov.db");
-    let _kconn = db::open(&keys_db).expect("open keys db");
-    drop(_kconn);
+    drop(db::open(&keys_db).expect("open keys db"));
     let rec_out = dir.path().join("recovery.priv");
     let new_rec_out = dir.path().join("recovery-v2.priv");
 
@@ -1097,8 +1095,7 @@ fn cov_cli_keys_init_audit_ceremony_and_mcp_v110() {
 
     // 3. cli::audit::ceremony::run_re_anchor edge cases (unknown suite, ambiguous sqlite url, unrecognised url, empty chain).
     let reanchor_db = dir.path().join("reanchor_cov.db");
-    let _rc = db::open(&reanchor_db).expect("open reanchor db");
-    drop(_rc);
+    drop(db::open(&reanchor_db).expect("open reanchor db"));
     let other_db = dir.path().join("other_reanchor.db");
     {
         let mut stdout = Vec::new();
@@ -1487,7 +1484,7 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
                 7200
             )
             .await,
-        Err(StoreError::NotFound { .. }) | Err(StoreError::PermissionDenied { .. })
+        Err(StoreError::NotFound { .. } | StoreError::PermissionDenied { .. })
     ));
     assert!(matches!(
         sstore
@@ -1560,7 +1557,7 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
         session_id: "sess-sq".into(),
         thread_id: Some("thr-sq".into()),
         exact_ids: vec!["cp-m1".into(), "cp-m2".into()],
-        paths: vec!["src/main.rs".into()],
+        paths: vec!["app/main.rs".into()],
         decisions: vec!["keep".into()],
         approvals: vec!["ok".into()],
         active_limits: vec!["100".into()],
@@ -1684,7 +1681,7 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
         .expect("sq witness snap");
     assert!(snap.chain_head_seq >= created.chain_head_seq);
 
-    // 3. CLI `quarantine` (`src/cli/quarantine.rs`) + `swarm-rewind` (`src/cli/commands/swarm_rewind.rs`)
+    // 3. CLI `quarantine` (`cli::quarantine.rs`) + `swarm-rewind` (`cli::commands/swarm_rewind.rs`)
     let q_db = dir.path().join("quarantine_rewind.db");
     {
         let conn = db::open(&q_db).expect("open q_db");
@@ -1740,7 +1737,7 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
             &mut out,
         )
         .expect("quarantine list");
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
     // Quarantine release with wrong --expected-content-hash -> fails closed (#9150)
     {
@@ -1812,7 +1809,7 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
             &mut out,
         )
         .expect("cmd_swarm_rewind");
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
     assert!(
         rewind_dispatch(
@@ -1858,10 +1855,10 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
             &mut out,
         )
         .expect("quarantine release subtree");
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
 
-    // 4. CLI `stop` (`src/cli/stop.rs` — status/engage/freeze_reads/resume, human & JSON)
+    // 4. CLI `stop` (`cli::stop.rs` — status/engage/freeze_reads/resume, human & JSON)
     let stop_db = dir.path().join("stop_cov.db");
     let _ = db::open(&stop_db).expect("init stop db");
     for (status, resume, freeze_reads, json_out) in [
@@ -1896,10 +1893,10 @@ async fn cov_sqlite_resolve_atomic_compaction_quarantine_stop_rewind_and_stream(
         .await
         .expect("cmd_stop");
         assert_eq!(rc, 0);
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
 
-    // 5. A2A SSE stream via HTTP router (`crates/ai-memory-http/src/a2a/stream.rs`)
+    // 5. A2A SSE stream via HTTP router (`ai_memory_http::a2a/stream.rs`)
     {
         use ai_memory::handlers::identity_binding::{EnrolledAgentKeys, api_key_sha256_hex};
         use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
@@ -2036,7 +2033,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
     let app_cfg = AppConfig::default();
     let dir = tempfile::tempdir().expect("tempdir");
 
-    // 1. CLI `undo-edit` (`src/cli/commands/undo_edit.rs` — 42.9% -> ~95%)
+    // 1. CLI `undo-edit` (`cli::commands/undo_edit.rs` — 42.9% -> ~95%)
     let undo_db = dir.path().join("undo_edit_cov.db");
     {
         let conn = db::open(&undo_db).expect("open undo db");
@@ -2079,7 +2076,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
         .await
         .expect("cmd_undo_edit");
         assert_eq!(rc, 0);
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
     // Missing memory -> Err
     {
@@ -2102,7 +2099,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
         );
     }
 
-    // 2. CLI `tls` (`src/cli/tls.rs` — 75.2% -> ~93%): status absent, init, status present, import CA+leaf, status!
+    // 2. CLI `tls` (`cli::tls.rs` — 75.2% -> ~93%): status absent, init, status present, import CA+leaf, status!
     let tls_key_dir = dir.path().join("tls-keys");
     std::fs::create_dir_all(&tls_key_dir).expect("mkdir tls_key_dir");
     #[cfg(unix)]
@@ -2129,7 +2126,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
             &mut out,
         )
         .expect("tls status absent");
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
     for json_out in [false, true] {
         stdout.clear();
@@ -2161,7 +2158,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
             &mut out,
         )
         .expect("tls status after init");
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
 
     // Generate operator CA + leaf cert via rcgen and exercise `tls import` + bad cert refusal!
@@ -2234,7 +2231,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
             &mut out,
         )
         .expect("tls import ok");
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
     for json_out in [false, true] {
         stdout.clear();
@@ -2250,7 +2247,7 @@ async fn cov_cli_undo_edit_and_tls_full_surface() {
             &mut out,
         )
         .expect("tls status imported");
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
 }
 
@@ -2277,7 +2274,7 @@ async fn cov_cli_wave5_model_attest_stop_witness_a2a_stream_and_quarantine() {
             .expect("chmod 700");
     }
 
-    // 1. `src/cli/model_attest.rs` (61% -> ~98%)
+    // 1. `cli::model_attest.rs` (61% -> ~98%)
     let ma_db = dir.path().join("model_attest.db");
     {
         let _conn = db::open(&ma_db).expect("open ma_db");
@@ -2361,10 +2358,10 @@ async fn cov_cli_wave5_model_attest_stop_witness_a2a_stream_and_quarantine() {
             &mut out,
         )
         .expect("model-attest list populated");
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
 
-    // 2. `src/cli/stop.rs` (50% -> ~92%): engage + already-engaged + status + --fleet + resume + already-resumed
+    // 2. `cli::stop.rs` (50% -> ~92%): engage + already-engaged + status + --fleet + resume + already-resumed
     let stop_db = dir.path().join("stop_cov.db");
     {
         let _conn = db::open(&stop_db).expect("open stop_db");
@@ -2406,7 +2403,7 @@ async fn cov_cli_wave5_model_attest_stop_witness_a2a_stream_and_quarantine() {
         assert_eq!(rc, 0);
     }
 
-    // 3. `src/cli/witness.rs` error paths & bearer token validation
+    // 3. `cli::witness.rs` error paths & bearer token validation
     let ctrl_tok = dir.path().join("ctrl.tok");
     write_private_file(&ctrl_tok, b"bad\x07token\n");
     assert!(load_bearer_token(Some(&ctrl_tok)).is_err());
@@ -2471,7 +2468,7 @@ async fn cov_cli_wave5_model_attest_stop_witness_a2a_stream_and_quarantine() {
         );
     }
 
-    // 4. `crates/ai-memory-http/src/a2a/stream.rs`: GET /api/v1/a2a/stream cursor validation + replay SSE
+    // 4. `ai_memory_http::a2a/stream.rs`: GET /api/v1/a2a/stream cursor validation + replay SSE
     {
         let stream_db = dir.path().join("a2a_stream_cov.db");
         {
@@ -2608,14 +2605,13 @@ async fn cov_cli_wave5_model_attest_stop_witness_a2a_stream_and_quarantine() {
             .unwrap();
         assert_eq!(r_ok.status(), StatusCode::OK);
         let mut body_stream = r_ok.into_body();
-        use http_body_util::BodyExt as _;
         let first = tokio::time::timeout(std::time::Duration::from_secs(2), body_stream.frame())
             .await
             .expect("sse replay frame within 2s");
         assert!(first.is_some());
     }
 
-    // 5. `src/cli/quarantine.rs` list (human + json + state filter) + dry-run subtree release
+    // 5. `cli::quarantine.rs` list (human + json + state filter) + dry-run subtree release
     let q_db = dir.path().join("quarantine_cov.db");
     {
         let conn = db::open(&q_db).expect("open q_db");
@@ -2687,7 +2683,7 @@ async fn cov_cli_wave6_agents_links_signals_and_ticks() {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
 
-    // 1. `src/cli/agents/manage.rs`: List empty, Register (with & without caps), List populated, BindChallenge, RevokeSubkeyCert
+    // 1. `cli::agents/manage.rs`: List empty, Register (with & without caps), List populated, BindChallenge, RevokeSubkeyCert
     for json_out in [false, true] {
         stdout.clear();
         stderr.clear();
@@ -2725,7 +2721,7 @@ async fn cov_cli_wave6_agents_links_signals_and_ticks() {
             &mut out,
         )
         .expect("list populated");
-        assert!(!stdout.is_empty());
+        assert_ne!(stdout, "");
     }
     let kp = ai_memory::identity::keypair::generate("ai:w6-a1").expect("gen kp");
     let pk_b64 = URL_SAFE_NO_PAD.encode(kp.public.to_bytes());
@@ -2763,7 +2759,7 @@ async fn cov_cli_wave6_agents_links_signals_and_ticks() {
         .expect("revoke missing cert");
     }
 
-    // 2. `src/cli/links.rs`: bad hex + missing link error
+    // 2. `cli::links.rs`: bad hex + missing link error
     {
         let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
         assert!(
@@ -2808,7 +2804,7 @@ async fn cov_cli_wave6_agents_links_signals_and_ticks() {
         );
     }
 
-    // 3. `src/daemon_runtime_maintenance_tick_10009.rs::sqlite_gc_tick` (None + Some(RetentionDays))
+    // 3. `daemon_runtime_maintenance_tick_10009.rs::sqlite_gc_tick` (None + Some(RetentionDays))
     {
         let conn = db::open(&ag_db).expect("open for gc tick");
         seed_sqlite_mem(&conn, "gc-exp-1", "expired row", "ai:w6-a1");
@@ -2823,7 +2819,7 @@ async fn cov_cli_wave6_agents_links_signals_and_ticks() {
         sqlite_gc_tick(&conn, &ttl, true, Some(ret));
     }
 
-    // 4. `crates/ai-memory-http/src/coordination/signals.rs`: POST /api/v1/signals validation errors + happy SQLite send
+    // 4. `ai_memory_http::coordination/signals.rs`: POST /api/v1/signals validation errors + happy SQLite send
     let sig_db = dir.path().join("signals_cov.db");
     let store: Arc<dyn MemoryStore> =
         Arc::new(ai_memory::store::sqlite::SqliteStore::open(&sig_db).expect("open sig store"));

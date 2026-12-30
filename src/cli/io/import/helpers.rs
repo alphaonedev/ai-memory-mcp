@@ -266,7 +266,7 @@ mod tests {
             write_parents_absent(&absent, &mut out).expect("write_parents_absent");
             write_parents_left_out(&absent, &mut out).expect("write_parents_left_out");
         }
-        assert!(!se.is_empty());
+        assert_ne!(se, "");
 
         let base_args = ImportArgs {
             trust_source: false,

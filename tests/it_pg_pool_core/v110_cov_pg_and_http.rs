@@ -1623,7 +1623,7 @@ async fn cov_pg_compaction_anchor_and_recall_corrections() {
         session_id: "sess-pg-cov".into(),
         thread_id: Some("thread-1".into()),
         exact_ids: vec![id1.clone(), id2.clone()],
-        paths: vec!["src/lib.rs".into()],
+        paths: vec!["app/lib.rs".into()],
         decisions: vec!["use pg19".into()],
         approvals: vec!["op-approved".into()],
         active_limits: vec!["max-100".into()],
@@ -1916,36 +1916,36 @@ async fn cov_pg_forensic_a2a_delivery_age_and_embedding_dim() {
         .expect("pg link");
     }
     let kg_rows = pg.kg_query(&m1, 3).await.expect("kg_query");
-    assert!(!kg_rows.is_empty());
+    assert!(kg_rows.first().is_some());
     let kg_hist = pg
         .kg_query_with_history(&m1, 3, true)
         .await
         .expect("kg_query_with_history");
-    assert!(!kg_hist.is_empty());
+    assert!(kg_hist.first().is_some());
     let kg_cte = pg.kg_query_cte(&m1, 3).await.expect("kg_query_cte");
-    assert!(!kg_cte.is_empty());
+    assert!(kg_cte.first().is_some());
     let tl = pg
         .kg_timeline(&m1, None, None, None)
         .await
         .expect("kg_timeline");
-    assert!(!tl.is_empty());
+    assert!(tl.first().is_some());
     let paths = pg
         .find_paths(&m1, &m3, Some(4), None)
         .await
         .expect("find_paths");
-    assert!(!paths.is_empty());
+    assert!(paths.first().is_some());
     let lin_anc = pg
         .lineage_traverse(&m1, 4, true)
         .await
         .expect("lineage ancestors");
-    assert!(!lin_anc.is_empty());
+    assert!(lin_anc.first().is_some());
     let lin_desc = pg
         .lineage_traverse(&m3, 4, false)
         .await
         .expect("lineage descendants");
-    assert!(!lin_desc.is_empty());
+    assert!(lin_desc.first().is_some());
     let lin_cte = pg.lineage_cte(&m3, 4, false).await.expect("lineage_cte");
-    assert!(!lin_cte.is_empty());
+    assert!(lin_cte.first().is_some());
     let _ = pg
         .lineage_descendants_deep_pg(&m3, 4, true, 3600)
         .await
@@ -2333,7 +2333,7 @@ async fn cov_http_power_bulk_and_pg_swarm_rewind_full_surface() {
         )
         .await
         .expect("pg swarm rewind");
-        assert!(!so.is_empty());
+        assert_ne!(so, "");
     }
 
     pg.close().await;
@@ -2897,7 +2897,7 @@ async fn cov_v110_wave3_surfaces_maint_pending_and_links_full() {
         ai_memory::daemon_runtime::pg_offload_ttl_tick(pg.as_ref()).await;
     }
 
-    // 6. CLI `audit re-anchor` against live PG (`src/cli/audit/ceremony.rs` — +100 prod lines)
+    // 6. CLI `audit re-anchor` against live PG (`cli::audit/ceremony.rs` — +100 prod lines)
     {
         let pg_url = url.clone();
         let sq_p = sqlite_path.clone();
@@ -3757,7 +3757,7 @@ async fn cov_pg_wave5_consensus_v110_skills_payload_stopped_and_witness_pg() {
         .await
         .expect("resume record_stop");
 
-    // 3. `src/cli/witness.rs::load_postgres_db_snapshot`: witness push against live PG 19!
+    // 3. `cli::witness.rs::load_postgres_db_snapshot`: witness push against live PG 19!
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut out = ai_memory::cli::CliOutput::from_std(&mut stdout, &mut stderr);
@@ -4014,14 +4014,14 @@ async fn cov_pg_wave6_connect_boot_maint_ticks_gc_lineage_and_signals() {
         .expect("link chain");
     }
     let anc = pg.lineage_ancestors(&n3, 5).await.expect("ancestors");
-    assert!(!anc.is_empty());
+    assert!(anc.first().is_some());
     let desc = pg.lineage_descendants(&n1, 5).await.expect("descendants");
-    assert!(!desc.is_empty());
+    assert!(desc.first().is_some());
     let kg_rows =
         ai_memory::store::MemoryStoreIntrospectionKg::kg_query(pg.as_ref(), &n3, 3, false)
             .await
             .expect("kg_query");
-    assert!(!kg_rows.is_empty());
+    assert!(kg_rows.first().is_some());
     let _ = ai_memory::store::MemoryStoreIntrospectionKg::kg_query(pg.as_ref(), &n3, 3, true)
         .await
         .expect("kg_query incl inv");
@@ -4033,7 +4033,7 @@ async fn cov_pg_wave6_connect_boot_maint_ticks_gc_lineage_and_signals() {
         .find_paths(&n3, &n1, Some(5), Some(5))
         .await
         .expect("find_paths");
-    assert!(!paths.is_empty());
+    assert!(paths.first().is_some());
     let inv = pg
         .invalidate_link(
             &n3,
