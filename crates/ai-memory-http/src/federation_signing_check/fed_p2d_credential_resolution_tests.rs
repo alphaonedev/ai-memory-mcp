@@ -533,3 +533,124 @@ async fn v2_suite_credential_mldsa87_and_hybrid_resolve_verify_and_refuse_downgr
         "stripping mldsa87= for a Hybrid-enrolled peer MUST be refused fail-closed"
     );
 }
+
+/// H-6 (inbound v1-strip PQC downgrade attack): when the anchor issuer has an
+/// enrolled ML-DSA-87 key in `TrustBundle` (even alongside a classical Ed25519
+/// key!) OR the peer has an enrolled `.mldsa87.pub` key on disk, presenting a
+/// classical v1 `X-Memory-Cred` (without `v2=` prefix) MUST fail closed to
+/// `None` under BOTH `asi_hard = false` and `asi_hard = true` — never accepting
+/// the v1 credential and never falling back to a legacy disk `.pub` key.
+#[test]
+fn inbound_v1_cred_downgrade_refused_when_issuer_or_peer_has_mldsa87_h6() {
+    use super::{ResolvedPeerKey, resolve_peer_key_with_posture};
+    use ai_memory_federation::identity_fed::credential::FederationCredential;
+    use ai_memory_security::identity::mldsa87::{self, MlDsa87Keypair};
+
+    let issuer_ed = fixed_signing_key(81);
+    let issuer_pq = MlDsa87Keypair::generate(TEST_ISSUER_ID).expect("issuer pq");
+    let peer_ed = fixed_signing_key(82);
+
+    // Parallel-PKI TrustBundle: issuer has BOTH Ed25519 AND ML-DSA-87 enrolled.
+    let bundle_dual = TrustBundle::new()
+        .with_trust_domain(TEST_TRUST_DOMAIN)
+        .with_issuer(TEST_ISSUER_ID, issuer_ed.verifying_key())
+        .with_mldsa87_issuer(TEST_ISSUER_ID, issuer_pq.public_bytes().to_vec())
+        .expect("insert pq issuer");
+
+    // Attacker crafts a validly-signed classical v1 credential (no `v2=` prefix).
+    let v1_cred = FederationCredential {
+        subject_agent_id: TEST_PEER_ID.to_string(),
+        subject_pubkey: peer_ed.verifying_key().to_bytes(),
+        issuer_id: TEST_ISSUER_ID.to_string(),
+        trust_domain: TEST_TRUST_DOMAIN.to_string(),
+        not_before: TEST_NOW_UNIX - 60,
+        not_after: TEST_NOW_UNIX + 3600,
+        cred_version: 1,
+    }
+    .sign(&issuer_ed)
+    .expect("sign v1 cred");
+    let v1_headers = headers_with_cred(&v1_cred.to_header_value().expect("encode v1"));
+
+    // 1. Anchor issuer has ML-DSA-87 in TrustBundle -> MUST return None for BOTH postures.
+    for asi_hard in [false, true] {
+        let resolved = resolve_peer_key_with_posture(
+            &v1_headers,
+            Some(TEST_PEER_ID),
+            &bundle_dual,
+            TEST_NOW_UNIX,
+            asi_hard,
+        );
+        assert!(
+            resolved.is_none(),
+            "H-6: classical v1 X-Memory-Cred MUST fail closed to None when anchor issuer has ML-DSA-87 (asi_hard={asi_hard}); got {resolved:?}"
+        );
+    }
+
+    // 2. Control: pure classical TrustBundle (no ML-DSA-87 for issuer, no disk PQ key)
+    // still resolves the classical v1 credential cleanly.
+    let bundle_ed_only = TrustBundle::new()
+        .with_trust_domain(TEST_TRUST_DOMAIN)
+        .with_issuer(TEST_ISSUER_ID, issuer_ed.verifying_key());
+    let resolved_ed = resolve_peer_key_with_posture(
+        &v1_headers,
+        Some(TEST_PEER_ID),
+        &bundle_ed_only,
+        TEST_NOW_UNIX,
+        true,
+    );
+    assert!(
+        matches!(resolved_ed, Some(ResolvedPeerKey::Ed25519(_))),
+        "pure classical issuer without ML-DSA-87 must still resolve v1 cred; got {resolved_ed:?}"
+    );
+
+    // 3. Peer has enrolled `.mldsa87.pub` on disk even under classical-only TrustBundle ->
+    // MUST still fail closed to None (and never fall back to legacy disk `.pub`)!
+    let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local-runs/h6-inbound-v1-downgrade");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let dir = tempfile::tempdir_in(&scratch).expect("tempdir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+    }
+
+    let disk_peer_id = "ai:peer-disk-pq-h6";
+    let peer_pq = MlDsa87Keypair::generate(disk_peer_id).expect("peer pq");
+    mldsa87::save(&peer_pq, dir.path()).expect("save peer mldsa87 keypair");
+    // Also enroll a classical `.pub` on disk to prove we do NOT fall back to it either!
+    std::fs::write(
+        dir.path().join(format!("{disk_peer_id}.pub")),
+        peer_ed.verifying_key().to_bytes(),
+    )
+    .expect("write legacy disk .pub");
+
+    let v1_disk_peer = FederationCredential {
+        subject_agent_id: disk_peer_id.to_string(),
+        subject_pubkey: peer_ed.verifying_key().to_bytes(),
+        issuer_id: TEST_ISSUER_ID.to_string(),
+        trust_domain: TEST_TRUST_DOMAIN.to_string(),
+        not_before: TEST_NOW_UNIX - 60,
+        not_after: TEST_NOW_UNIX + 3600,
+        cred_version: 1,
+    }
+    .sign(&issuer_ed)
+    .expect("sign v1 cred for disk pq peer");
+    let v1_disk_headers = headers_with_cred(&v1_disk_peer.to_header_value().expect("encode v1"));
+
+    for asi_hard in [false, true] {
+        let resolved = super::resolve_peer_key_with_posture_in_dir(
+            &v1_disk_headers,
+            Some(disk_peer_id),
+            &bundle_ed_only,
+            TEST_NOW_UNIX,
+            asi_hard,
+            Some(dir.path()),
+        );
+        assert!(
+            resolved.is_none(),
+            "H-6: classical v1 X-Memory-Cred MUST fail closed to None when peer has .mldsa87.pub on disk (asi_hard={asi_hard}); got {resolved:?}"
+        );
+    }
+}

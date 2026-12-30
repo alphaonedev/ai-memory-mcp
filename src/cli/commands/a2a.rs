@@ -667,10 +667,17 @@ fn cmd_ack(
     let conn = crate::db::open(db_path)?;
     let agent = crate::identity::resolve_agent_id(cli_agent_id, None)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let owned = crate::storage::a2a_tasks::a2a_task_get(&conn, &agent, &args.id)?
-        .filter(|row| row.agent_id == agent);
-    if owned.is_none() {
-        bail!("task '{}' not found for agent '{agent}'", args.id);
+    // M-5 (#10813): check recipient ownership via `a2a_delivery_events.recipient_agent_id`
+    // rather than `a2a_tasks.agent_id` (which holds the sender on cross-agent
+    // sends) so recipients can acknowledge delivered messages and senders /
+    // third parties cannot spoof recipient acknowledgements.
+    if !crate::storage::a2a_delivery_events::a2a_delivery_has_recipient_task(
+        &conn, &agent, &args.id,
+    )? {
+        bail!(
+            "task '{}' not found in delivery log for recipient '{agent}'",
+            args.id
+        );
     }
     let evt = crate::storage::a2a_delivery_events::a2a_delivery_append(
         &conn,
@@ -1029,5 +1036,89 @@ mod tests {
         .expect("inbox unread");
         let val3: Value = serde_json::from_slice(&stdout3).expect("json");
         assert!(val3["events"].as_array().unwrap().is_empty());
+    }
+
+    /// M-5 (#10813): cross-agent delivery `alice -> bob`: `a2a_tasks.agent_id`
+    /// is `alice` (sender) while `a2a_delivery_events.recipient_agent_id` is
+    /// `bob` (recipient). `bob` MUST be allowed to `a2a ack`, while `alice`
+    /// (sender) and `eve` (unrelated bystander) MUST be refused.
+    #[test]
+    fn cross_agent_alice_to_bob_ack_enforces_recipient_ownership_m5() {
+        let _guard = crate::identity::agent_id_env_unset_guard();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("a2a_cross_ack.db");
+        let conn = crate::db::open(&db_path).expect("open db");
+        let now = now_timestamp();
+        let alice = crate::identity::resolve_agent_id(Some("alice"), None).expect("alice");
+        let bob = crate::identity::resolve_agent_id(Some("bob"), None).expect("bob");
+
+        // Task created by sender `alice`.
+        crate::storage::a2a_tasks::a2a_task_insert(
+            &conn,
+            &crate::storage::a2a_tasks::A2aTaskRow {
+                id: "t-cross-m5".to_string(),
+                context_id: "ctx-m5".to_string(),
+                agent_id: alice,
+                state: "TASK_STATE_COMPLETED".to_string(),
+                status_timestamp: now.clone(),
+                history: json!([]),
+                artifacts: json!([]),
+                metadata: json!({}),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            },
+        )
+        .expect("insert cross-agent task");
+        // Delivery event addressed to recipient `bob`.
+        crate::storage::a2a_delivery_events::a2a_delivery_append(
+            &conn,
+            &NewA2aDeliveryEvent {
+                message_id: "m-cross-m5".to_string(),
+                task_id: "t-cross-m5".to_string(),
+                recipient_agent_id: bob.clone(),
+                namespace: "_inbox/bob".to_string(),
+                event_kind: A2aDeliveryEventKind::MessageDelivered,
+                created_at: now,
+            },
+        )
+        .expect("append bob delivery event");
+        drop(conn);
+
+        let ack_args = || A2aArgs {
+            action: A2aAction::Ack(A2aAckArgs {
+                id: "t-cross-m5".to_string(),
+                message_id: Some("m-cross-m5".to_string()),
+                namespace: Some("_inbox/bob".to_string()),
+                json: true,
+            }),
+        };
+
+        // Sender `alice` MUST NOT be allowed to ack Bob's delivery.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let err_alice = cmd_a2a(&db_path, &ack_args(), Some("alice"), &mut out)
+            .expect_err("sender alice must not ack bob's delivery");
+        assert!(
+            err_alice.to_string().contains("delivery log"),
+            "{err_alice}"
+        );
+
+        // Bystander `eve` MUST NOT be allowed to ack Bob's delivery.
+        let err_eve = cmd_a2a(&db_path, &ack_args(), Some("eve"), &mut out)
+            .expect_err("bystander eve must not ack bob's delivery");
+        assert!(err_eve.to_string().contains("delivery log"), "{err_eve}");
+
+        // Recipient `bob` MUST succeed and record `message_acknowledged` for `bob`.
+        let mut stdout_bob = Vec::new();
+        let mut stderr_bob = Vec::new();
+        let mut out_bob = CliOutput::from_std(&mut stdout_bob, &mut stderr_bob);
+        let rc = cmd_a2a(&db_path, &ack_args(), Some("bob"), &mut out_bob)
+            .expect("recipient bob must be able to ack cross-agent delivery");
+        assert_eq!(rc, 0);
+        let body: Value = serde_json::from_slice(&stdout_bob).expect("ack json");
+        assert_eq!(body["task_id"], "t-cross-m5");
+        assert_eq!(body["recipient_agent_id"], bob);
+        assert_eq!(body["event_kind"], "message_acknowledged");
     }
 }

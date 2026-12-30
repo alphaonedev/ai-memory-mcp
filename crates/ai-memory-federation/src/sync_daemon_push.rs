@@ -328,7 +328,7 @@ pub async fn push_window(
             Some(local_agent_id),
             &body_bytes,
             &nonce,
-        );
+        )?;
         req = req
             .header(super::signing::SIGNATURE_HEADER, sig_header)
             .header(super::signing::NONCE_HEADER, nonce);

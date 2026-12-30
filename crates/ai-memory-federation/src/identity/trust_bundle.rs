@@ -225,6 +225,14 @@ impl TrustBundle {
         self.verify_suite_credential(signed, expected_suite, now_unix)
     }
 
+    /// Whether this bundle has an enrolled FIPS 204 ML-DSA-87 public key for
+    /// `issuer_id` (`<issuer_id>.mldsa87.pub`). Used by the inbound federation
+    /// verifier (H-6) to block classical v1 `X-Memory-Cred` downgrade attacks.
+    #[must_use]
+    pub fn issuer_has_mldsa87(&self, issuer_id: &str) -> bool {
+        self.mldsa87_issuers.contains_key(issuer_id)
+    }
+
     /// The trust domain this bundle is scoped to, if any.
     #[must_use]
     pub fn trust_domain(&self) -> Option<&str> {

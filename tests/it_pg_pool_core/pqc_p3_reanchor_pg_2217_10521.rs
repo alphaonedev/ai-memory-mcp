@@ -732,3 +732,154 @@ async fn v110_p0_8_pg_a2a_cross_agent_send_notify_and_signal_stream() {
     assert!(seen_notify, "PG live SSE must receive POST /api/v1/notify");
     assert!(seen_signal, "PG live SSE must receive POST /api/v1/signals");
 }
+
+/// H-7 — Live PostgreSQL 19 `re-seal` MUST:
+/// (a) fail closed when PG record-stop is engaged,
+/// (b) arm `SET LOCAL ai_memory.row_attest_armed = '1'` and re-attest updated
+/// `encrypted_envelope` rows inside the same transaction, so
+/// `PostgresStore::verify_row_attestations` verifies `Outcome::Clean` after re-seal.
+#[test]
+fn v110_h7_pg_reseal_record_stop_and_row_attest_roundtrip() {
+    use ai_memory::cli::reseal::reseal_postgres_with_store;
+    use ai_memory::encryption::{
+        ENV_ENCRYPT_AT_REST, ENV_ENVELOPE_VERSION, ENVELOPE_V3_VERSION, RECORD_ENVELOPE_VERSION,
+    };
+    use ai_memory::models::Memory;
+    use ai_memory::storage::record_stop::SCOPE_RECORD_PLANE;
+    use ai_memory::storage::row_attest::Outcome;
+    use ai_memory::storage::row_attest::anchor::{AnchorLoad, TrustAnchor};
+    use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{CallerContext, MemoryStoreCore as _, MemoryStoreIdentity as _};
+    use ed25519_dalek::SigningKey;
+
+    let Some(pg_url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
+        eprintln!("skipping H-7 PG reseal test: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+
+    let scratch =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs/v110-h7-pg-reseal");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let dir = tempfile::tempdir_in(&scratch).expect("tempdir");
+    let key_dir = dir.path().join("keys");
+    std::fs::create_dir_all(&key_dir).expect("key dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+    }
+    let key_dir_str = key_dir.to_str().expect("utf8 key dir");
+
+    let agent_id = "ai:pg-h7-attester";
+    let signing = SigningKey::from_bytes(&[0x71u8; 32]);
+    std::fs::write(
+        key_dir.join(format!("{agent_id}.pub")),
+        signing.verifying_key().to_bytes(),
+    )
+    .expect("write pubkey");
+    let anchor_load = TrustAnchor::load_dir(&key_dir);
+    let AnchorLoad::Anchored(ref anchor) = anchor_load else {
+        panic!("expected anchored test key dir: {anchor_load:?}");
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+
+    let _guard = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+        (ENV_ENCRYPT_AT_REST, Some("1")),
+        (ENV_ENVELOPE_VERSION, None),
+    ]);
+
+    rt.block_on(async {
+        let store = PostgresStore::connect(&pg_url).await.expect("connect pg");
+        store
+            .arm_row_attestations(agent_id, &signing, anchor)
+            .await
+            .expect("arm PG row_attestations");
+
+        let now = chrono::Utc::now().to_rfc3339();
+        let mem = Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: "pg-h7-classical".to_string(),
+            content: "pg h7 secret for attested reseal".to_string(),
+            namespace: "default".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            metadata: serde_json::json!({ "agent_id": agent_id }),
+            ..Memory::default()
+        };
+        let mem_id = mem.id.clone();
+        let ctx = CallerContext::for_admin(agent_id);
+        store.store(&ctx, &mem).await.expect("pg store v2");
+
+        let pre_env: Vec<u8> =
+            sqlx::query_scalar("SELECT encrypted_envelope FROM memories WHERE id = $1")
+                .bind(&mem_id)
+                .fetch_one(store.pool())
+                .await
+                .expect("fetch v2 blob");
+        assert_eq!(pre_env[0], RECORD_ENVELOPE_VERSION);
+
+        let pre_verify = store
+            .verify_row_attestations(&anchor_load)
+            .await
+            .expect("pre verify pg row_attest");
+        assert_eq!(
+            pre_verify.outcome(),
+            Outcome::Clean,
+            "pre-reseal PG row_attest must be Clean: {pre_verify:?}"
+        );
+
+        // 1. Engage record-stop: mutating PG re-seal MUST fail closed!
+        store
+            .record_stop(&ctx, true, agent_id, SCOPE_RECORD_PLANE)
+            .await
+            .expect("engage pg record-stop");
+        let err_stopped = reseal_postgres_with_store(&store, &key_dir, Some(agent_id), false)
+            .await
+            .expect_err("H-7: PG mutating re-seal MUST fail closed while record-stop engaged");
+        assert!(
+            err_stopped.to_string().to_lowercase().contains("stop"),
+            "expected record-stop error; got: {err_stopped}"
+        );
+
+        // 2. Release record-stop and run attested PG re-seal!
+        store
+            .record_stop(&ctx, false, agent_id, SCOPE_RECORD_PLANE)
+            .await
+            .expect("release pg record-stop");
+        let report = reseal_postgres_with_store(&store, &key_dir, Some(agent_id), false)
+            .await
+            .expect("pg attested reseal");
+        assert_eq!(report.resealed, 1);
+
+        let post_env: Vec<u8> =
+            sqlx::query_scalar("SELECT encrypted_envelope FROM memories WHERE id = $1")
+                .bind(&mem_id)
+                .fetch_one(store.pool())
+                .await
+                .expect("fetch v3 blob");
+        assert_eq!(post_env[0], ENVELOPE_V3_VERSION);
+
+        let got = store.get(&ctx, &mem_id).await.expect("pg get v3");
+        assert_eq!(got.content, "pg h7 secret for attested reseal");
+
+        // 3. Verify PG row_attestations is still CLEAN (zero unattested drift)!
+        let post_verify = store
+            .verify_row_attestations(&anchor_load)
+            .await
+            .expect("post verify pg row_attest");
+        assert_eq!(
+            post_verify.outcome(),
+            Outcome::Clean,
+            "H-7: PG row_attestations MUST verify Clean after re-seal: {post_verify:?}"
+        );
+    });
+}

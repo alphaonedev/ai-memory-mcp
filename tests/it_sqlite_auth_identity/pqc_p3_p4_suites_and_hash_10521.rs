@@ -708,3 +708,188 @@ fn v110_p0_9_honest_crypto_posture_and_live_hash_algorithm_enforcement() {
         );
     }
 }
+
+/// H-7 — SQLite `ai-memory re-seal` end-to-end test (isolated child process so
+/// `session_signer` `OnceLock` never leaks to sibling tests) proving:
+/// (a) mutating `re-seal` refuses fail-closed when record-stop is engaged
+///     (while `--dry-run` stays live read-only),
+/// (b) `re-seal` runs inside a single `BEGIN IMMEDIATE` transaction,
+/// (c) `re-seal` re-attests updated `encrypted_envelope` rows atomically so
+///     `row_attest::sqlite::verify_sqlite_with` verifies `Outcome::Clean` even
+///     after `FileKemKeyStore` creates `<agent>.mlkem1024.pub` in `AI_MEMORY_KEY_DIR`.
+#[test]
+fn v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip() {
+    if crate::isolated_child::run_isolated_child_or_spawn(
+        "pqc_p3_p4_suites_and_hash_10521::v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip",
+        "v110-h7-sqlite-reseal-",
+        crate::isolated_child::DEFAULT_CHILD_TIMEOUT,
+        "1 passed; 0 failed",
+    ) {
+        return;
+    }
+
+    use ai_memory::cli::reseal::reseal_sqlite;
+    use ai_memory::encryption::{
+        ENV_ENCRYPT_AT_REST, ENV_ENVELOPE_VERSION, ENVELOPE_V3_VERSION, RECORD_ENVELOPE_VERSION,
+    };
+    use ai_memory::identity::pubkey_bind::{PossessionProof, sign_bind_challenge};
+    use ai_memory::identity::session_signer::MCP_SIGNING_KEY_FILE_ENV;
+    use ai_memory::models::Memory;
+    use ai_memory::storage::record_stop::{SCOPE_RECORD_PLANE, actuate_sqlite};
+    use ai_memory::storage::row_attest::Outcome;
+    use ai_memory::storage::row_attest::anchor::{AnchorLoad, TrustAnchor};
+    use ai_memory::storage::row_attest::sqlite as ra_sqlite;
+
+    let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".local-runs/v110-h7-sqlite-reseal");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let dir = tempfile::tempdir_in(&scratch).expect("tempdir");
+    let key_dir = dir.path().join("keys");
+    std::fs::create_dir_all(&key_dir).expect("key dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+    }
+    let db_path = dir.path().join("reseal_h7.db");
+    let kd_str = key_dir.to_str().expect("key dir utf8");
+
+    // Generate & save daemon signing keypair, bind its pubkey, and arm
+    // SQLite row_attestations via `session_signer::install_from_env`.
+    let signer_agent = "ai:h7-sqlite-attester";
+    let kp = ai_memory::identity::keypair::generate(signer_agent).expect("generate keypair");
+    let pub_b64 = kp.public_base64();
+    ai_memory::identity::keypair::save(&kp, &key_dir).expect("save signer keypair");
+    let priv_file = std::fs::read_dir(&key_dir)
+        .expect("read key dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().and_then(|s| s.to_str()) == Some("priv"))
+        .expect("saved .priv key file");
+    let priv_str = priv_file.to_str().expect("priv utf8");
+
+    {
+        let conn = ai_memory::db::open(&db_path).expect("open db");
+        ai_memory::db::register_agent(&conn, signer_agent, "test", &[]).expect("register agent");
+        let chall = ai_memory::db::issue_pubkey_bind_challenge(
+            &conn,
+            signer_agent,
+            &pub_b64,
+            "test:h7-reseal",
+        )
+        .expect("issue challenge");
+        let sk = kp.private.as_ref().expect("private key");
+        let sig = sign_bind_challenge(sk, &chall);
+        let taken =
+            ai_memory::db::consume_pubkey_bind_challenge(&conn, signer_agent, &chall.nonce_b64)
+                .expect("consume challenge")
+                .expect("challenge present");
+        let proof = PossessionProof::verify_challenge_response(taken, signer_agent, &pub_b64, &sig)
+            .expect("possession proof");
+        ai_memory::db::bind_agent_pubkey(&conn, signer_agent, &pub_b64, proof)
+            .expect("bind pubkey");
+    }
+
+    let _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_KEY_DIR", Some(kd_str)),
+        (MCP_SIGNING_KEY_FILE_ENV, Some(priv_str)),
+        (ENV_ENCRYPT_AT_REST, Some("1")),
+        (ENV_ENVELOPE_VERSION, None),
+    ]);
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let mem = Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        title: "h7-sqlite-classical".to_string(),
+        content: "h7 secret payload for row_attest reseal".to_string(),
+        namespace: "default".to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+        metadata: serde_json::json!({ "agent_id": signer_agent }),
+        ..Memory::default()
+    };
+    let mem_id = mem.id.clone();
+
+    // 1. Arm session_signer + row_attestations and insert a classical (0x03) row.
+    {
+        let conn = ai_memory::db::open(&db_path).expect("open db for arm");
+        ai_memory::storage::session_signer::install_from_env(&conn, Some(signer_agent), false)
+            .expect("install session signer");
+        drop(conn);
+
+        let conn = ai_memory::db::open(&db_path).expect("reopen armed db");
+        ai_memory::db::insert(&conn, &mem).expect("insert classical row");
+        let anchor_pre = TrustAnchor::load_dir(&key_dir);
+        assert!(matches!(anchor_pre, AnchorLoad::Anchored(_)));
+        let pre = ra_sqlite::verify_sqlite_with(&conn, &anchor_pre).expect("pre verify");
+        assert_eq!(
+            pre.outcome(),
+            Outcome::Clean,
+            "pre-reseal SQLite row_attest must be Clean: {pre:?}"
+        );
+        let env_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT encrypted_envelope FROM memories WHERE id = ?1",
+                [&mem_id],
+                |r| r.get(0),
+            )
+            .expect("v2 blob");
+        assert_eq!(env_blob[0], RECORD_ENVELOPE_VERSION);
+
+        // 2. Engage record-stop: mutating re-seal MUST refuse fail-closed while dry-run stays live.
+        actuate_sqlite(&conn, true, signer_agent, SCOPE_RECORD_PLANE).expect("engage record-stop");
+    }
+
+    let err_stopped = reseal_sqlite(&db_path, &key_dir, Some(signer_agent), false)
+        .expect_err("H-7: mutating re-seal MUST refuse fail-closed when record-stop is engaged");
+    assert!(
+        err_stopped.to_string().to_lowercase().contains("stop"),
+        "expected record-stop refusal; got: {err_stopped}"
+    );
+
+    let dry = reseal_sqlite(&db_path, &key_dir, Some(signer_agent), true)
+        .expect("dry-run re-seal stays live while stopped");
+    assert_eq!(dry.resealed, 1);
+
+    // 3. Release record-stop and run mutating re-seal -> upgrades 0x03 -> 0x06
+    // inside BEGIN IMMEDIATE AND re-attests rows atomically so verify stays Clean!
+    {
+        let conn = ai_memory::db::open(&db_path).expect("reopen for resume");
+        actuate_sqlite(&conn, false, signer_agent, SCOPE_RECORD_PLANE)
+            .expect("release record-stop");
+    }
+
+    let report = reseal_sqlite(&db_path, &key_dir, Some(signer_agent), false)
+        .expect("H-7: attested SQLite re-seal must succeed");
+    assert_eq!(report.resealed, 1);
+
+    {
+        let conn = ai_memory::db::open(&db_path).expect("verify db");
+        let env_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT encrypted_envelope FROM memories WHERE id = ?1",
+                [&mem_id],
+                |r| r.get(0),
+            )
+            .expect("v3 blob");
+        assert_eq!(env_blob[0], ENVELOPE_V3_VERSION);
+        let got = ai_memory::db::get(&conn, &mem_id)
+            .expect("get resealed")
+            .expect("row present");
+        assert_eq!(got.content, "h7 secret payload for row_attest reseal");
+
+        // Reload TrustAnchor AFTER FileKemKeyStore created `<agent>.mlkem1024.pub`!
+        let anchor_post = TrustAnchor::load_dir(&key_dir);
+        assert!(
+            matches!(anchor_post, AnchorLoad::Anchored(_)),
+            "H-7: TrustAnchor must still load cleanly with .mlkem1024.pub present: {anchor_post:?}"
+        );
+        let post = ra_sqlite::verify_sqlite_with(&conn, &anchor_post).expect("post verify");
+        assert_eq!(
+            post.outcome(),
+            Outcome::Clean,
+            "H-7: SQLite row_attestations MUST verify Clean after re-seal: {post:?}"
+        );
+    }
+}

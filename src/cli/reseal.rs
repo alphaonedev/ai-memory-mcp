@@ -132,9 +132,20 @@ pub async fn run(
 /// Re-seal all eligible `0x02`/`0x03` rows in a SQLite database (`memories` and
 /// `archived_memories`) to Envelope v3 (`0x06`) through [`FileKemKeyStore`].
 ///
+/// **H-7 Integrity & TOCTOU contract:**
+/// - When `!dry_run`, runs inside a single `BEGIN IMMEDIATE` transaction
+///   ([`crate::storage::connection::in_write_txn`]) with fail-closed
+///   record-stop gating ([`crate::storage::record_stop::gate_storage_conn`])
+///   before any row mutation, eliminating any read-then-write TOCTOU window.
+/// - Because `db::open` installs the SQLite `row_attestations` triggers when
+///   the session signer is armed (or fail-closed refusal triggers on a
+///   previously armed store without a signer), every `UPDATE` re-attests the
+///   mutated row atomically in the same transaction.
+///
 /// # Errors
-/// Propagates SQLite, keystore, or cryptographic errors (transaction rolls back
-/// atomically on any failure).
+/// Propagates record-stop refusals, row-attestation refusals, SQLite,
+/// keystore, or cryptographic errors (transaction rolls back atomically on any
+/// failure).
 pub fn reseal_sqlite(
     db_path: &Path,
     key_dir: &Path,
@@ -150,57 +161,66 @@ pub fn reseal_sqlite(
         ..ReSealReport::default()
     };
 
-    let mut updates: Vec<(&'static str, String, Vec<u8>)> = Vec::new();
-    for table in ["memories", "archived_memories"] {
-        let sql = format!(
-            "SELECT id, json_extract(metadata, '$.agent_id'), encrypted_envelope \
-             FROM {table} WHERE encrypted_envelope IS NOT NULL ORDER BY id"
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, Vec<u8>>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (id, owner_opt, env_bytes) = row?;
-            let owner = owner_opt.unwrap_or_default();
-            if let Some(filter) = agent_filter
-                && owner != filter
-            {
-                continue;
-            }
-            report.scanned += 1;
-            match env_bytes.first().copied() {
-                Some(ENVELOPE_V3_VERSION) => report.already_v3 += 1,
-                Some(ERASED_ENVELOPE_VERSION) => report.skipped_erased += 1,
-                Some(ENVELOPE_VERSION | RECORD_ENVELOPE_VERSION) => {
-                    if owner.is_empty() {
-                        bail!("re-seal: encrypted row {table}.{id} has no metadata.agent_id");
-                    }
-                    let resealed = reseal_agent_envelope_to_v3_with_store(
-                        &env_bytes, &owner, &id, key_dir, &store,
-                    )
-                    .with_context(|| format!("re-seal {table}.{id} (agent={owner})"))?;
-                    report.resealed += 1;
-                    if !dry_run {
-                        updates.push((table, id, resealed));
-                    }
-                }
-                _ => report.skipped_other += 1,
-            }
-        }
-    }
+    let run_pass = |conn: &rusqlite::Connection, report: &mut ReSealReport| -> Result<()> {
+        for table in ["memories", "archived_memories"] {
+            let sql = format!(
+                "SELECT id, json_extract(metadata, '$.agent_id'), encrypted_envelope \
+                 FROM {table} WHERE encrypted_envelope IS NOT NULL ORDER BY id"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows: Vec<(String, Option<String>, Vec<u8>)> = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
 
-    if !dry_run && !updates.is_empty() {
-        let tx = conn.unchecked_transaction()?;
-        for (table, id, new_env) in updates {
-            let sql = format!("UPDATE {table} SET encrypted_envelope = ?1 WHERE id = ?2");
-            tx.execute(&sql, rusqlite::params![new_env, id])?;
+            for (id, owner_opt, env_bytes) in rows {
+                let owner = owner_opt.unwrap_or_default();
+                if let Some(filter) = agent_filter
+                    && owner != filter
+                {
+                    continue;
+                }
+                report.scanned += 1;
+                match env_bytes.first().copied() {
+                    Some(ENVELOPE_V3_VERSION) => report.already_v3 += 1,
+                    Some(ERASED_ENVELOPE_VERSION) => report.skipped_erased += 1,
+                    Some(ENVELOPE_VERSION | RECORD_ENVELOPE_VERSION) => {
+                        if owner.is_empty() {
+                            bail!("re-seal: encrypted row {table}.{id} has no metadata.agent_id");
+                        }
+                        let resealed = reseal_agent_envelope_to_v3_with_store(
+                            &env_bytes, &owner, &id, key_dir, &store,
+                        )
+                        .with_context(|| format!("re-seal {table}.{id} (agent={owner})"))?;
+                        report.resealed += 1;
+                        if !dry_run {
+                            let upd =
+                                format!("UPDATE {table} SET encrypted_envelope = ?1 WHERE id = ?2");
+                            conn.execute(&upd, rusqlite::params![resealed, id])?;
+                        }
+                    }
+                    _ => report.skipped_other += 1,
+                }
+            }
         }
-        tx.commit()?;
+        Ok(())
+    };
+
+    if dry_run {
+        run_pass(&conn, &mut report)?;
+    } else {
+        crate::storage::connection::in_write_txn(&conn, || {
+            // H-7: check record-stop fail-closed INSIDE the BEGIN IMMEDIATE
+            // transaction before scanning or mutating any row.
+            crate::storage::record_stop::gate_storage_conn(&conn)?;
+            run_pass(&conn, &mut report)
+        })?;
     }
 
     Ok(report)
@@ -209,9 +229,13 @@ pub fn reseal_sqlite(
 /// Re-seal all eligible `0x02`/`0x03` rows in a PostgreSQL database (`memories`
 /// and `archived_memories`) to Envelope v3 (`0x06`) through [`FileKemKeyStore`].
 ///
+/// Arms `row_attestations` from `AI_MEMORY_MCP_SIGNING_KEY_FILE` when
+/// `!dry_run`, checks record-stop fail-closed, locks rows `FOR UPDATE`, and
+/// re-attests every updated row inside the same PostgreSQL transaction (`H-7`).
+///
 /// # Errors
-/// Propagates PostgreSQL, keystore, or cryptographic errors (transaction rolls
-/// back atomically on any failure).
+/// Propagates record-stop, row-attestation, PostgreSQL, keystore, or
+/// cryptographic errors (transaction rolls back atomically on any failure).
 #[cfg(feature = "sal-postgres")]
 pub async fn reseal_postgres(
     store_url: &str,
@@ -222,62 +246,61 @@ pub async fn reseal_postgres(
     let pg = crate::store::postgres::PostgresStore::connect(store_url)
         .await
         .context("connect PostgreSQL for re-seal")?;
+    if !dry_run {
+        pg.arm_row_attestations_from_env(agent_filter)
+            .await
+            .context("arm PostgreSQL row_attestations for re-seal")?;
+    }
+    reseal_postgres_with_store(&pg, key_dir, agent_filter, dry_run).await
+}
+
+/// Re-seal helper accepting a pre-connected (and optionally pre-armed)
+/// [`crate::store::postgres::PostgresStore`].
+///
+/// # Errors
+/// Propagates record-stop, row-attestation, PostgreSQL, keystore, or
+/// cryptographic errors.
+#[cfg(feature = "sal-postgres")]
+pub async fn reseal_postgres_with_store(
+    pg: &crate::store::postgres::PostgresStore,
+    key_dir: &Path,
+    agent_filter: Option<&str>,
+    dry_run: bool,
+) -> Result<ReSealReport> {
+    use crate::store::postgres::reseal_ops::PgReSealAction;
+
     let store = FileKemKeyStore::new(key_dir);
-    let mut report = ReSealReport {
+    let counts = pg
+        .reseal_encrypted_envelopes(agent_filter, dry_run, |table, id, owner, env_bytes| {
+            match env_bytes.first().copied() {
+                Some(ENVELOPE_V3_VERSION) => Ok(PgReSealAction::AlreadyV3),
+                Some(ERASED_ENVELOPE_VERSION) => Ok(PgReSealAction::SkippedErased),
+                Some(ENVELOPE_VERSION | RECORD_ENVELOPE_VERSION) => {
+                    if owner.is_empty() {
+                        return Err(format!(
+                            "re-seal: encrypted PG row {table}.{id} has no metadata.agent_id"
+                        ));
+                    }
+                    let resealed = reseal_agent_envelope_to_v3_with_store(
+                        env_bytes, owner, id, key_dir, &store,
+                    )
+                    .map_err(|e| format!("re-seal PG {table}.{id} (agent={owner}): {e}"))?;
+                    Ok(PgReSealAction::Reseal(resealed))
+                }
+                _ => Ok(PgReSealAction::SkippedOther),
+            }
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    Ok(ReSealReport {
         backend: "postgres".to_string(),
         target_version: "v3".to_string(),
         dry_run,
-        ..ReSealReport::default()
-    };
-
-    let mut tx = pg.pool().begin().await.context("begin PG re-seal tx")?;
-    for table in ["memories", "archived_memories"] {
-        let sql = format!(
-            "SELECT id, metadata->>'agent_id', encrypted_envelope \
-             FROM {table} WHERE encrypted_envelope IS NOT NULL ORDER BY id FOR UPDATE"
-        );
-        let rows: Vec<(String, Option<String>, Vec<u8>)> =
-            sqlx::query_as(&sql).fetch_all(&mut *tx).await?;
-        for (id, owner_opt, env_bytes) in rows {
-            let owner = owner_opt.unwrap_or_default();
-            if let Some(filter) = agent_filter
-                && owner != filter
-            {
-                continue;
-            }
-            report.scanned += 1;
-            match env_bytes.first().copied() {
-                Some(ENVELOPE_V3_VERSION) => report.already_v3 += 1,
-                Some(ERASED_ENVELOPE_VERSION) => report.skipped_erased += 1,
-                Some(ENVELOPE_VERSION | RECORD_ENVELOPE_VERSION) => {
-                    if owner.is_empty() {
-                        let _ = tx.rollback().await;
-                        bail!("re-seal: encrypted PG row {table}.{id} has no metadata.agent_id");
-                    }
-                    let resealed = reseal_agent_envelope_to_v3_with_store(
-                        &env_bytes, &owner, &id, key_dir, &store,
-                    )
-                    .with_context(|| format!("re-seal PG {table}.{id} (agent={owner})"))?;
-                    report.resealed += 1;
-                    if !dry_run {
-                        let upd =
-                            format!("UPDATE {table} SET encrypted_envelope = $1 WHERE id = $2");
-                        sqlx::query(&upd)
-                            .bind(&resealed)
-                            .bind(&id)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
-                }
-                _ => report.skipped_other += 1,
-            }
-        }
-    }
-
-    if dry_run {
-        let _ = tx.rollback().await;
-    } else {
-        tx.commit().await.context("commit PG re-seal tx")?;
-    }
-    Ok(report)
+        scanned: counts.scanned,
+        resealed: counts.resealed,
+        already_v3: counts.already_v3,
+        skipped_erased: counts.skipped_erased,
+        skipped_other: counts.skipped_other,
+    })
 }

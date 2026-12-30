@@ -387,14 +387,25 @@ fn cached_trust_bundle() -> std::sync::Arc<TrustBundle> {
 /// The enforcement matrix in the caller still decides the outcome from
 /// the `(sig_header, resolved_key)` pair — this function only swaps the
 /// key *source*, leaving the four-arm policy untouched.
-fn load_disk_peer_key(peer_id: Option<&str>) -> Option<ResolvedPeerKey> {
+fn load_disk_peer_key_in_dir(
+    peer_id: Option<&str>,
+    key_dir_override: Option<&std::path::Path>,
+) -> Option<ResolvedPeerKey> {
     let pid = peer_id?;
-    let ed_vk = crate::governance::audit::load_daemon_verifying_key(pid)
-        .ok()
-        .flatten();
-    let pq_pk = crate::identity::keypair::default_key_dir()
-        .ok()
-        .and_then(|dir| crate::identity::mldsa87::load_public(pid, &dir).ok());
+    let ed_vk = match key_dir_override {
+        Some(dir) => crate::identity::keypair::load(pid, dir)
+            .ok()
+            .map(|kp| kp.public),
+        None => crate::governance::audit::load_daemon_verifying_key(pid)
+            .ok()
+            .flatten(),
+    };
+    let pq_pk = match key_dir_override {
+        Some(dir) => crate::identity::mldsa87::load_public(pid, dir).ok(),
+        None => crate::identity::keypair::default_key_dir()
+            .ok()
+            .and_then(|dir| crate::identity::mldsa87::load_public(pid, &dir).ok()),
+    };
     match (ed_vk, pq_pk) {
         (Some(ed25519), Some(mldsa87)) => Some(ResolvedPeerKey::Hybrid { ed25519, mldsa87 }),
         (None, Some(mldsa87)) => Some(ResolvedPeerKey::MlDsa87(mldsa87)),
@@ -403,12 +414,40 @@ fn load_disk_peer_key(peer_id: Option<&str>) -> Option<ResolvedPeerKey> {
     }
 }
 
+fn peer_has_disk_mldsa87(
+    peer_id: Option<&str>,
+    key_dir_override: Option<&std::path::Path>,
+) -> bool {
+    let Some(pid) = peer_id.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    match key_dir_override {
+        Some(dir) => crate::identity::mldsa87::load_public(pid, dir).is_ok(),
+        None => crate::identity::keypair::default_key_dir()
+            .ok()
+            .and_then(|dir| crate::identity::mldsa87::load_public(pid, &dir).ok())
+            .is_some(),
+    }
+}
+
+/// Outcome of verifying a presented `X-Memory-Cred` header (`v1` or `v2=`).
+/// Distinguishes an explicit PQC anti-downgrade refusal (which MUST fail closed
+/// to `None` under every posture, never falling back to a legacy `.pub` key)
+/// from ordinary parse/verify failures.
+enum CredResolveOutcome {
+    Verified(ResolvedPeerKey),
+    PqcDowngradeRefused,
+    Failed,
+}
+
 fn verify_v2_suite_credential_key(
     cred_value: &str,
     peer_id: Option<&str>,
     bundle: &TrustBundle,
     now_unix: i64,
-) -> Option<ResolvedPeerKey> {
+    key_dir_override: Option<&std::path::Path>,
+) -> CredResolveOutcome {
+    use ai_memory_federation::identity_fed::credential::CredentialError;
     use ai_memory_security::identity::suite::SuiteId;
 
     let signed = match SignedSuiteCredential::from_header_value(cred_value) {
@@ -420,11 +459,23 @@ fn verify_v2_suite_credential_key(
                 peer_id = %peer_id.unwrap_or(""),
                 "sync: v2 X-Memory-Cred malformed"
             );
-            return None;
+            return CredResolveOutcome::Failed;
         }
     };
     let cred = match bundle.verify_suite_credential_for_enrolled(&signed, now_unix) {
         Ok(c) => c,
+        Err(CredentialError::UnknownSuite(tag))
+            if bundle.issuer_has_mldsa87(&signed.credential().issuer_id) =>
+        {
+            tracing::warn!(
+                target: crate::federation::SIGNING_TRACE_TARGET,
+                suite_tag = tag,
+                issuer_id = %signed.credential().issuer_id,
+                peer_id = %peer_id.unwrap_or(""),
+                "H-6: v2 X-Memory-Cred classical downgrade refused fail-closed for ML-DSA-87 enrolled issuer"
+            );
+            return CredResolveOutcome::PqcDowngradeRefused;
+        }
         Err(e) => {
             tracing::warn!(
                 target: crate::federation::SIGNING_TRACE_TARGET,
@@ -432,7 +483,7 @@ fn verify_v2_suite_credential_key(
                 peer_id = %peer_id.unwrap_or(""),
                 "sync: v2 X-Memory-Cred failed enrolled trust-bundle verification"
             );
-            return None;
+            return CredResolveOutcome::Failed;
         }
     };
     if peer_id != Some(cred.subject_agent_id.as_str()) {
@@ -442,12 +493,25 @@ fn verify_v2_suite_credential_key(
             cred_subject = %cred.subject_agent_id,
             "sync: v2 X-Memory-Cred subject does not match X-Peer-Id"
         );
-        return None;
+        return CredResolveOutcome::Failed;
     }
-    match cred.subject_suite {
+    if cred.subject_suite == SuiteId::Ed25519Sha256
+        && peer_has_disk_mldsa87(peer_id, key_dir_override)
+    {
+        tracing::warn!(
+            target: crate::federation::SIGNING_TRACE_TARGET,
+            peer_id = %peer_id.unwrap_or(""),
+            "H-6: classical-subject v2 X-Memory-Cred refused fail-closed because peer has enrolled .mldsa87.pub on disk"
+        );
+        return CredResolveOutcome::PqcDowngradeRefused;
+    }
+    let resolved = match cred.subject_suite {
         SuiteId::Ed25519Sha256 => {
-            let arr: [u8; ed25519_dalek::PUBLIC_KEY_LENGTH] =
-                cred.subject_pubkey.as_slice().try_into().ok()?;
+            let Ok(arr): Result<[u8; ed25519_dalek::PUBLIC_KEY_LENGTH], _> =
+                cred.subject_pubkey.as_slice().try_into()
+            else {
+                return CredResolveOutcome::Failed;
+            };
             VerifyingKey::from_bytes(&arr)
                 .ok()
                 .map(ResolvedPeerKey::Ed25519)
@@ -455,18 +519,21 @@ fn verify_v2_suite_credential_key(
         SuiteId::MlDsa87 => Some(ResolvedPeerKey::MlDsa87(cred.subject_pubkey)),
         SuiteId::HybridEd25519MlDsa87 => {
             if cred.subject_pubkey.len() != crate::identity::mldsa87::HYBRID_PUBLIC_KEY_LEN {
-                return None;
+                return CredResolveOutcome::Failed;
             }
-            let ed_arr: [u8; ed25519_dalek::PUBLIC_KEY_LENGTH] = cred.subject_pubkey
-                [..ed25519_dalek::PUBLIC_KEY_LENGTH]
-                .try_into()
-                .ok()?;
-            let ed25519 = VerifyingKey::from_bytes(&ed_arr).ok()?;
-            let mldsa87 = cred.subject_pubkey[ed25519_dalek::PUBLIC_KEY_LENGTH..].to_vec();
-            Some(ResolvedPeerKey::Hybrid { ed25519, mldsa87 })
+            let Ok(ed_arr): Result<[u8; ed25519_dalek::PUBLIC_KEY_LENGTH], _> =
+                cred.subject_pubkey[..ed25519_dalek::PUBLIC_KEY_LENGTH].try_into()
+            else {
+                return CredResolveOutcome::Failed;
+            };
+            VerifyingKey::from_bytes(&ed_arr).ok().map(|ed25519| {
+                let mldsa87 = cred.subject_pubkey[ed25519_dalek::PUBLIC_KEY_LENGTH..].to_vec();
+                ResolvedPeerKey::Hybrid { ed25519, mldsa87 }
+            })
         }
         _ => None,
-    }
+    };
+    resolved.map_or(CredResolveOutcome::Failed, CredResolveOutcome::Verified)
 }
 
 #[cfg(test)]
@@ -505,6 +572,17 @@ pub fn resolve_peer_key_with_posture(
     now_unix: i64,
     asi_hard: bool,
 ) -> Option<ResolvedPeerKey> {
+    resolve_peer_key_with_posture_in_dir(headers, peer_id, bundle, now_unix, asi_hard, None)
+}
+
+pub(crate) fn resolve_peer_key_with_posture_in_dir(
+    headers: &HeaderMap,
+    peer_id: Option<&str>,
+    bundle: &TrustBundle,
+    now_unix: i64,
+    asi_hard: bool,
+    key_dir_override: Option<&std::path::Path>,
+) -> Option<ResolvedPeerKey> {
     let cred_presented = headers.contains_key(CREDENTIAL_HEADER);
     crate::metrics::record_federation_inbound_cred(cred_presented);
 
@@ -524,21 +602,35 @@ pub fn resolve_peer_key_with_posture(
                 tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), "{M_CRED_NONUTF8}");
                 return None;
             }
-            return load_disk_peer_key(peer_id);
+            return load_disk_peer_key_in_dir(peer_id, key_dir_override);
         };
         let resolved = if cred_value.starts_with(CREDENTIAL_PREFIX_V2) {
-            verify_v2_suite_credential_key(cred_value, peer_id, bundle, now_unix)
+            verify_v2_suite_credential_key(cred_value, peer_id, bundle, now_unix, key_dir_override)
         } else {
             let chain_value = headers.get(CHAIN_HEADER).and_then(|v| v.to_str().ok());
-            verify_credential_pubkey(cred_value, chain_value, peer_id, bundle, now_unix)
-                .map(ResolvedPeerKey::Ed25519)
+            verify_credential_pubkey_outcome(
+                cred_value,
+                chain_value,
+                peer_id,
+                bundle,
+                now_unix,
+                key_dir_override,
+            )
         };
         match resolved {
-            Some(key) => {
+            CredResolveOutcome::Verified(key) => {
                 crate::metrics::record_federation_cred_verify(true);
                 return Some(key);
             }
-            None => {
+            CredResolveOutcome::PqcDowngradeRefused => {
+                // H-6: a classical v1 (or classical-subject v2) credential when
+                // the anchor issuer or peer has an enrolled ML-DSA-87 key MUST
+                // fail closed to None regardless of `asi_hard` — never fall
+                // back to a legacy disk key.
+                crate::metrics::record_federation_cred_verify(false);
+                return None;
+            }
+            CredResolveOutcome::Failed => {
                 crate::metrics::record_federation_cred_verify(false);
                 if asi_hard {
                     const M_CRED_FAIL_CLOSED: &str = "sync: presented X-Memory-Cred failed verification under asi-hard; refusing legacy .pub fallback (#10830 STD5-P1-6)";
@@ -548,7 +640,7 @@ pub fn resolve_peer_key_with_posture(
             }
         }
     }
-    load_disk_peer_key(peer_id)
+    load_disk_peer_key_in_dir(peer_id, key_dir_override)
 }
 
 /// Posture-parameterized core of `resolve_peer_verifying_key` (`#10830`
@@ -585,6 +677,7 @@ pub fn resolve_peer_verifying_key_with_posture(
 ///
 /// Any failure logs a WARN against `federation::signing` and returns
 /// `None`, signalling the caller to fall through to the legacy path.
+#[cfg(test)]
 fn verify_credential_pubkey(
     cred_value: &str,
     chain_value: Option<&str>,
@@ -592,6 +685,21 @@ fn verify_credential_pubkey(
     bundle: &TrustBundle,
     now_unix: i64,
 ) -> Option<VerifyingKey> {
+    match verify_credential_pubkey_outcome(cred_value, chain_value, peer_id, bundle, now_unix, None)
+    {
+        CredResolveOutcome::Verified(k) => k.ed25519_key(),
+        CredResolveOutcome::PqcDowngradeRefused | CredResolveOutcome::Failed => None,
+    }
+}
+
+fn verify_credential_pubkey_outcome(
+    cred_value: &str,
+    chain_value: Option<&str>,
+    peer_id: Option<&str>,
+    bundle: &TrustBundle,
+    now_unix: i64,
+    key_dir_override: Option<&std::path::Path>,
+) -> CredResolveOutcome {
     let leaf = match SignedCredential::from_header_value(cred_value) {
         Ok(s) => s,
         Err(e) => {
@@ -601,7 +709,7 @@ fn verify_credential_pubkey(
                 peer_id = %peer_id.unwrap_or(""),
                 "sync: X-Memory-Cred malformed; falling back to legacy per-peer verify"
             );
-            return None;
+            return CredResolveOutcome::Failed;
         }
     };
     let intermediates = match chain_value {
@@ -614,11 +722,39 @@ fn verify_credential_pubkey(
                     peer_id = %peer_id.unwrap_or(""),
                     "sync: X-Memory-Cred-Chain malformed; falling back to legacy"
                 );
-                return None;
+                return CredResolveOutcome::Failed;
             }
         },
         None => Vec::new(),
     };
+    // H-6 — Anti-downgrade guard on the classical v1 `X-Memory-Cred` path:
+    // if the chain's anchor issuer has an enrolled ML-DSA-87 key in the
+    // TrustBundle OR the peer has an enrolled `.mldsa87.pub` key on disk,
+    // refuse classical v1 credentials fail-closed (never accept a stripped v1
+    // downgrade and never fall back to legacy disk keys).
+    let anchor_issuer_id = intermediates
+        .first()
+        .unwrap_or(&leaf)
+        .credential()
+        .issuer_id
+        .clone();
+    if bundle.issuer_has_mldsa87(&anchor_issuer_id) {
+        tracing::warn!(
+            target: crate::federation::SIGNING_TRACE_TARGET,
+            issuer_id = %anchor_issuer_id,
+            peer_id = %peer_id.unwrap_or(""),
+            "H-6: classical v1 X-Memory-Cred refused fail-closed because anchor issuer has an enrolled ML-DSA-87 key in TrustBundle"
+        );
+        return CredResolveOutcome::PqcDowngradeRefused;
+    }
+    if peer_has_disk_mldsa87(peer_id, key_dir_override) {
+        tracing::warn!(
+            target: crate::federation::SIGNING_TRACE_TARGET,
+            peer_id = %peer_id.unwrap_or(""),
+            "H-6: classical v1 X-Memory-Cred refused fail-closed because peer has an enrolled .mldsa87.pub key on disk"
+        );
+        return CredResolveOutcome::PqcDowngradeRefused;
+    }
     let chain = CertChain::new(leaf, intermediates);
     let cred = match chain.verify(bundle, now_unix, DEFAULT_MAX_CHAIN_DEPTH) {
         Ok(c) => c,
@@ -629,7 +765,7 @@ fn verify_credential_pubkey(
                 peer_id = %peer_id.unwrap_or(""),
                 "sync: X-Memory-Cred chain failed trust-bundle verification; falling back to legacy"
             );
-            return None;
+            return CredResolveOutcome::Failed;
         }
     };
     if peer_id != Some(cred.subject_agent_id.as_str()) {
@@ -639,10 +775,10 @@ fn verify_credential_pubkey(
             cred_subject = %cred.subject_agent_id,
             "sync: X-Memory-Cred subject does not match X-Peer-Id; refusing credential binding"
         );
-        return None;
+        return CredResolveOutcome::Failed;
     }
     match cred.subject_verifying_key() {
-        Ok(vk) => Some(vk),
+        Ok(vk) => CredResolveOutcome::Verified(ResolvedPeerKey::Ed25519(vk)),
         Err(e) => {
             tracing::warn!(
                 target: crate::federation::SIGNING_TRACE_TARGET,
@@ -650,7 +786,7 @@ fn verify_credential_pubkey(
                 peer_id = %peer_id.unwrap_or(""),
                 "sync: X-Memory-Cred subject key malformed; falling back to legacy"
             );
-            None
+            CredResolveOutcome::Failed
         }
     }
 }

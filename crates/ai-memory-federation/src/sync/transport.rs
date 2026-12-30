@@ -125,7 +125,8 @@ pub(super) fn build_governed_peer_post(
             sender_peer_id,
             &body_bytes,
             &nonce,
-        );
+        )
+        .map_err(|e| e.to_string())?;
         req = req
             .header(crate::signing::SIGNATURE_HEADER, sig_header)
             .header(crate::signing::NONCE_HEADER, nonce);
