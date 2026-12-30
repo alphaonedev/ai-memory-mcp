@@ -62,8 +62,9 @@ impl SqliteStore {
                 false,
                 crate::identity::owner_stamp::funnel::UPDATE,
             )?;
-            let is_operator =
-                ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id);
+            let is_operator = patch.authority_origin_operator_verified.unwrap_or_else(|| {
+                ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id)
+            });
             let found = db::in_write_txn(conn, || {
                 let (found, _) = db::update_with_continuity_fields(
                     conn,

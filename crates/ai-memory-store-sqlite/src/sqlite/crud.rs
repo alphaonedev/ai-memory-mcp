@@ -564,8 +564,9 @@ impl SqliteStore {
             // above (the ownership gate already ran inside it), so an illegal
             // edge, an error or a crash between them leaves the row exactly as it
             // was instead of persisting the patch alone.
-            let is_operator =
-                ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id);
+            let is_operator = patch.authority_origin_operator_verified.unwrap_or_else(|| {
+                ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id)
+            });
             let found = db::in_write_txn(conn, || {
                 let (found, _content_changed) = db::update_with_continuity_fields(
                     conn,

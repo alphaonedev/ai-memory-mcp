@@ -169,6 +169,7 @@ async fn update_memory_write(
                 .as_deref()
                 .and_then(crate::models::LifecycleState::from_str),
             authority_origin: body.authority_origin,
+            authority_origin_operator_verified: None,
             falsifiers: body.falsifiers.clone(),
         };
         // #930 + #10830 (`SEC-P2-4`): reuse the already-validated,
@@ -203,19 +204,27 @@ async fn update_memory_write(
         // corroboration to `Asserted` on any title/content/valid_until mutation.
         let is_operator =
             crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &ctx.agent_id);
+        // v1.1.0 (#10838) — bind the storage `FOR UPDATE` transaction to the
+        // HTTP-attested operator verdict (`is_admin_caller_trusted`), never raw
+        // `ctx.agent_id`, closing both TOCTOU and non-recall-visible row paths.
+        patch.authority_origin_operator_verified = Some(is_operator);
         // v1.1.0 (#10838) — fail-closed privilege & sticky-taint check bound to
         // `is_admin_caller_trusted` (never raw `X-Agent-Id` / `ctx.agent_id`),
-        // mirroring the SQLite branch and `POST /api/v1/memories`.
+        // mirroring the SQLite branch and `POST /api/v1/memories`. When the
+        // scoped lookup returned `None` (absent or non-recall-visible such as
+        // `Quarantined`/`Contaminated`), assume worst-case sticky taint
+        // (`ExternalUntrusted`) so non-operators cannot launder hidden rows.
         if let Some(req_origin) = patch.authority_origin {
-            let origin_check = match existing_for_quota.as_ref() {
-                Some(existing) => crate::models::validate_authority_origin_update(
-                    existing.authority_origin,
-                    req_origin,
-                    is_operator,
-                ),
-                None => crate::models::validate_authority_origin_write(req_origin, is_operator),
-            };
-            if let Err(reason) = origin_check {
+            let existing_origin = existing_for_quota
+                .as_ref()
+                .map_or(crate::models::AuthorityOrigin::ExternalUntrusted, |e| {
+                    e.authority_origin
+                });
+            if let Err(reason) = crate::models::validate_authority_origin_update(
+                existing_origin,
+                req_origin,
+                is_operator,
+            ) {
                 return (
                     StatusCode::FORBIDDEN,
                     Json(json!({
@@ -456,6 +465,22 @@ async fn update_memory_write(
                             "expected_version": vc.expected,
                             "current_version": vc.current,
                             "error": error_text,
+                        })),
+                    )
+                        .into_response();
+                }
+                if let crate::store::StoreError::PermissionDenied {
+                    ref action,
+                    ref reason,
+                    ..
+                } = e
+                    && action == crate::models::ACTION_UPDATE_AUTHORITY_ORIGIN
+                {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "code": crate::errors::error_codes::GOVERNANCE_REFUSED,
+                            "error": reason,
                         })),
                     )
                         .into_response();

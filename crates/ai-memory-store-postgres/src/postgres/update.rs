@@ -326,8 +326,9 @@ impl PostgresStore {
             .ok()
             .and_then(|s| ai_memory_core::models::AuthorityOrigin::parse_str(&s))
             .unwrap_or_default();
-        let is_operator =
-            ctx.bypass_visibility || ai_memory_security::identity::is_admin_agent(&ctx.agent_id);
+        let is_operator = patch.authority_origin_operator_verified.unwrap_or_else(|| {
+            ctx.bypass_visibility || ai_memory_security::identity::is_admin_agent(&ctx.agent_id)
+        });
         let eff_authority_origin = if let Some(req_origin) = patch.authority_origin {
             ai_memory_core::models::validate_authority_origin_update(
                 cur_authority_origin,

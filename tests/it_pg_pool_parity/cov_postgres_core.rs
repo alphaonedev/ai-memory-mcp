@@ -229,6 +229,7 @@ async fn update_all_patch_fields() {
         namespace: None,
         lifecycle_state: None,
         authority_origin: None,
+        authority_origin_operator_verified: None,
         falsifiers: None,
     };
     store.update(&ctx, &id, patch).await.expect("update");

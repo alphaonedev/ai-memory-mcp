@@ -1808,5 +1808,134 @@ async fn v110_10838_pg_sync_push_and_http_put_reject_untrusted_admin_spoof() {
         AuthorityOrigin::OperatorDirective
     );
 
+    assert_pg_quarantined_authority_origin_guards(
+        &pg, &router, &ns, &admin_ctx, admin_id, shared_key, admin_key,
+    )
+    .await;
+
     pg.close().await;
+}
+
+#[cfg(feature = "sal-postgres")]
+async fn assert_pg_quarantined_authority_origin_guards(
+    pg: &ai_memory::store::postgres::PostgresStore,
+    router: &axum::Router,
+    ns: &str,
+    admin_ctx: &ai_memory::store::CallerContext,
+    admin_id: &str,
+    shared_key: &str,
+    admin_key: &str,
+) {
+    use ai_memory::store::{MemoryStoreCore as _, StoreError};
+
+    // 3. Round-2 Delta Fix (Quarantined + ExternalUntrusted PG HTTP PUT + TOCTOU):
+    //    `app.store.get(&ctx, &id)` returns `NotFound` (`existing_for_quota == None`)
+    //    for non-recall-visible `Quarantined` rows. A shared-key caller spoofing
+    //    `X-Agent-Id: <admin_id>` MUST still get `403 Forbidden` when trying to
+    //    launder `ExternalUntrusted` -> `VerifiedEvidence`, AND the PG `FOR UPDATE`
+    //    transaction itself must refuse when `authority_origin_operator_verified == Some(false)`.
+    let mut quarantined = make_mem(
+        ns,
+        "pg-quarantined-tainted",
+        "Quarantined untrusted web content",
+        admin_id,
+    );
+    quarantined.authority_origin = AuthorityOrigin::ExternalUntrusted;
+    let quarantined_id = pg
+        .store(admin_ctx, &quarantined)
+        .await
+        .expect("seed quarantined PG row");
+    sqlx::query("UPDATE memories SET lifecycle_state = 'quarantined' WHERE id = $1")
+        .bind(&quarantined_id)
+        .execute(pg.pool())
+        .await
+        .expect("mark row Quarantined in PG");
+    assert!(
+        matches!(
+            pg.get(admin_ctx, &quarantined_id).await,
+            Err(StoreError::NotFound { .. })
+        ),
+        "Quarantined row must be hidden from scoped store.get (exercises existing_for_quota == None)"
+    );
+
+    // 3a. Shared-key spoofed `X-Agent-Id: <admin>` HTTP PUT MUST get 403 Forbidden.
+    let (q_spoof_st, q_spoof_body) = send_http_json(
+        router,
+        axum::http::Method::PUT,
+        &format!("/api/v1/memories/{quarantined_id}"),
+        shared_key,
+        Some(admin_id),
+        json!({ "authority_origin": "verified_evidence" }),
+    )
+    .await;
+    assert_eq!(
+        q_spoof_st,
+        axum::http::StatusCode::FORBIDDEN,
+        "shared-key spoofed X-Agent-Id must not launder Quarantined+ExternalUntrusted row on PG PUT: {q_spoof_body}"
+    );
+
+    // 3b. Direct PG `FOR UPDATE` (both `update` and `update_with_expected_version`)
+    //     with `authority_origin_operator_verified = Some(false)` MUST refuse even
+    //     when `ctx.agent_id` is an admin name (closes TOCTOU window).
+    for use_cas in [false, true] {
+        let patch = ai_memory::store::UpdatePatch {
+            authority_origin: Some(AuthorityOrigin::VerifiedEvidence),
+            authority_origin_operator_verified: Some(false),
+            ..Default::default()
+        };
+        let err = if use_cas {
+            pg.update_with_expected_version(admin_ctx, &quarantined_id, patch, None)
+                .await
+                .expect_err(
+                    "PG CAS update must refuse when authority_origin_operator_verified=Some(false)",
+                )
+        } else {
+            pg.update(admin_ctx, &quarantined_id, patch)
+                .await
+                .expect_err(
+                    "PG update must refuse when authority_origin_operator_verified=Some(false)",
+                )
+        };
+        assert!(
+            matches!(
+                err,
+                StoreError::PermissionDenied { ref action, .. }
+                    if action == ai_memory::models::ACTION_UPDATE_AUTHORITY_ORIGIN
+            ),
+            "expected PermissionDenied(update_authority_origin), got {err:?}"
+        );
+    }
+
+    // Confirm raw PG row still has `external_untrusted` and `quarantined`.
+    let (raw_origin, raw_lc): (String, String) =
+        sqlx::query_as("SELECT authority_origin, lifecycle_state FROM memories WHERE id = $1")
+            .bind(&quarantined_id)
+            .fetch_one(pg.pool())
+            .await
+            .expect("read raw quarantined PG row");
+    assert_eq!(raw_origin, "external_untrusted");
+    assert_eq!(raw_lc, "quarantined");
+
+    // 3c. Positive control: genuine key-bound admin CAN update the Quarantined row.
+    let (q_ok_st, q_ok_body) = send_http_json(
+        router,
+        axum::http::Method::PUT,
+        &format!("/api/v1/memories/{quarantined_id}"),
+        admin_key,
+        Some(admin_id),
+        json!({ "authority_origin": "verified_evidence" }),
+    )
+    .await;
+    assert_eq!(
+        q_ok_st,
+        axum::http::StatusCode::OK,
+        "key-bound admin must succeed on Quarantined PG PUT authority_origin update: {q_ok_body}"
+    );
+    let raw_origin_after: String =
+        sqlx::query_scalar("SELECT authority_origin FROM memories WHERE id = $1")
+            .bind(&quarantined_id)
+            .fetch_one(pg.pool())
+            .await
+            .expect("re-read raw quarantined PG row");
+    assert_eq!(raw_origin_after, "verified_evidence");
 }

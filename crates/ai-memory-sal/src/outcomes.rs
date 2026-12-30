@@ -137,6 +137,13 @@ pub struct UpdatePatch {
     /// set `OperatorDirective` or promote a tainted (`ExternalUntrusted` /
     /// `PeerAgent`) memory upward.
     pub authority_origin: Option<crate::models::AuthorityOrigin>,
+    /// v1.1.0 (#10838) — optional caller-verified operator decision supplied by
+    /// the HTTP/MCP layer (e.g. `is_admin_caller_trusted`), so the storage
+    /// `FOR UPDATE` transaction enforces the cryptographically attested admin
+    /// verdict rather than trusting raw `ctx.agent_id` (eliminates both
+    /// non-recall-visible `Quarantined`/`Contaminated` bypass and TOCTOU).
+    /// `None` preserves the storage-layer fallback for direct SAL callers.
+    pub authority_origin_operator_verified: Option<bool>,
     /// v1.1.0 (#10835) — opt-in full-replacement falsifiers patch. `None`
     /// leaves stored falsifiers untouched; `Some(list)` replaces them.
     pub falsifiers: Option<Vec<crate::models::Falsifier>>,
