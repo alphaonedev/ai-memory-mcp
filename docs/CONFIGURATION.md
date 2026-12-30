@@ -182,7 +182,7 @@ Notes:
 
 ### `[encryption]`
 
-Declared in `src/config.rs` (`EncryptionSection`). Controls **app-level ChaCha20-Poly1305 per-row content encryption** (envelope versions `0x02` per-agent HKDF+AAD, `0x03` per-record DEK crypto-erasable, `0x04` erased tombstone, and `0x05` E2E scope envelope crypto-erasable; both `0x03` and `0x05` support crypto-erase). Distinct from whole-database SQLCipher, which separately requires compiling with `--features sqlcipher` and passing a passphrase via `--db-passphrase-file` or `AI_MEMORY_DB_PASSPHRASE`.
+Declared in `src/config.rs` (`EncryptionSection`). Controls **app-level per-row content encryption** (envelope versions `0x02` per-agent HKDF+AAD, `0x03` per-record DEK crypto-erasable, `0x04` erased tombstone, `0x05` E2E scope envelope crypto-erasable, and `0x06` post-quantum Envelope v3 ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM crypto-erasable; `0x03`, `0x05`, and `0x06` all support crypto-erase). Distinct from whole-database SQLCipher, which separately requires compiling with `--features sqlcipher` and passing a passphrase via `--db-passphrase-file` or `AI_MEMORY_DB_PASSPHRASE`.
 
 | Key | Rust Type | Default | Env Override | Valid Values & Notes |
 |---|---|---|---|---|

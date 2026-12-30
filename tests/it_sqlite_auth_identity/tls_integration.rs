@@ -29,7 +29,7 @@ async fn test_load_rustls_config_with_valid_pem() {
     // Install ring as the default provider — required by rustls 0.23 the
     // first time a config is built. Ignored if already installed; the
     // config builder is what actually exercises the production path.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let config = tls::load_rustls_config(&cert, &key)
         .await
         .expect("load_rustls_config with rcgen-generated leaf cert + PKCS#8 key");
@@ -67,7 +67,7 @@ async fn test_load_mtls_rustls_config_empty_allowlist_bails() {
     let cert = fixture("valid_cert.pem");
     let key = fixture("valid_key_pkcs8.pem");
     let allowlist = fixture("allowlist_empty.txt");
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let err = tls::load_mtls_rustls_config(&cert, &key, &allowlist)
         .await
         .expect_err("empty allowlist must refuse to start");
@@ -107,7 +107,7 @@ async fn test_serve_tls_graceful_shutdown_serves_then_stops() {
     // (e.g. coverage's `--features sal,sal-postgres`), rustls cannot
     // auto-select a process CryptoProvider — pin ring explicitly, as the
     // production serve() path and the sibling mTLS tests do. Idempotent.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
 
     // Production server TLS config from the committed fixtures (the plain-TLS
     // `--tls-cert`/`--tls-key` path, no client-auth).

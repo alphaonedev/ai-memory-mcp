@@ -114,7 +114,10 @@ pub const FED_REQUIRE_SERVER_VERIFY_OFF: &str = "0";
 mod acceptor;
 mod config;
 mod pins;
+mod profile;
 
+#[cfg(test)]
+mod pqc_phase1_tests;
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod tls_extra_tests;
@@ -123,16 +126,28 @@ mod tls_extra_tests;
 mod tls_tests;
 
 pub use acceptor::{CertExtensionService, ClientCertPeerId, serve_rustls_acceptor_with_bindings};
-pub use config::{SyncTlsMode, load_mtls_rustls_config, load_rustls_config, serve_rustls_acceptor};
-pub use pins::{
-    PinnedFingerprints, UnpinnedHostPolicy, hex_short, peer_fingerprint_map_from_value,
-    rustls_pki_pem_iter_certs,
+pub use config::{
+    SyncTlsMode, load_mtls_rustls_config, load_mtls_rustls_config_with_profile, load_rustls_config,
+    load_rustls_config_with_profile, serve_rustls_acceptor,
 };
-pub use pins::{parse_fingerprint_token, peer_url_host_key, two_whitespace_fields};
+pub use pins::{
+    CertPin, PinnedFingerprints, UnpinnedHostPolicy, hex_short, hex_short_bytes,
+    load_cert_pin_allowlist, parse_cert_pin_token, parse_fingerprint_token,
+    peer_fingerprint_map_from_value, peer_url_host_key, rustls_pki_pem_iter_certs,
+    two_whitespace_fields,
+};
+pub use profile::{
+    CNSA2_PROTOCOL_VERSIONS, TLS_PROFILE_ENV, TlsCryptoBackend, TlsProfile,
+    active_tls_crypto_backend, active_tls_profile, build_rustls_ca_client_config_with_profile,
+    install_default_tls_crypto_provider, pqc_tls_feature_enabled, resolve_tls_profile,
+    resolve_tls_profile_from, set_config_tls_profile, tls_crypto_provider,
+    tls_crypto_provider_for_profile, tls_hybrid_pq_kx_enabled,
+    tls_signature_verification_algorithms,
+};
 
 use acceptor::{leaf_fingerprint, resolve_bound_peer_id};
 use config::warn_if_key_perms_loose;
-use pins::{allowlist_contains_ct, server_name_host_key};
+use pins::{allowlist_contains_ct, allowlist_pins_contains_ct, server_name_host_key};
 
 /// Forwarding wrapper; implementation lives in [`config::server_verify_required`].
 pub fn server_verify_required() -> bool {
@@ -468,12 +483,32 @@ fn read_pin_file_capped(path: &Path) -> Result<String> {
 pub struct FingerprintPinServerVerifier {
     pins: PinnedFingerprints,
     unpinned: UnpinnedHostPolicy,
+    require_sha384: bool,
 }
 
 impl FingerprintPinServerVerifier {
     #[must_use]
     pub fn new(pins: PinnedFingerprints, unpinned: UnpinnedHostPolicy) -> Self {
-        Self { pins, unpinned }
+        Self {
+            pins,
+            unpinned,
+            require_sha384: false,
+        }
+    }
+
+    /// Profile-aware constructor (`#10521` Phase 1): enforces SHA-384 pins when
+    /// `profile` is [`TlsProfile::Cnsa2`].
+    #[must_use]
+    pub fn new_for_profile(
+        pins: PinnedFingerprints,
+        unpinned: UnpinnedHostPolicy,
+        profile: TlsProfile,
+    ) -> Self {
+        Self {
+            pins,
+            unpinned,
+            require_sha384: profile.requires_sha384_pins(),
+        }
     }
 }
 
@@ -488,15 +523,23 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintPinServerVerifier
     ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         let host = server_name_host_key(server_name);
         if let Some(set) = host.as_deref().and_then(|h| self.pins.get(h)) {
-            use sha2::{Digest, Sha256};
-            let fp: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
-            return if allowlist_contains_ct(set, &fp) {
+            use sha2::{Digest, Sha256, Sha384};
+            let fp256: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
+            let fp384: [u8; 48] = Sha384::digest(end_entity.as_ref()).into();
+            return if allowlist_pins_contains_ct(set, &fp256, &fp384, self.require_sha384) {
                 pins::verify_cert_x509_validity(end_entity, now)?;
                 Ok(rustls::client::danger::ServerCertVerified::assertion())
+            } else if self.require_sha384 {
+                Err(rustls::Error::General(format!(
+                    "peer server cert sha384 fingerprint {} not pinned for host {} \
+                     (cnsa2 requires sha384:<96-hex> certificate pin)",
+                    hex_short_bytes(&fp384),
+                    host.as_deref().unwrap_or("<unknown>")
+                )))
             } else {
                 Err(rustls::Error::General(format!(
                     "peer server cert fingerprint {} not pinned for host {}",
-                    hex_short(&fp),
+                    hex_short(&fp256),
                     host.as_deref().unwrap_or("<unknown>")
                 )))
             };
@@ -507,7 +550,7 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintPinServerVerifier
             }
             UnpinnedHostPolicy::Reject => Err(rustls::Error::General(format!(
                 "peer server cert host {} is not pinned (peer-fingerprint pinning is \
-                 enabled and fail-closed); add its SHA-256 to {FED_PEER_FINGERPRINTS_ENV}",
+                 enabled and fail-closed); add its SHA-256 or SHA-384 pin to {FED_PEER_FINGERPRINTS_ENV}",
                 host.as_deref().unwrap_or("<unknown>")
             ))),
         }
@@ -546,86 +589,49 @@ impl rustls::client::danger::ServerCertVerifier for FingerprintPinServerVerifier
     }
 }
 
-/// #10521 (`PQC-P1-3`) — which rustls `CryptoProvider` backend is compiled in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TlsCryptoBackend {
-    /// Classical `ring` provider (default).
-    Ring,
-    /// Hybrid post-quantum `aws-lc-rs` provider with `prefer-post-quantum`
-    /// (`X25519MLKEM768` preferred for TLS 1.3 key exchange, `--features pqc-tls`).
-    AwsLcRsHybridPq,
-}
-
-/// Active compile-time TLS cryptographic backend (#10521, `PQC-P1-3`).
-#[must_use]
-pub const fn active_tls_crypto_backend() -> TlsCryptoBackend {
-    #[cfg(feature = "pqc-tls")]
-    {
-        TlsCryptoBackend::AwsLcRsHybridPq
-    }
-    #[cfg(not(feature = "pqc-tls"))]
-    {
-        TlsCryptoBackend::Ring
-    }
-}
-
-/// Build the configured rustls [`rustls::crypto::CryptoProvider`] (#10521, `PQC-P1-3`).
-///
-/// Under default features returns `ring::default_provider()`. Under
-/// `--features pqc-tls` returns `aws_lc_rs::default_provider()` with
-/// `prefer-post-quantum` enabled (`X25519MLKEM768` first in `kx_groups`).
-#[must_use]
-pub fn tls_crypto_provider() -> rustls::crypto::CryptoProvider {
-    #[cfg(feature = "pqc-tls")]
-    {
-        rustls::crypto::aws_lc_rs::default_provider()
-    }
-    #[cfg(not(feature = "pqc-tls"))]
-    {
-        rustls::crypto::ring::default_provider()
-    }
-}
-
-/// Install the configured [`tls_crypto_provider`] as the process-wide rustls
-/// default provider (idempotent: ignores already-installed error).
-pub fn install_default_tls_crypto_provider() {
-    let _ = tls_crypto_provider().install_default();
-}
-
-/// Signature verification algorithms for the active [`tls_crypto_provider`].
-#[must_use]
-pub fn tls_signature_verification_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
-    tls_crypto_provider().signature_verification_algorithms
-}
-
-/// True iff the active [`tls_crypto_provider`] advertises hybrid post-quantum
-/// `X25519MLKEM768` key exchange.
-#[must_use]
-pub fn tls_hybrid_pq_kx_enabled() -> bool {
-    tls_crypto_provider()
-        .kx_groups
-        .iter()
-        .any(|g| g.name() == rustls::NamedGroup::X25519MLKEM768)
-}
-
-/// Build a rustls `ClientConfig` that PINS peer server certs (#1678) for
-/// the production quorum client. Unpinned hosts are fail-closed
-/// ([`UnpinnedHostPolicy::Reject`]). Client-auth identity is attached when
-/// `cert`/`key` are supplied (mTLS is preserved); otherwise no client auth.
-/// CA roots (`--quorum-ca-cert`) are intentionally NOT consulted: under
-/// pinning the fingerprint replaces CA trust for pinned hosts, and unpinned
-/// hosts are refused regardless of CA.
+/// Build a rustls `ClientConfig` that PINS peer server certs (#1678, #10521)
+/// using the resolved [`TlsProfile`].
 pub fn build_rustls_pinning_client_config(
     pins: PinnedFingerprints,
     client_cert_path: Option<&Path>,
     client_key_path: Option<&Path>,
 ) -> Result<rustls::ClientConfig> {
+    let profile = resolve_tls_profile()?;
+    build_rustls_pinning_client_config_with_profile(
+        pins,
+        client_cert_path,
+        client_key_path,
+        profile,
+    )
+}
+
+/// Build a rustls `ClientConfig` that PINS peer server certs (#1678, #10521)
+/// enforcing an explicit [`TlsProfile`].
+///
+/// Under [`TlsProfile::Cnsa2`], enforces TLS 1.3 ONLY, `MLKEM1024` ONLY,
+/// `TLS_AES_256_GCM_SHA384` ONLY, and SHA-384 certificate pins ONLY (zero
+/// silent downgrade).
+pub fn build_rustls_pinning_client_config_with_profile(
+    pins: PinnedFingerprints,
+    client_cert_path: Option<&Path>,
+    client_key_path: Option<&Path>,
+    profile: TlsProfile,
+) -> Result<rustls::ClientConfig> {
     install_default_tls_crypto_provider();
-    let verifier = Arc::new(FingerprintPinServerVerifier::new(
+    let verifier = Arc::new(FingerprintPinServerVerifier::new_for_profile(
         pins,
         UnpinnedHostPolicy::Reject,
+        profile,
     ));
-    let builder = rustls::ClientConfig::builder()
+    let provider = Arc::new(tls_crypto_provider_for_profile(profile));
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(profile.protocol_versions())
+        .with_context(|| {
+            format!(
+                "failed to configure pinning rustls protocol versions for profile `{}`",
+                profile.as_str()
+            )
+        })?
         .dangerous()
         .with_custom_certificate_verifier(verifier);
     let config = match (client_cert_path, client_key_path) {
@@ -642,6 +648,98 @@ pub fn build_rustls_pinning_client_config(
         _ => builder.with_no_client_auth(),
     };
     Ok(config)
+}
+
+/// Custom `ClientCertVerifier` supporting both SHA-256 and SHA-384 certificate
+/// pins (`#10521` Phase 1), with fail-closed SHA-384 enforcement under `cnsa2`.
+#[derive(Debug)]
+pub struct CertPinAllowlistVerifier {
+    allowlist: HashSet<CertPin>,
+    require_sha384: bool,
+}
+
+impl CertPinAllowlistVerifier {
+    /// Construct a pin allowlist verifier. Set `require_sha384 = true` for
+    /// [`TlsProfile::Cnsa2`].
+    #[must_use]
+    pub fn new(allowlist: HashSet<CertPin>, require_sha384: bool) -> Self {
+        Self {
+            allowlist,
+            require_sha384,
+        }
+    }
+}
+
+impl rustls::server::danger::ClientCertVerifier for CertPinAllowlistVerifier {
+    fn offer_client_auth(&self) -> bool {
+        true
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        true
+    }
+
+    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
+        use sha2::{Digest, Sha256, Sha384};
+        let fp256: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
+        let fp384: [u8; 48] = Sha384::digest(end_entity.as_ref()).into();
+        if allowlist_pins_contains_ct(&self.allowlist, &fp256, &fp384, self.require_sha384) {
+            pins::verify_cert_x509_validity(end_entity, now)?;
+            Ok(rustls::server::danger::ClientCertVerified::assertion())
+        } else if self.require_sha384 {
+            Err(rustls::Error::General(format!(
+                "client cert sha384 fingerprint {} not in mTLS allowlist \
+                 (cnsa2 requires sha384:<96-hex> certificate pin)",
+                hex_short_bytes(&fp384)
+            )))
+        } else {
+            Err(rustls::Error::General(format!(
+                "client cert fingerprint {} not in mTLS allowlist",
+                hex_short(&fp256)
+            )))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &tls_signature_verification_algorithms(),
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &tls_signature_verification_algorithms(),
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        tls_signature_verification_algorithms().supported_schemes()
+    }
 }
 
 /// Custom `ClientCertVerifier` that accepts only client certs whose SHA-256

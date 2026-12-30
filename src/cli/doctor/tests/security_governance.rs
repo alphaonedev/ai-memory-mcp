@@ -23,6 +23,7 @@ fn local_run_transit_encryption_section_is_third_3705() {
         vec![
             "mandate",
             "listener_tls",
+            "tls_profile",
             "local_tls_material",
             "require_tls_token",
             "downgrade_paths_armed",
@@ -32,6 +33,12 @@ fn local_run_transit_encryption_section_is_third_3705() {
             "llm_egress_plaintext",
             "boot_verdict",
         ]
+    );
+    assert!(
+        fact(transit, "tls_profile").contains("interop")
+            && fact(transit, "tls_profile").contains("aws-lc-rs"),
+        "default tls_profile fact must advertise interop + aws-lc-rs: {:?}",
+        fact(transit, "tls_profile")
     );
     assert_eq!(
         fact(transit, "mandate"),

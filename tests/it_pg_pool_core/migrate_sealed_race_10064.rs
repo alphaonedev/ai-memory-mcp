@@ -676,7 +676,7 @@ mod postgres_cells {
     }
 
     async fn scratch_store(url: &str) -> (pg_barrier::ScratchDb, PostgresStore) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        ai_memory::tls::install_default_tls_crypto_provider();
         let scratch = pg_barrier::ScratchDb::create(url, SCRATCH_PREFIX)
             .await
             .expect("create scratch database");

@@ -8,10 +8,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use super::{
-    CertPeerBindingMode, FED_CERT_PEER_BINDING_ENV, FED_CERT_PEER_BINDING_MAP_ENV,
-    FED_PEER_FINGERPRINTS_ENV, FED_REQUIRE_SERVER_VERIFY_ENV, FingerprintAllowlistVerifier,
-    SUPPORTED_PROTOCOL_VERSIONS, load_cert_peer_binding_map, load_fingerprint_allowlist,
-    rustls_pki_pem_iter_certs, rustls_pki_pem_parse_private_key,
+    CertPeerBindingMode, CertPinAllowlistVerifier, FED_CERT_PEER_BINDING_ENV,
+    FED_CERT_PEER_BINDING_MAP_ENV, FED_PEER_FINGERPRINTS_ENV, FED_REQUIRE_SERVER_VERIFY_ENV,
+    TlsProfile, load_cert_peer_binding_map, load_cert_pin_allowlist, resolve_tls_profile,
+    rustls_pki_pem_iter_certs, rustls_pki_pem_parse_private_key, tls_crypto_provider_for_profile,
 };
 
 /// Eagerly parse and validate a PEM-encoded X.509 certificate (or bundle)
@@ -182,18 +182,31 @@ pub(super) fn warn_if_key_perms_loose(path: &Path) {
 }
 
 /// Load a PEM cert + PEM key (PKCS#8 or RSA) into an `axum-server`
-/// rustls config. Returns an error with a specific message for the
-/// operator rather than letting rustls' wrapped IO error bubble up —
-/// TLS misconfigurations are the #1 new-deploy footgun.
-///
-/// **v0.7.0 H3** — protocol versions are pinned to TLS 1.3 (preferred)
-/// + TLS 1.2 (floor). See [`SUPPORTED_PROTOCOL_VERSIONS`].
-///
-/// **v0.7.0 H4** — private key file permissions are checked before
-/// loading; loose permissions surface as a WARN but do not refuse.
+/// rustls config using the resolved [`TlsProfile`] (`AI_MEMORY_TLS_PROFILE` /
+/// `[tls].profile` / default `interop`).
 pub async fn load_rustls_config(
     cert_path: &Path,
     key_path: &Path,
+) -> Result<axum_server::tls_rustls::RustlsConfig> {
+    let profile = resolve_tls_profile()?;
+    load_rustls_config_with_profile(cert_path, key_path, profile).await
+}
+
+/// Load a PEM cert + PEM key into an `axum-server` rustls config enforcing an
+/// explicit [`TlsProfile`] (`#10521` Phase 1).
+///
+/// Uses the single authoritative `aws-lc-rs` provider factory narrowed to
+/// `profile` (e.g. `MLKEM1024` + `TLS_AES_256_GCM_SHA384` + TLS 1.3 ONLY for
+/// `cnsa2`; `X25519MLKEM768` preferred for `interop`; classical ECDHE for
+/// `classical`).
+///
+/// # Errors
+/// Returns an error if the PEM files cannot be read/parsed or the rustls
+/// `ServerConfig` cannot be constructed for `profile`.
+pub async fn load_rustls_config_with_profile(
+    cert_path: &Path,
+    key_path: &Path,
+    profile: TlsProfile,
 ) -> Result<axum_server::tls_rustls::RustlsConfig> {
     warn_if_key_perms_loose(key_path);
     let cert_p = cert_path.to_path_buf();
@@ -206,40 +219,69 @@ pub async fn load_rustls_config(
     .await
     .context("join TLS PEM read")??;
 
-    // v0.7.0 H3 — `RustlsConfig::from_pem` doesn't expose protocol-
-    // version pinning. We build a `rustls::ServerConfig` directly with
-    // `with_protocol_versions(&[TLS13, TLS12])`, then wrap it for
-    // axum_server. Same parser surface, but with the version floor
-    // bolted on.
     let certs = rustls_pki_pem_iter_certs(&cert_pem)?;
     let key = rustls_pki_pem_parse_private_key(&key_pem)?;
-    let server_config =
-        rustls::ServerConfig::builder_with_protocol_versions(SUPPORTED_PROTOCOL_VERSIONS)
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .context(
-                "failed to build rustls ServerConfig — ensure PEM-encoded (cert may be fullchain; \
+    let provider = Arc::new(tls_crypto_provider_for_profile(profile));
+    let server_config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(profile.protocol_versions())
+        .with_context(|| {
+            format!(
+                "failed to configure rustls protocol versions for profile `{}`",
+                profile.as_str()
+            )
+        })?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .context(
+            "failed to build rustls ServerConfig — ensure PEM-encoded (cert may be fullchain; \
          key must be PKCS#8 or RSA)",
-            )?;
+        )?;
     Ok(axum_server::tls_rustls::RustlsConfig::from_config(
         Arc::new(server_config),
     ))
 }
 
 // ---------------------------------------------------------------------------
-// Layer 2 — mTLS with SHA-256 fingerprint allowlist.
+// Layer 2 — mTLS with SHA-256 / SHA-384 fingerprint allowlist.
 // ---------------------------------------------------------------------------
 
-/// Load a rustls server config with client-cert-fingerprint verification.
+/// Load a rustls server config with client-cert-fingerprint verification using
+/// the resolved [`TlsProfile`].
 pub async fn load_mtls_rustls_config(
     cert_path: &Path,
     key_path: &Path,
     allowlist_path: &Path,
 ) -> Result<axum_server::tls_rustls::RustlsConfig> {
-    let allowlist = load_fingerprint_allowlist(allowlist_path).await?;
+    let profile = resolve_tls_profile()?;
+    load_mtls_rustls_config_with_profile(cert_path, key_path, allowlist_path, profile).await
+}
+
+/// Load a rustls server config with client-cert-fingerprint verification
+/// enforcing an explicit [`TlsProfile`] (`#10521` Phase 1).
+///
+/// Under [`TlsProfile::Cnsa2`], SHA-384 pins (`sha384:<96-hex>`) are required
+/// and any allowlist containing no SHA-384 pins fails closed at load time.
+///
+/// # Errors
+/// Returns an error if the allowlist is empty, lacks SHA-384 pins under
+/// `cnsa2`, PEM files cannot be read/parsed, or `ServerConfig` fails to build.
+pub async fn load_mtls_rustls_config_with_profile(
+    cert_path: &Path,
+    key_path: &Path,
+    allowlist_path: &Path,
+    profile: TlsProfile,
+) -> Result<axum_server::tls_rustls::RustlsConfig> {
+    let allowlist = load_cert_pin_allowlist(allowlist_path).await?;
     if allowlist.is_empty() {
         anyhow::bail!(
             "mTLS allowlist at {} is empty — refuse to start rather than silently accept all peers",
+            allowlist_path.display()
+        );
+    }
+    if profile.requires_sha384_pins() && !allowlist.iter().any(|pin| pin.is_sha384()) {
+        anyhow::bail!(
+            "mTLS allowlist at {} contains no sha384:<96-hex> pins — TLS profile `cnsa2` \
+             requires SHA-384 certificate pins (fail-closed, #10521)",
             allowlist_path.display()
         );
     }
@@ -259,14 +301,22 @@ pub async fn load_mtls_rustls_config(
         rustls_pki_pem_iter_certs(&cert_pem)?;
     let key = rustls_pki_pem_parse_private_key(&key_pem)?;
 
-    let verifier = Arc::new(FingerprintAllowlistVerifier { allowlist });
-    // v0.7.0 H3 — same protocol-version pinning as the non-mTLS server
-    // config above. TLS 1.3 preferred, TLS 1.2 floor.
-    let server_config =
-        rustls::ServerConfig::builder_with_protocol_versions(SUPPORTED_PROTOCOL_VERSIONS)
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(certs, key)
-            .context("failed to build rustls ServerConfig for mTLS")?;
+    let verifier = Arc::new(CertPinAllowlistVerifier::new(
+        allowlist,
+        profile.requires_sha384_pins(),
+    ));
+    let provider = Arc::new(tls_crypto_provider_for_profile(profile));
+    let server_config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(profile.protocol_versions())
+        .with_context(|| {
+            format!(
+                "failed to configure rustls mTLS protocol versions for profile `{}`",
+                profile.as_str()
+            )
+        })?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs, key)
+        .context("failed to build rustls ServerConfig for mTLS")?;
 
     Ok(axum_server::tls_rustls::RustlsConfig::from_config(
         Arc::new(server_config),

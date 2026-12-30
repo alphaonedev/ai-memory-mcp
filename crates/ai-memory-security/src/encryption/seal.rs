@@ -226,8 +226,14 @@ pub fn open_content(envelope_bytes: &[u8], agent_id: &str) -> Result<String> {
             "record has been crypto-erased (envelope key destroyed); content is unrecoverable"
         )),
         Some(&super::RECORD_ENVELOPE_VERSION) => open_content_per_record(envelope_bytes, agent_id),
+        // #10521 Phase 2 — Envelope v3 (`0x06`) binds `(agent_id, memory_id)`
+        // in AAD; an unbound `open_content` call refuses typed so callers use
+        // `open_content_bound` (matching `0x05` `ScopeEnvelopeError::BindingRequired`).
+        Some(&super::ENVELOPE_V3_VERSION) => {
+            Err(anyhow::Error::new(super::EnvelopeV3Error::BindingRequired))
+        }
         // #10521 (PQC-P1-4) — fail closed with typed upgrade guidance on
-        // reserved v1.1.0 hybrid PQC envelopes (0x06 / 0x07).
+        // still-reserved future PQC scope envelopes (`0x07`).
         Some(&version) if super::is_reserved_pqc_envelope_version(version) => {
             Err(anyhow::Error::new(super::ReservedEnvelopeVersionError {
                 version,

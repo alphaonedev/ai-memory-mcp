@@ -140,7 +140,7 @@ fn select_sync_tls_mode_refuses_accept_any_when_verify_required_2448() {
 
 #[test]
 fn build_pinning_client_config_with_client_cert() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_default_tls_crypto_provider();
     let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
     let key =
         crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem");
@@ -155,7 +155,7 @@ fn build_pinning_client_config_with_client_cert() {
 
 #[test]
 fn build_pinning_client_config_without_client_cert() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_default_tls_crypto_provider();
     let cfg = build_rustls_pinning_client_config(pin_map("peer.example", b"x"), None, None)
         .expect("pinning client config with no client auth must build");
     drop(cfg);
@@ -190,7 +190,7 @@ fn test_supported_protocol_versions_pinned_to_tls12_and_tls13() {
 async fn test_load_rustls_config_pins_tls13_and_tls12() {
     // End-to-end: build a real ServerConfig via the production
     // helper and assert it accepts ONLY TLS 1.2 + TLS 1.3.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_default_tls_crypto_provider();
     let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
     let key =
         crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem");
@@ -376,7 +376,7 @@ fn test_allowlist_contains_ct_empty_allowlist_rejects() {
 
 #[tokio::test]
 async fn test_load_mtls_rustls_config_happy_path() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_default_tls_crypto_provider();
     let cert = crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_cert.pem");
     let key =
         crate::workspace_paths::workspace_root().join("tests/fixtures/tls/valid_key_pkcs8.pem");

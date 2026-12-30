@@ -3,7 +3,7 @@
 
 use super::capabilities_core::{
     Capabilities, CapabilityFeatures, CapabilityHooks, CapabilityModels, CapabilityPermissions,
-    ConfidenceTierThresholds, default_memory_kinds,
+    CapabilityTlsProfile, ConfidenceTierThresholds, default_memory_kinds,
 };
 use super::capabilities_subsystems::{
     CapabilityApproval, CapabilityAtomisation, CapabilityCompaction, CapabilityForensic,
@@ -284,6 +284,7 @@ impl Capabilities {
             schema_version: "3".to_string(),
             federation_security: self.federation_security.clone(),
             deployment_shape: self.deployment_shape.clone(),
+            tls_profile: self.tls_profile.clone(),
             summary,
             to_describe_to_user,
             tools,
@@ -407,6 +408,9 @@ pub struct CapabilitiesV3 {
     /// #3700: same deployment-shape snapshot as the v2 projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment_shape: Option<crate::config::shape::detector::ShapeAssessment>,
+    /// #10521 Phase 1: active TLS cryptographic profile telemetry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_profile: Option<CapabilityTlsProfile>,
     /// Schema-version discriminator. Always `"3"` in v0.7.0.
     pub schema_version: String,
 

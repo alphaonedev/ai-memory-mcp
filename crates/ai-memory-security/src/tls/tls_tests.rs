@@ -454,7 +454,7 @@ pub(super) fn bogus_dss() -> rustls::DigitallySignedStruct {
 /// method runs to completion (covers the body) without panicking.
 #[test]
 fn test_verifier_signature_methods_run() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_default_tls_crypto_provider();
     let verifier = FingerprintAllowlistVerifier {
         allowlist: HashSet::new(),
     };
@@ -495,7 +495,7 @@ pub(super) fn pin_map(host: &str, cert_bytes: &[u8]) -> PinnedFingerprints {
 #[test]
 fn pin_verifier_accepts_matching_fingerprint() {
     use rustls::client::danger::ServerCertVerifier;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_default_tls_crypto_provider();
     let now_dt = time::OffsetDateTime::now_utc();
     let cert_bytes = make_x509_der_with_validity(
         "peer.example",
@@ -515,7 +515,7 @@ fn pin_verifier_accepts_matching_fingerprint() {
 #[test]
 fn pin_verifier_rejects_expired_and_not_yet_valid_cert_std5_p2_11() {
     use rustls::client::danger::ServerCertVerifier;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_default_tls_crypto_provider();
     let now_dt = time::OffsetDateTime::now_utc();
     let expired = make_x509_der_with_validity(
         "peer.example",
@@ -619,7 +619,7 @@ fn pin_verifier_acceptany_policy_passes_unpinned_host() {
 #[test]
 fn pin_verifier_signature_methods_are_not_stubbed() {
     use rustls::client::danger::ServerCertVerifier;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_default_tls_crypto_provider();
     let verifier = FingerprintPinServerVerifier::new(
         pin_map("peer.example", b"some other cert"),
         UnpinnedHostPolicy::Reject,

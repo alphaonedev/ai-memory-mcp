@@ -865,6 +865,7 @@ fn types_and_restore_checks_cover_orphan_symlink_report_and_store_url_arms() {
     let manifest = BackupManifest {
         snapshot: "ai-memory-test.db".into(),
         sha256: "00".repeat(32),
+        sha384: Some("11".repeat(48)),
         bytes: 12,
         source_db: target.display().to_string(),
         version: "1.0.2".into(),

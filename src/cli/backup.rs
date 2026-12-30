@@ -34,7 +34,8 @@ use std::path::{Path, PathBuf};
 use types::{
     BACKEND_SQLITE, BACKUP_TS_FMT, BackupPolicy, LockError, MOVE_ASIDE_REMEDY,
     ManifestVerification, PRIVATE_FILE_MODE, SQLITE_SIDECAR_SUFFIXES, VERB_BACKUP, is_busy,
-    manifest_file_name, path_present, set_file_mode, sha256_hex, sidecar_path, sync_dir,
+    manifest_file_name, path_present, set_file_mode, sha256_hex, sha384_hex, sidecar_path,
+    sync_dir,
 };
 
 /// v1.0.0 #3131 — refuse the restore while anything still holds the target
@@ -521,11 +522,13 @@ fn run_backup_with(
 
     let bytes = stage.file().metadata()?.len();
     let sha = sha256_hex(stage.file())?;
+    let sha384 = sha384_hex(stage.file())?;
 
     let created_at = chrono::Utc::now().to_rfc3339();
     let mut manifest = BackupManifest {
         snapshot: snapshot_name.clone(),
         sha256: sha.clone(),
+        sha384: Some(sha384.clone()),
         bytes,
         source_db: source_db.to_string_lossy().into_owned(),
         version: crate::PKG_VERSION.to_string(),
@@ -554,6 +557,7 @@ fn run_backup_with(
             backend: BACKEND_SQLITE.to_string(),
             schema_version,
             memory_count,
+            sha384: Some(sha384),
         };
         manifest::sign_into(&mut manifest, &payload, key)?;
     }

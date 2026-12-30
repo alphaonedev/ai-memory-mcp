@@ -49,7 +49,7 @@ Companion v1.0.0 GA documentation:
 | `MemoryScope` Visibility Scopes | **`5`** scopes (`Private`, `Team`, `Unit`, `Org`, `Collective`) | `src/models/namespace.rs` |
 | `LifecycleState` Variants | **`8`** states (`Open`, `Active`, `Blocked`, `Done`, `Abandoned`, `Tombstoned`, `Quarantined`, `Contaminated`) | `src/models/memory.rs` |
 | `HookEvent` Variants | **`22`** hook lifecycle events (`10` wired in production / `12` unwired notify/post; `9` eligible required pre-hooks) | `src/hooks/events.rs`, `src/hooks/enforce.rs` |
-| At-Rest Envelope Versions | `0x01` (legacy), `0x02` (per-agent HKDF+AAD), `0x03` (per-record DEK, crypto-erasable), `0x04` (erased tombstone), `0x05` (E2E scope envelope, crypto-erasable) | `src/encryption/mod.rs`, `src/encryption/scope.rs` |
+| At-Rest Envelope Versions | `0x01` (legacy), `0x02` (per-agent HKDF+AAD), `0x03` (per-record DEK, crypto-erasable), `0x04` (erased tombstone), `0x05` (E2E scope envelope, crypto-erasable), `0x06` (post-quantum Envelope v3 ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM, crypto-erasable) | `src/encryption/mod.rs`, `src/encryption/scope.rs`, `crates/ai-memory-security/src/encryption/envelope_v3.rs` |
 | `asi-hard` Pinned Security Knobs | **`32`** knobs (`KNOBS` array) | `src/security_profile.rs` |
 | `doctor --posture enterprise-federation` | **`25`** checks (`ENTERPRISE_FEDERATION_CHECK_COUNT = 25`; returns `0` iff all `25` pass, else `2`) | `src/enterprise_federation_posture.rs` |
 | §7 Enterprise-Federation Live Re-Certification (`#10698`) | **`STATUS=LIVE as of 2026-12-08`**, bound to `246fec10efa98ecbf7564f24898e310aedb015bc` (`25/25` posture `2/2/1/0`, `196/196` + `65/65` PG `PASS`, `15/15` removal `PROVEN`, live PG `19.0` bootstrap `PASS`, `MANIFEST.sha256` `12/12`) | `docs/compliance/evidence/cert-246fec10e/` |
@@ -578,7 +578,8 @@ Source: `src/storage/migrations.rs`, `migrations/`, `src/store/postgres/`.
   - `0x03`: Per-record DEK envelope — **crypto-erasable**
   - `0x04`: Erased tombstone marker (DEK destroyed)
   - `0x05`: E2E scope-shared envelope — **crypto-erasable**
-  - Both `0x03` and `0x05` are crypto-erasable envelope versions (`CRYPTO_ERASABLE_ENVELOPE_VERSIONS = [0x03, 0x05]`).
+  - `0x06`: Post-quantum Envelope v3 (`ML-KEM-1024 -> HKDF-SHA-384 -> AES-256-GCM`, `#10521` Phase 2) — **crypto-erasable**
+  - `0x03`, `0x05`, and `0x06` are the crypto-erasable envelope versions (`CRYPTO_ERASABLE_ENVELOPE_VERSIONS = [0x03, 0x05, 0x06]`).
 
 ---
 

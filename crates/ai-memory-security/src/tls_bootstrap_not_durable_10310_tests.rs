@@ -274,7 +274,7 @@ async fn renewal_tick_failed_logs_whole_chain_10330() {
     }
     let _reset = SeamReset;
     let listener_dir = tempfile::tempdir().expect("tempdir under TMPDIR");
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls::install_default_tls_crypto_provider();
     let tls = ensure_local_tls(listener_dir.path(), HOST_10310).expect("first boot");
     let reload = crate::tls::load_rustls_config(&tls.cert_path, &tls.key_path)
         .await

@@ -393,7 +393,7 @@ tr:last-child td{border-bottom:none}
         <h3>Per-Record &amp; Scope Crypto-Erase (<code>0x03</code> &amp; <code>0x05</code>)</h3>
         <ul>
           <li><strong><code>0x02</code>:</strong> Per-agent HKDF-SHA256 + XChaCha20-Poly1305 with AAD.</li>
-          <li><strong><code>0x03</code> &amp; <code>0x05</code>:</strong> Per-record DEK (<code>0x03</code>) and E2E scope-shared (<code>0x05</code>) envelopes — both support cryptographic erasure (destroying the DEK and writing a <code>0x04</code> erased tombstone).</li>
+          <li><strong><code>0x03</code>, <code>0x05</code> &amp; <code>0x06</code>:</strong> Per-record DEK (<code>0x03</code>), E2E scope-shared (<code>0x05</code>), and post-quantum Envelope v3 ML-KEM-1024 + AES-256-GCM (<code>0x06</code>) envelopes — all support cryptographic erasure (destroying the DEK and writing a <code>0x04</code> erased tombstone).</li>
           <li><strong>Fail-closed absent-key:</strong> When at-rest encryption is requested, missing key material refuses writes rather than silently persisting plaintext.</li>
           <li>Full lifecycle guide: <a href="crypto-key-lifecycle.html">Zero-Touch Crypto Key Lifecycle</a>.</li>
         </ul>

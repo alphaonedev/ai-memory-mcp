@@ -135,7 +135,7 @@ fn admin_url() -> Option<String> {
 }
 
 async fn open_scratch_pg(admin: &str) -> (pg_barrier::ScratchDb, PostgresStore) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let _ = key_dir_sandbox::pin();
     let db = pg_barrier::ScratchDb::create(admin, SCRATCH_PREFIX)
         .await

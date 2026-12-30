@@ -442,6 +442,8 @@ mod tests {
         assert!(leaves.contains(&"corroboration.non_operator_max_priority".to_string()));
         // #10836 — `[security].require_agent_attestation` leaf.
         assert!(leaves.contains(&"security.require_agent_attestation".to_string()));
+        // #10521 Phase 1 — `[tls].profile` leaf.
+        assert!(leaves.contains(&"tls.profile".to_string()));
     }
 
     #[test]
@@ -456,8 +458,9 @@ mod tests {
         // added `[decision]` (5 leaves: provider, abstain_threshold,
         // timeout_ms, endpoint, model -> 189); #10646 G-03b added
         // `[corroboration]` (5 leaves -> 194); #10836 added
-        // `[security].require_agent_attestation` (195).
-        assert_eq!(accepted_leaf_count(), 195, "{:#?}", accepted_leaf_keys());
+        // `[security].require_agent_attestation` (195); #10521 Phase 1 added
+        // `[tls].profile` (196).
+        assert_eq!(accepted_leaf_count(), 196, "{:#?}", accepted_leaf_keys());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use super::types::{
     SQLITE_SIDECAR_SUFFIXES, SelectedSnapshot, StagedFile, TARGET_APPEARED, VERB_RESTORE,
     checkpoint_before_sidecar_removal, file_mode, move_deferred_audit_artifacts_aside,
     move_orphan_sidecars_aside, path_present, publish_dir, remove_staged_sidecars,
-    resolve_restore_target, set_file_mode, sha256_hex, sidecar_path, sync_dir,
+    resolve_restore_target, set_file_mode, sha256_hex, sha384_hex, sidecar_path, sync_dir,
 };
 use super::{
     RestoreArgs, StoreDisagreement, copy_into_new_file, lock_exclusive, note_unverified_restore,
@@ -271,6 +271,22 @@ pub(super) fn run_restore_with(
                 manifest.sha256,
                 observed
             );
+        }
+        // #10521 Phase 2 — when the manifest carries a SHA-384 digest, verify
+        // it fail-closed (legacy SHA-256-only manifests without `sha384` remain
+        // backward-compatible).
+        if let Some(expected_sha384) = manifest.sha384.as_deref() {
+            let observed_sha384 = sha384_hex(&staged.file).with_context(|| {
+                format!(
+                    "hashing (sha384) the staged restore {}",
+                    staged_path.display()
+                )
+            })?;
+            if observed_sha384 != expected_sha384 {
+                anyhow::bail!(
+                    "sha384 mismatch — manifest says {expected_sha384}, snapshot is {observed_sha384}"
+                );
+            }
         }
     }
 

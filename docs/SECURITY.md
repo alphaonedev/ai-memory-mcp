@@ -835,6 +835,12 @@ For compliance-grade audit, also:
 - Enable Prometheus `/metrics` and scrape the full counter set.
 - Retain `archive` memories (don't `archive purge`).
 
+## Post-Quantum Cryptography (`#10521` Phases 1 & 2)
+
+- **In transit:** Unified `aws-lc-rs` rustls `CryptoProvider` factory with named fail-closed profiles (`[tls].profile` / `AI_MEMORY_TLS_PROFILE`: `interop` default offering `X25519MLKEM768` first; `cnsa2` opt-in enforcing TLS 1.3 ONLY + `MLKEM1024` ONLY + `TLS_AES_256_GCM_SHA384` ONLY + `sha384:` certificate pins; `classical` opt-in).
+- **At rest:** Post-quantum **Envelope v3 (`0x06`)** (`ML-KEM-1024 -> HKDF-SHA-384 -> AES-256-GCM`, per-record DEK with `(version=3, suite_id, agent_id, memory_id)` AAD binding, `reseal_v2_to_v3`, `KemKeyStore` trait boundary, and SHA-384 backup manifest digests). Crypto-erase (`0x04`) covers `CRYPTO_ERASABLE_ENVELOPE_VERSIONS` (`0x03`, `0x05`, and `0x06`).
+- **Claims discipline (rule C45):** Ed25519 remains the operational signature suite; ML-DSA-87 signatures, re-anchor runtime, and CBOM ship in Phases 3 & 4, and X.509 ML-DSA certificate verification awaits upstream `rustls`. See [`docs/security/post-quantum-cryptography.md`](security/post-quantum-cryptography.md).
+
 ## Responsible disclosure
 
 If you find a security vulnerability, please:
