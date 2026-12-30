@@ -728,9 +728,9 @@ pub use list_search::{
 pub use namespace_standards::auto_detect_parent;
 pub use namespace_standards::build_namespace_governance_chain;
 pub use namespace_standards::{
-    build_namespace_chain, clear_namespace_standard, get_namespace_meta_entry,
-    get_namespace_parent, get_namespace_standard, namespace_standard_binding,
-    set_namespace_standard,
+    NamespaceStandardRow, build_namespace_chain, clear_namespace_standard,
+    get_namespace_meta_entry, get_namespace_parent, get_namespace_standard,
+    get_namespace_standard_state, namespace_standard_binding, set_namespace_standard,
 };
 pub use pending_actions::{
     ApproveOutcome, ApprovePrecondition, ApproveSurface, ApproverEligibility, RejectOutcome,

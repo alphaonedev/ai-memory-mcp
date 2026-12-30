@@ -573,6 +573,37 @@ pub trait MemoryStoreArchivePortability: Send + Sync {
         })
     }
 
+    /// `#10392` / `#10639` — Paged full-row read of `archived_memory_links`
+    /// ordered deterministically by `(archived_at ASC, source_id ASC,
+    /// target_id ASC, relation ASC)`.
+    ///
+    /// # Errors
+    /// Returns `Backend` or `UnsupportedCapability` on failure.
+    async fn export_archived_links_page(
+        &self,
+        _namespace: Option<&str>,
+        _limit: usize,
+        _offset: usize,
+    ) -> StoreResult<Vec<crate::ArchivedMemoryLinkRow>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "EXPORT_ARCHIVED_LINKS_PAGE".to_string(),
+        })
+    }
+
+    /// `#10392` / `#10639` — Idempotent full-row write of `archived_memory_links`
+    /// rows using `ON CONFLICT (source_id, target_id, relation) DO NOTHING`.
+    ///
+    /// # Errors
+    /// Returns `InvalidInput`, `Stopped`, or `Backend` on failure.
+    async fn import_archived_links(
+        &self,
+        _rows: &[crate::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "IMPORT_ARCHIVED_LINKS".to_string(),
+        })
+    }
+
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
         Err(StoreError::UnsupportedCapability {
             capability: "ARCHIVE_STATS".to_string(),

@@ -820,7 +820,7 @@ async fn pg_sync_push_quota_refusal_returns_429() {
         0,
         "nothing applied before the very-first-row refusal; body={b}"
     );
-    assert_eq!(b["storage_backend"], "postgres", "body={b}");
+    assert!(b.get("storage_backend").is_none(), "#8962: body={b}");
 }
 
 // ===================================================================

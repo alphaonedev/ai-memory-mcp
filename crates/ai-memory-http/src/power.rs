@@ -230,7 +230,6 @@ pub async fn detect_contradictions(
         return Json(json!({
             "memories": candidates,
             "links": links,
-            (field_names::STORAGE_BACKEND): "postgres",
         }))
         .into_response();
     }
@@ -440,6 +439,9 @@ pub(crate) async fn list_namespaces_with_query(
     {
         return crate::handlers::inventory::invalid_prefix_response(e);
     }
+    if let Err(resp) = crate::validate_offset(q.offset) {
+        return resp;
+    }
     let limit = q.resolved_limit();
     let offset = q.resolved_offset();
     let prefix = q.prefix().map(str::to_string);
@@ -570,7 +572,6 @@ pub async fn get_taxonomy(
                 "tree": tax.tree,
                 (field_names::TOTAL_COUNT): tax.total_count,
                 "truncated": tax.truncated,
-                (field_names::STORAGE_BACKEND): "postgres",
             }))
             .into_response(),
             Err(e) => store_err_to_response(e),
@@ -712,7 +713,6 @@ pub async fn get_taxonomy(
             "tree": root_node,
             (field_names::TOTAL_COUNT): total_count,
             "truncated": truncated,
-            (field_names::STORAGE_BACKEND): "postgres",
         }))
         .into_response();
     }

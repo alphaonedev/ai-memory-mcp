@@ -424,20 +424,27 @@ pub async fn kg_query(
             .into_response();
     }
     let max_depth = body.max_depth.unwrap_or(1);
-    let valid_at = body
-        .valid_at
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(t) = valid_at
-        && let Err(e) = validate::validate_expires_at_format(t)
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": format!("invalid valid_at: {e}")})),
-        )
-            .into_response();
-    }
+    let valid_at = match body.valid_at.as_deref() {
+        None => None,
+        Some(raw) => {
+            let t = raw.trim();
+            if t.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "valid_at must be an RFC3339 timestamp (got empty string)"})),
+                )
+                    .into_response();
+            }
+            if let Err(e) = validate::validate_rfc3339_timestamp("valid_at", t) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": format!("invalid valid_at: {e}")})),
+                )
+                    .into_response();
+            }
+            Some(t)
+        }
+    };
     let allowed_agents: Option<Vec<String>> = body.allowed_agents.as_ref().map(|v| {
         v.iter()
             .map(|s| s.trim().to_string())

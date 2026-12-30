@@ -387,71 +387,108 @@ pub(super) fn section_reflection_health(conn: &rusqlite::Connection) -> ReportSe
     let mut severity = Severity::Info;
     let mut notes: Vec<String> = Vec::new();
 
-    // ── depth-distribution per namespace ─────────────────────────────
-    let dist_rows = db::doctor_reflection_depth_distribution(conn).unwrap_or_default();
-
-    if dist_rows.is_empty() {
-        facts.push(("reflections_observed".into(), "none".into()));
-    } else {
-        // Per-namespace breakdown.
-        for row in &dist_rows {
-            facts.push((
-                format!("ns::{}::dist", row.namespace),
-                format!(
-                    "depth-0={} depth-1={} depth-2={} depth-3+={} avg={:.2} max={}",
-                    row.depth0,
-                    row.depth1,
-                    row.depth2,
-                    row.depth3_plus,
-                    row.avg_depth,
-                    row.max_depth
-                ),
-            ));
-            // WARN when max_depth approaches the compiled cap (cap=3, warn at >=2).
-            // The cap value is the `GovernancePolicy` compiled-in default; namespaces
-            // with a custom cap resolved via governance are out of scope here (we'd
-            // need to query every namespace's policy chain, which is expensive).
-            const WARN_DEPTH_THRESHOLD: i64 = 2;
-            if row.max_depth >= WARN_DEPTH_THRESHOLD {
-                severity = severity_max(severity, Severity::Warning);
-                notes.push(format!(
-                    "namespace '{}' max_depth={} approaches default cap (max_reflection_depth=3)",
-                    row.namespace, row.max_depth
-                ));
+    // ── depth-distribution per namespace (#4780: read fault => Critical) ──
+    match db::doctor_reflection_depth_distribution(conn) {
+        Ok(dist_rows) => {
+            if dist_rows.is_empty() {
+                facts.push(("reflections_observed".into(), "none".into()));
+            } else {
+                for row in &dist_rows {
+                    facts.push((
+                        format!("ns::{}::dist", row.namespace),
+                        format!(
+                            "depth-0={} depth-1={} depth-2={} depth-3+={} avg={:.2} max={}",
+                            row.depth0,
+                            row.depth1,
+                            row.depth2,
+                            row.depth3_plus,
+                            row.avg_depth,
+                            row.max_depth
+                        ),
+                    ));
+                    const WARN_DEPTH_THRESHOLD: i64 = 2;
+                    if row.max_depth >= WARN_DEPTH_THRESHOLD {
+                        severity = severity_max(severity, Severity::Warning);
+                        notes.push(format!(
+                            "namespace '{}' max_depth={} approaches default cap (max_reflection_depth=3)",
+                            row.namespace, row.max_depth
+                        ));
+                    }
+                }
             }
+        }
+        Err(e) => {
+            severity = Severity::Critical;
+            facts.push(("reflections_observed".into(), format!("unavailable ({e})")));
+            notes.push(format!(
+                "#4780: reflection depth distribution query failed ({e}) — reflection health is unknown"
+            ));
         }
     }
 
     // ── per-namespace totals (24h / 7d / all-time) ───────────────────
-    let totals = db::doctor_reflection_totals_by_namespace(conn).unwrap_or_default();
-    for (ns, last_24h, last_7d, all_time) in &totals {
-        facts.push((
-            format!("ns::{}::totals", ns),
-            format!("24h={last_24h} 7d={last_7d} all_time={all_time}"),
-        ));
+    match db::doctor_reflection_totals_by_namespace(conn) {
+        Ok(totals) => {
+            for (ns, last_24h, last_7d, all_time) in &totals {
+                facts.push((
+                    format!("ns::{}::totals", ns),
+                    format!("24h={last_24h} 7d={last_7d} all_time={all_time}"),
+                ));
+            }
+        }
+        Err(e) => {
+            severity = Severity::Critical;
+            facts.push(("reflection_totals".into(), format!("unavailable ({e})")));
+            notes.push(format!(
+                "#4780: reflection totals query failed ({e}) — reflection counts are unknown"
+            ));
+        }
     }
 
     // ── depth-limit refusals last 24h ────────────────────────────────
     let last_day_cutoff = (chrono::Utc::now() - chrono::Duration::hours(24)).to_rfc3339();
-    let refusals_24h =
-        db::doctor_reflection_depth_exceeded_count(conn, &last_day_cutoff).unwrap_or(0);
-    facts.push(("depth_limit_refusals_24h".into(), refusals_24h.to_string()));
-
-    if refusals_24h > 0 {
-        severity = severity_max(severity, Severity::Warning);
-        notes.push(format!(
-            "{refusals_24h} depth-limit refusal(s) in the last 24h \
-             (event_type='reflection.depth_exceeded' in signed_events)"
-        ));
+    match db::doctor_reflection_depth_exceeded_count(conn, &last_day_cutoff) {
+        Ok(refusals_24h) => {
+            facts.push(("depth_limit_refusals_24h".into(), refusals_24h.to_string()));
+            if refusals_24h > 0 {
+                severity = severity_max(severity, Severity::Warning);
+                notes.push(format!(
+                    "{refusals_24h} depth-limit refusal(s) in the last 24h \
+                     (event_type='reflection.depth_exceeded' in signed_events)"
+                ));
+            }
+        }
+        Err(e) => {
+            severity = Severity::Critical;
+            facts.push((
+                "depth_limit_refusals_24h".into(),
+                format!("unavailable ({e})"),
+            ));
+            notes.push(format!(
+                "#4780: reflection depth_exceeded 24h query failed ({e})"
+            ));
+        }
     }
 
     // All-time refusals as an informational counter.
-    let refusals_all =
-        db::doctor_reflection_depth_exceeded_count(conn, "1970-01-01T00:00:00Z").unwrap_or(0);
-    facts.push((
-        "depth_limit_refusals_all_time".into(),
-        refusals_all.to_string(),
-    ));
+    match db::doctor_reflection_depth_exceeded_count(conn, "1970-01-01T00:00:00Z") {
+        Ok(refusals_all) => {
+            facts.push((
+                "depth_limit_refusals_all_time".into(),
+                refusals_all.to_string(),
+            ));
+        }
+        Err(e) => {
+            severity = Severity::Critical;
+            facts.push((
+                "depth_limit_refusals_all_time".into(),
+                format!("unavailable ({e})"),
+            ));
+            notes.push(format!(
+                "#4780: reflection depth_exceeded all-time query failed ({e})"
+            ));
+        }
+    }
 
     let note = if notes.is_empty() {
         None
@@ -616,5 +653,28 @@ pub(super) struct AtomisationCuratorProbe<'a>(pub(super) &'a rusqlite::Connectio
 impl DiagnosticProbe for AtomisationCuratorProbe<'_> {
     fn run(&self) -> ReportSection {
         section_atomisation_curator_2985(self.0)
+    }
+}
+
+#[cfg(test)]
+mod reflection_fault_tests_4780 {
+    use super::*;
+
+    #[test]
+    fn reflection_section_reports_critical_on_storage_fault_4780() {
+        // Fresh bare rusqlite connection with no memories/signed_events tables
+        // forces storage read faults in all reflection doctor queries.
+        let conn = rusqlite::Connection::open_in_memory().expect("bare sqlite");
+        let section = section_reflection_health(&conn);
+        assert_eq!(
+            section.severity,
+            Severity::Critical,
+            "#4780: storage read faults must escalate Reflection section to Critical; got: {section:?}"
+        );
+        assert!(
+            section.note.as_deref().is_some_and(|n| n.contains("#4780")),
+            "expected actionable #4780 note; got: {:?}",
+            section.note
+        );
     }
 }

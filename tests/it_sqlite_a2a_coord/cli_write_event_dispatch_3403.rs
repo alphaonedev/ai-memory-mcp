@@ -167,6 +167,7 @@ fn store_args(namespace: &str, title: &str, content: &str) -> ai_memory::cli::st
         write_v2: None,
         capability: None,
         capability_file: None,
+        on_conflict: None,
     }
 }
 

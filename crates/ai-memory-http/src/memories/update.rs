@@ -781,8 +781,16 @@ async fn update_memory_write(
         Ok((false, _)) => {
             // FBL-12 — refund the growth charge when the row vanished
             // between the charge and the write (the growth never landed).
-            if let Some((ref owner, ref ns, delta)) = quota_charge {
-                let _ = crate::quotas::refund_storage_only(&lock.0, owner, ns, delta);
+            if let Some((ref owner, ref ns, delta)) = quota_charge
+                && let Err(re) = crate::quotas::refund_storage_only(&lock.0, owner, ns, delta)
+            {
+                tracing::warn!(
+                    agent_id = %owner,
+                    namespace = %ns,
+                    delta,
+                    error = %re,
+                    "#9617: quota storage refund failed on update not-found path"
+                );
             }
             (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
         }
@@ -790,8 +798,16 @@ async fn update_memory_write(
             // FBL-12 — refund the growth charge when the write itself
             // fails (e.g. a VersionConflict) so a retry storm on a
             // conflicting update cannot slowly inflate the counter.
-            if let Some((ref owner, ref ns, delta)) = quota_charge {
-                let _ = crate::quotas::refund_storage_only(&lock.0, owner, ns, delta);
+            if let Some((ref owner, ref ns, delta)) = quota_charge
+                && let Err(re) = crate::quotas::refund_storage_only(&lock.0, owner, ns, delta)
+            {
+                tracing::warn!(
+                    agent_id = %owner,
+                    namespace = %ns,
+                    delta,
+                    error = %re,
+                    "#9617: quota storage refund failed on update error path"
+                );
             }
             // #1726 — an illegal lifecycle edge is a 409 CONFLICT (byte-parity
             // error detail with the postgres branch's

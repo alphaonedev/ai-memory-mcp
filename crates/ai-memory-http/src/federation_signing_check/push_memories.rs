@@ -14,7 +14,6 @@ use crate::handlers::federation_receive::{
     ATTESTATION_TRACE_TARGET, apply_inbound_write_attestation, next_utc_midnight,
     resolve_inbound_attribution,
 };
-use crate::models::field_names;
 use crate::validate;
 
 use super::push_types::{PushCounters, PushEnv, spawn_deferred_embedding_refresh_via_store};
@@ -680,12 +679,20 @@ pub(super) async fn apply_memories(
                     // namespace)` row check_and_record_storage_only
                     // incremented (#1544 — storage-bytes only; the daily
                     // write-count is never charged on receive).
-                    let _ = crate::quotas::refund_storage_only(
+                    if let Err(re) = crate::quotas::refund_storage_only(
                         &conn.0,
                         &attribute_agent,
                         &mem.namespace,
                         bytes_estimate,
-                    );
+                    ) {
+                        tracing::warn!(
+                            agent_id = %attribute_agent,
+                            namespace = %mem.namespace,
+                            delta = bytes_estimate,
+                            error = %re,
+                            "#9617: quota storage refund failed on sync_push apply_remote_memory error"
+                        );
+                    }
                 }
                 tracing::warn!("sync_push: apply_remote_memory failed for {}: {e}", mem.id);
                 counters.skipped += 1;
@@ -721,7 +728,6 @@ pub(super) async fn apply_memories(
                 (crate::handlers::QUOTA_REFUSED_FIELD): counters.quota_refused,
                 (crate::handlers::ATTESTATION_REJECTIONS_FIELD): crate::handlers::federation_receive::rejections_in_wire_order(&counters.attestation_rejections),
                 "reset_at": reset_at,
-                (field_names::STORAGE_BACKEND): "postgres",
             })),
         )
             .into_response());

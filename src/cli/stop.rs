@@ -198,7 +198,7 @@ pub async fn cmd_stop(
                     None,
                     None,
                     origin_node_id.clone(),
-                    app_config.api_key.clone(),
+                    crate::handlers::transport::boot_shared_key(app_config.api_key.as_deref()),
                 ) {
                     cfg.signing_key = Some(std::sync::Arc::new(sk));
                     match crate::federation::rewind_intent::broadcast_fleet_record_stop_quorum(

@@ -1174,7 +1174,7 @@ mod pg {
         );
 
         let r = push(&f.router, &actor.id, &t2).await;
-        assert_eq!(r["storage_backend"], "postgres", "body={r}");
+        assert!(r.get("storage_backend").is_none(), "#8962: body={r}");
         assert_not_acked(
             &r,
             "#4024 (pg): a causally premature transition must not be acked as a noop",

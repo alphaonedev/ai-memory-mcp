@@ -457,8 +457,8 @@ fn get_standard_happy_path() {
         handle_namespace_get_standard(&conn, &json!({"namespace": "ns-get"}), None).expect("ok");
     assert_eq!(resp["standard_id"].as_str(), Some(id.as_str()));
     assert_eq!(resp["title"].as_str(), Some("got"));
-    // governance defaults filled in.
-    assert!(resp["governance"].is_object());
+    // #3395: NoGovernance standard memory returns governance: null.
+    assert!(resp["governance"].is_null(), "got: {resp}");
 }
 
 // get_standard: standard_id present but memory deleted — warning surfaced.
@@ -526,12 +526,15 @@ fn clear_standard_invalid_namespace_rejected() {
     assert!(!err.is_empty());
 }
 
-// extract_governance: empty metadata returns default policy.
+// extract_governance: #3395 empty/absent metadata returns null.
 #[test]
 fn extract_governance_default_when_missing_metadata() {
     let val = json!({"id": "x"});
     let gov = extract_governance(&val);
-    assert!(gov.is_object());
+    assert!(
+        gov.is_null(),
+        "expected null for absent metadata; got: {gov}"
+    );
 }
 
 // extract_governance: full metadata with valid governance.

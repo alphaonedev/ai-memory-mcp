@@ -149,9 +149,7 @@ fn export_body(
         // that sorts before the cursor).
         (field_names::SNAPSHOT): false,
     });
-    if let (Some(backend), Some(obj)) = (storage_backend, body.as_object_mut()) {
-        obj.insert(field_names::STORAGE_BACKEND.to_string(), json!(backend));
-    }
+    let _ = storage_backend;
     // #8444 r2 sec LOW-2: the A2A task rows (content-free: ids, states and
     // history entries that name inbox memories) ride the final page only, so a
     // multi-page walk carries them exactly once.

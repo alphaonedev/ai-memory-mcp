@@ -233,7 +233,7 @@ async fn check(app: AppState) -> (Value, Value) {
         ALICE,
         Some(json!({
             "url": "https://example.com/hook-3407",
-            "events": "store",
+            "events": "memory_store",
             "secret": "per-sub-secret-3407",
         })),
     )

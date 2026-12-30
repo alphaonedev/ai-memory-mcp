@@ -28,8 +28,8 @@ pub use coordination::{
 pub use core::MemoryStoreCore;
 pub use federation::{FleetControlLock, MemoryStoreFederation};
 pub use governance::{
-    MemoryStoreGovernance, SalSubscriptionDlqEntry, SalSubscriptionEventEntry,
-    SalSubscriptionReplayResult, SalTranscriptSweepReport,
+    MemoryStoreGovernance, NamespaceStandardState, SalSubscriptionDlqEntry,
+    SalSubscriptionEventEntry, SalSubscriptionReplayResult, SalTranscriptSweepReport,
 };
 pub use identity::MemoryStoreIdentity;
 pub use introspection_kg::MemoryStoreIntrospectionKg;

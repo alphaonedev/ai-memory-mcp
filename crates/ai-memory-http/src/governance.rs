@@ -135,7 +135,6 @@ pub async fn list_pending(
                 Json(json!({
                     "count": filtered.len(),
                     "pending": filtered,
-                    (field_names::STORAGE_BACKEND): "postgres",
                     (field_names::OWNER_SCOPE): if is_admin { "admin" } else { "caller" },
                 }))
                 .into_response()
@@ -369,7 +368,6 @@ pub async fn approve_pending(
                     (field_names::DECIDED_BY): agent_id,
                     "executed": executed_id.is_some(),
                     "memory_id": executed_id,
-                    (field_names::STORAGE_BACKEND): "postgres",
                 });
                 let decision = PendingDecision {
                     id: id.clone(),
@@ -405,7 +403,6 @@ pub async fn approve_pending(
                         "votes": votes,
                         "quorum": quorum,
                         "reason": crate::errors::msg::CONSENSUS_NOT_REACHED,
-                        (field_names::STORAGE_BACKEND): "postgres",
                     })),
                 )
                     .into_response()
@@ -669,7 +666,6 @@ pub async fn reject_pending(
                     "rejected": true,
                     "id": id,
                     (field_names::DECIDED_BY): agent_id,
-                    (field_names::STORAGE_BACKEND): "postgres",
                 });
                 let decision = PendingDecision {
                     id: id.clone(),

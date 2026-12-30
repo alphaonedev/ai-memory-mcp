@@ -85,7 +85,9 @@ pub enum StoreError {
     /// [`crate::quotas::QuotaError`] so the HTTP surface returns the
     /// byte-identical 429 `QUOTA_EXCEEDED` envelope the sqlite handler path
     /// produces via `quotas::check_and_record`.
-    #[error("quota exceeded for {agent_id} in {namespace}: {limit} {current}/{max}")]
+    #[error(
+        "QUOTA_EXCEEDED: agent {agent_id} namespace {namespace} hit {limit} (current={current}, max={max})"
+    )]
     QuotaExceeded {
         agent_id: String,
         namespace: String,

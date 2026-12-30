@@ -250,7 +250,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
             .push(signal_task);
 
         if prepared.cert_peer_bindings.is_some() || prepared.agent_table.is_some() {
-            axum_server::bind(prepared.socket_addr)
+            axum_server::from_tcp(prepared.listener)?
                 .acceptor(tls::serve_rustls_acceptor_with_bindings(
                     &prepared.tls_config,
                     prepared.cert_peer_bindings,
@@ -260,7 +260,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
                 .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
                 .await?;
         } else {
-            axum_server::bind(prepared.socket_addr)
+            axum_server::from_tcp(prepared.listener)?
                 .acceptor(tls::serve_rustls_acceptor(&prepared.tls_config))
                 .handle(handle)
                 .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())

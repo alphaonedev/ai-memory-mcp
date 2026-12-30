@@ -1434,6 +1434,15 @@ impl ai_memory_sal::MemoryStoreGovernance for PostgresStore {
         self.get_namespace_standard_inner(_ctx, namespace).await
     }
 
+    async fn get_namespace_standard_state(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+    ) -> StoreResult<ai_memory_sal::traits::NamespaceStandardState> {
+        self.get_namespace_standard_state_inner(ctx, namespace)
+            .await
+    }
+
     async fn build_namespace_chain(&self, namespace: &str) -> StoreResult<Vec<String>> {
         self.build_namespace_chain_inner(namespace).await
     }
@@ -1903,6 +1912,23 @@ impl ai_memory_sal::MemoryStoreArchivePortability for PostgresStore {
     ) -> StoreResult<ArchiveImportOutcome> {
         self.gate_record_stop().await?;
         archive_migrate_9946::import_archived_pg(self, rows).await
+    }
+
+    async fn export_archived_links_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<ai_memory_sal::ArchivedMemoryLinkRow>> {
+        archive_migrate_9946::export_archived_links_page_pg(self, namespace, limit, offset).await
+    }
+
+    async fn import_archived_links(
+        &self,
+        rows: &[ai_memory_sal::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        self.gate_record_stop().await?;
+        archive_migrate_9946::import_archived_links_pg(self, rows).await
     }
 
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {

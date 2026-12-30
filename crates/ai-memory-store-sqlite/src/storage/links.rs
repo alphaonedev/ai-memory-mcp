@@ -381,7 +381,7 @@ pub fn create_link_signed_with_window(
     let parse_claim = |label: &'static str, raw: &str| -> Result<String> {
         crate::models::write_clock::WriteClock::from_caller(label, raw)
             .map(crate::models::write_clock::WriteClock::canonical)
-            .map_err(|e| anyhow::anyhow!("{e} (field: {label})"))
+            .map_err(anyhow::Error::new)
     };
     let created_at_str = match window.created_at {
         Some(raw) if !raw.is_empty() => parse_claim(crate::models::field_names::CREATED_AT, raw)?,

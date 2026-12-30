@@ -126,4 +126,9 @@ pub struct StoreArgs {
     /// Conflicts with `--capability`.
     #[arg(long, conflicts_with = "capability")]
     pub capability_file: Option<std::path::PathBuf>,
+    /// `#3035` — Conflict strategy when a memory with the same `(title, namespace)`
+    /// already exists: `merge` (default on CLI — upsert), `error` (refuse), or
+    /// `version` (store under the next versioned title).
+    #[arg(long = "on-conflict")]
+    pub on_conflict: Option<String>,
 }

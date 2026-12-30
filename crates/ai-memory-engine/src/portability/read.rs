@@ -345,27 +345,9 @@ pub fn read_all_namespace_meta(conn: &Connection) -> Result<Vec<NamespaceMetaRow
 // ── archived_memory_links (#2571, schema v70 / #1771) ───────────────────────
 
 /// One `archived_memory_links` row for export (issue #2571) — the v70
-/// (#1771) archive-link snapshot: a memory's links preserved at the moment
-/// it was archived, so `restore_archived` can re-attach them. Deliberately
-/// carries no FK (mirrors the table itself, `src/storage/migrations.rs` v70
-/// arm), so a snapshot referencing an id absent at import time is a
-/// harmless inert row, never an FK-abort risk.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArchivedMemoryLinkRow {
-    pub source_id: String,
-    pub target_id: String,
-    pub relation: String,
-    pub created_at: String,
-    pub valid_from: Option<String>,
-    pub valid_until: Option<String>,
-    pub observed_by: Option<String>,
-    pub signature: Option<Vec<u8>>,
-    pub attest_level: Option<String>,
-    pub archived_at: String,
-    /// v91 (#3250) — lineage-DAG cid pins. NULL on pre-v91 snapshots.
-    pub source_cid: Option<String>,
-    pub target_cid: Option<String>,
-}
+/// (`#1771` / `#10392`) Re-exported from `ai-memory-sal` so portability and
+/// cross-backend `migrate` share one canonical `archived_memory_links` DTO.
+pub use crate::store::sal_portability::dto_pure::ArchivedMemoryLinkRow;
 
 /// Read EVERY `archived_memory_links` row, ordered deterministically so the
 /// export is byte-stable.

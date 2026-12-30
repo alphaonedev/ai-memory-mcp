@@ -495,7 +495,7 @@ pub fn prepare_pending_store_memory(mem: &mut Memory, requested_by: &str) -> any
         crate::models::vocab::META_KEY_AGENT_ID.to_string(),
         serde_json::Value::String(requested_by.to_string()),
     );
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let has_signed_attestation = obj.get(field_names::ATTEST_LEVEL).and_then(|v| v.as_str())
         == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
     if !has_signed_attestation {
@@ -658,7 +658,10 @@ pub fn build_promotion_clone(
     to_namespace: &str,
     promoted_by: Option<&str>,
 ) -> Memory {
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now().map_or_else(
+        |_| crate::models::sal_pure::utc_now_micros().to_rfc3339(),
+        crate::models::write_clock::WriteClock::canonical,
+    );
     let clone_metadata = {
         let mut meta = source.metadata.clone();
         crate::identity::attest::reset_for_reowned_row(

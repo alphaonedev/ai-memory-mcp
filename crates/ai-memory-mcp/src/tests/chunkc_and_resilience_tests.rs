@@ -324,7 +324,10 @@ fn chunkc_namespace_inherit_chain_surfaces_governance() {
     assert!(payload["count"].as_u64().unwrap() >= 1);
     let standards = payload["standards"].as_array().unwrap();
     for entry in standards {
-        assert!(entry["governance"].is_object());
+        assert!(
+            entry["governance"].is_null(),
+            "#3395: NoGovernance standard in chain must serialize as null; got: {entry}"
+        );
     }
 }
 

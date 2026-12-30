@@ -11,7 +11,6 @@
 
 use crate::models::ConfidenceSource;
 use crate::models::field_names;
-use chrono::Utc;
 use rusqlite::Connection;
 
 use crate::models::{GovernancePolicy, Memory, MemoryKind};
@@ -484,12 +483,10 @@ fn reflect_with_source_read(
     // is already set, we leave it alone.
     // #9926 — a reflection the stdio session signer will seal needs the
     // canonical storage-stable `created_at` the signature covers.
-    let session_sealed = crate::identity::session_signer::covers(&input.agent_id);
-    let now = if session_sealed {
-        crate::identity::attest::now_attestable_rfc3339()
-    } else {
-        Utc::now().to_rfc3339()
-    };
+    let _session_sealed = crate::identity::session_signer::covers(&input.agent_id);
+    let now = crate::models::write_clock::WriteClock::now()
+        .map_err(|e| ReflectError::Database(e.to_string()))?
+        .canonical();
     let mut metadata = match input.metadata.clone() {
         serde_json::Value::Object(map) => map,
         _ => serde_json::Map::new(),

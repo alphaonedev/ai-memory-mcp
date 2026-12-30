@@ -45,39 +45,67 @@ pub(super) fn get_standard_inner(
         .ok_or_else(|| NamespaceGetError(crate::errors::msg::NAMESPACE_REQUIRED.to_string()))?;
     validate::validate_namespace(namespace).map_err(|e| NamespaceGetError(e.to_string()))?;
 
-    // Task 1.6: --inherit returns the full resolved chain, most-general-first.
-    let inherit = params["inherit"].as_bool().unwrap_or(false);
+    // Task 1.6 + #3395: --inherit returns the full resolved chain, most-general-first.
+    // Strict boolean validation: reject non-boolean values (e.g. `"true"`, `1`)
+    // instead of silently coercing them to `false`.
+    let inherit = match params.get("inherit") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(NamespaceGetError("inherit must be a boolean".to_string()));
+        }
+    };
     if inherit {
         let chain = namespace_standard::build_namespace_chain(conn, namespace);
         let mut standards: Vec<Value> = Vec::new();
         let mut withheld: usize = 0;
         for link in &chain {
-            match namespace_standard::lookup_namespace_standard(conn, link, caller) {
-                namespace_standard::StandardLookup::Absent => {}
-                // #2537 — a chain link the caller may not read contributes a
-                // count and nothing else (never the namespace name, which
-                // would leak the resolved ancestor path).
-                namespace_standard::StandardLookup::Withheld => withheld += 1,
-                namespace_standard::StandardLookup::Visible(std) => {
-                    let gov = match std["id"].as_str() {
-                        Some(sid) => standard_governance_response(conn, sid, &std["metadata"])
-                            .map_err(|e| {
-                                NamespaceGetError(crate::error_text::mcp_foreign_err(
-                                    CTX_NAMESPACE_GET_STANDARD,
-                                    e,
-                                ))
-                            })?,
-                        None => extract_governance(&std),
-                    };
-                    let entry = json!({
+            match db::get_namespace_standard_state(conn, link).map_err(|e| {
+                NamespaceGetError(crate::error_text::mcp_foreign_err(
+                    CTX_NAMESPACE_GET_STANDARD,
+                    e,
+                ))
+            })? {
+                db::NamespaceStandardRow::Unbound => {}
+                // `#3030` — surface severed chain entries distinctly with the
+                // effective Owner-floored governance policy.
+                db::NamespaceStandardRow::Severed => {
+                    standards.push(json!({
                         "namespace": link,
-                        (field_names::STANDARD_ID): std["id"].clone(),
-                        "title": std["title"].clone(),
-                        "content": std["content"].clone(),
-                        "priority": std["priority"].clone(),
-                        (field_names::GOVERNANCE): gov,
-                    });
-                    standards.push(entry);
+                        (field_names::STANDARD_ID): null,
+                        "severed": true,
+                        (field_names::GOVERNANCE): severed_governance_response(),
+                        "warning": "namespace standard was severed (standard memory deleted); writes are owner-floored until re-bound or cleared",
+                    }));
+                }
+                db::NamespaceStandardRow::Bound(_) => {
+                    match namespace_standard::lookup_namespace_standard(conn, link, caller) {
+                        namespace_standard::StandardLookup::Absent => {}
+                        namespace_standard::StandardLookup::Withheld => withheld += 1,
+                        namespace_standard::StandardLookup::Visible(std) => {
+                            let gov = match std["id"].as_str() {
+                                Some(sid) => {
+                                    standard_governance_response(conn, sid, &std["metadata"])
+                                        .map_err(|e| {
+                                            NamespaceGetError(crate::error_text::mcp_foreign_err(
+                                                CTX_NAMESPACE_GET_STANDARD,
+                                                e,
+                                            ))
+                                        })?
+                                }
+                                None => extract_governance(&std),
+                            };
+                            let entry = json!({
+                                "namespace": link,
+                                (field_names::STANDARD_ID): std["id"].clone(),
+                                "title": std["title"].clone(),
+                                "content": std["content"].clone(),
+                                "priority": std["priority"].clone(),
+                                (field_names::GOVERNANCE): gov,
+                            });
+                            standards.push(entry);
+                        }
+                    }
                 }
             }
         }
@@ -93,59 +121,54 @@ pub(super) fn get_standard_inner(
         return Ok(resp);
     }
 
-    // The binding is probed separately from the body so a DANGLING binding
-    // (id set, memory deleted) keeps its distinct `warning` shape.
-    let standard_id = db::get_namespace_standard(conn, namespace).map_err(|e| {
+    // `#3030` — 3-state probe distinguishes Severed (`standard_id IS NULL` row
+    // enforcing Owner floor) from Unbound (no row) and Bound (`standard_id`).
+    let state = db::get_namespace_standard_state(conn, namespace).map_err(|e| {
         NamespaceGetError(crate::error_text::mcp_foreign_err(
             CTX_NAMESPACE_GET_STANDARD,
             e,
         ))
     })?;
-    match standard_id {
-        Some(id) => match namespace_standard::lookup_namespace_standard(conn, namespace, caller) {
-            namespace_standard::StandardLookup::Visible(std) => {
-                // v0.7.0 #1326 — surface the FULL `metadata.governance`
-                // blob, not just the typed `GovernancePolicy` whitelist.
-                // The typed struct omits caller-supplied free fields
-                // like `require_approval_above_depth` (read by
-                // `storage::resolve_require_approval_above_depth`)
-                // which means set_standard would silently round-trip
-                // them into the DB while get_standard returned a
-                // policy blob that didn't surface them. The fix:
-                // start from the typed policy as the base (so default
-                // fields like `write`/`promote`/`delete`/`approver`/
-                // `inherit` populate), then layer the raw blob keys
-                // back on top — preserving every field the operator
-                // sent on set, including off-struct fields.
-                let gov =
-                    standard_governance_response(conn, &id, &std["metadata"]).map_err(|e| {
-                        NamespaceGetError(crate::error_text::mcp_foreign_err(
-                            CTX_NAMESPACE_GET_STANDARD,
-                            e,
-                        ))
-                    })?;
-                Ok(json!({
+    match state {
+        db::NamespaceStandardRow::Bound(id) => {
+            match namespace_standard::lookup_namespace_standard(conn, namespace, caller) {
+                namespace_standard::StandardLookup::Visible(std) => {
+                    let gov =
+                        standard_governance_response(conn, &id, &std["metadata"]).map_err(|e| {
+                            NamespaceGetError(crate::error_text::mcp_foreign_err(
+                                CTX_NAMESPACE_GET_STANDARD,
+                                e,
+                            ))
+                        })?;
+                    Ok(json!({
+                        "namespace": namespace,
+                        (field_names::STANDARD_ID): id,
+                        "title": std["title"].clone(),
+                        "content": std["content"].clone(),
+                        "priority": std["priority"].clone(),
+                        (field_names::GOVERNANCE): gov,
+                    }))
+                }
+                namespace_standard::StandardLookup::Withheld => Ok(json!({
                     "namespace": namespace,
-                    (field_names::STANDARD_ID): id,
-                    "title": std["title"].clone(),
-                    "content": std["content"].clone(),
-                    "priority": std["priority"].clone(),
-                    (field_names::GOVERNANCE): gov,
-                }))
+                    (field_names::STANDARD_ID): null,
+                    (field_names::STANDARDS_WITHHELD): 1,
+                })),
+                namespace_standard::StandardLookup::Absent => Ok(
+                    json!({"namespace": namespace, (field_names::STANDARD_ID): id, "warning": "standard memory not found — may have been deleted"}),
+                ),
             }
-            // #2537 — honest, body-free, and NOT an existence oracle: the id
-            // is withheld too, so the caller learns only that a standard
-            // exists here which they may not read.
-            namespace_standard::StandardLookup::Withheld => Ok(json!({
-                "namespace": namespace,
-                (field_names::STANDARD_ID): null,
-                (field_names::STANDARDS_WITHHELD): 1,
-            })),
-            namespace_standard::StandardLookup::Absent => Ok(
-                json!({"namespace": namespace, (field_names::STANDARD_ID): id, "warning": "standard memory not found — may have been deleted"}),
-            ),
-        },
-        None => Ok(json!({"namespace": namespace, (field_names::STANDARD_ID): null})),
+        }
+        db::NamespaceStandardRow::Severed => Ok(json!({
+            "namespace": namespace,
+            (field_names::STANDARD_ID): null,
+            "severed": true,
+            (field_names::GOVERNANCE): severed_governance_response(),
+            "warning": "namespace standard was severed (standard memory deleted); writes are owner-floored until re-bound or cleared",
+        })),
+        db::NamespaceStandardRow::Unbound => {
+            Ok(json!({"namespace": namespace, (field_names::STANDARD_ID): null}))
+        }
     }
 }
 
@@ -180,8 +203,10 @@ pub fn merge_governance_for_response(metadata: &Value) -> Value {
     // (`write: any`) the pre-#4285 read showed. The raw stored keys are NOT
     // overlaid (an unparseable policy's fields are not honoured), and the
     // reason is a fixed category — never the stored value (#4285 F3).
+    // `#3395` — When a standard carries no `metadata.governance` policy,
+    // return `Value::Null` rather than fabricating a synthetic default policy.
     let base = match crate::db::classify_standard_metadata_value(metadata) {
-        crate::db::StandardMetadata::NoGovernance => GovernancePolicy::default(),
+        crate::db::StandardMetadata::NoGovernance => return Value::Null,
         crate::db::StandardMetadata::Policy(p, _) => *p,
         crate::db::StandardMetadata::Corrupt(reason) => {
             return corrupt_governance_response(reason);
@@ -206,6 +231,14 @@ pub fn merge_governance_for_response(metadata: &Value) -> Value {
         }
     }
     Value::Object(merged)
+}
+
+/// `#3030` — Effective Owner-floored governance policy surfaced for a severed
+/// namespace standard (`standard_id IS NULL`).
+#[must_use]
+pub fn severed_governance_response() -> Value {
+    serde_json::to_value(GovernancePolicy::default().with_severed_standard_floor())
+        .unwrap_or(Value::Null)
 }
 
 /// #4285 — the get-standard governance block for a CORRUPT standard: the
@@ -252,7 +285,7 @@ fn standard_governance_response(
 /// field. See [`merge_governance_for_response`] for the merge contract.
 pub fn extract_governance(mem_val: &Value) -> Value {
     let Some(meta) = mem_val.get(param_names::METADATA) else {
-        return serde_json::to_value(GovernancePolicy::default()).unwrap_or(Value::Null);
+        return Value::Null;
     };
     merge_governance_for_response(meta)
 }

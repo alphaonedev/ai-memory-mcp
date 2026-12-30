@@ -242,7 +242,6 @@ pub(super) async fn subscribe(
             (field_names::AGENT_FILTER): target.agent_filter,
             "agent_id": spec.caller,
             (field_names::CREATED_BY): spec.caller,
-            (field_names::STORAGE_BACKEND): "postgres",
         })),
     )
         .into_response()
@@ -297,20 +296,10 @@ pub(super) async fn unsubscribe(
     };
     match target_id {
         Some(id) => match app.store.delete(&ctx, &id).await {
-            Ok(()) => (
-                StatusCode::OK,
-                Json(
-                    json!({"id": id, "removed": true, (field_names::STORAGE_BACKEND): "postgres"}),
-                ),
-            )
-                .into_response(),
-            Err(crate::store::StoreError::NotFound { .. }) => (
-                StatusCode::OK,
-                Json(
-                    json!({"id": id, "removed": false, (field_names::STORAGE_BACKEND): "postgres"}),
-                ),
-            )
-                .into_response(),
+            Ok(()) => (StatusCode::OK, Json(json!({"id": id, "removed": true}))).into_response(),
+            Err(crate::store::StoreError::NotFound { .. }) => {
+                (StatusCode::OK, Json(json!({"id": id, "removed": false}))).into_response()
+            }
             // #3407 — another agent's subscription: the ONE closed
             // refusal shape (403 `NOT_OWNER`), byte-identical to the
             // sqlite arm below. The SAL gate already logged the owner
@@ -331,7 +320,6 @@ pub(super) async fn unsubscribe(
             Json(json!({
                 "id": "",
                 "removed": false,
-                (field_names::STORAGE_BACKEND): "postgres",
             })),
         )
             .into_response(),
@@ -392,7 +380,6 @@ pub(super) async fn list_subscriptions(
         Json(json!({
             "count": count,
             (field_names::SUBSCRIPTIONS): rows,
-            (field_names::STORAGE_BACKEND): "postgres",
         })),
     )
         .into_response()

@@ -151,7 +151,7 @@ impl PostgresStore {
             limit,
             ARCHIVED_LIST_FALLBACK_I64,
         );
-        let offset_i: i64 = offset.try_into().unwrap_or(0);
+        let offset_i: i64 = i64::try_from(offset).unwrap_or(i64::MAX);
         // v1.0.0 #2578 — sargable namespace split, the #1473 treatment `list`
         // already had. The OR-NULL optional-filter idiom
         // `($1 IS NULL OR namespace = $1)` is NON-SARGABLE: the planner

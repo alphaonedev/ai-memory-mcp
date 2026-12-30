@@ -223,7 +223,6 @@ pub async fn promote_memory(
                             "reason": crate::errors::msg::GOVERNANCE_REQUIRES_APPROVAL,
                             "action": "promote",
                             "memory_id": target.id,
-                            (field_names::STORAGE_BACKEND): "postgres",
                         })),
                     )
                         .into_response();
@@ -262,7 +261,6 @@ pub async fn promote_memory(
                     "promoted": true,
                     "id": target.id,
                     "tier": Tier::Long.as_str(),
-                    (field_names::STORAGE_BACKEND): "postgres",
                 });
                 // #8741 — the one funnel; a failed read-back is the exact
                 // 202, never a silent skip of the fan-out.

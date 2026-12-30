@@ -351,21 +351,40 @@ async fn read_one(
     }
 }
 
-/// Write one already-encoded frame body with the hub's own length prefix.
-///
-/// The codec is the hub's, so the write side is bound by the SAME
-/// `max_frame_length` the read side enforces.
+/// `#9639` (`CONCURRENCY-23`) — upper bound on writing + flushing a single
+/// framed message to the wake-hub UDS socket so a stalled hub cannot freeze
+/// the client session indefinitely.
+const WRITE_DEADLINE: Duration =
+    Duration::from_millis(crate::wake_hub::limits::DEFAULT_HANDSHAKE_TIMEOUT_MS);
+
+/// Write one already-encoded frame body with the hub's own length prefix,
+/// bounded by [`WRITE_DEADLINE`] (`#9639`).
 async fn write_framed(write_half: &mut OwnedWriteHalf, body: Bytes) -> Result<()> {
+    write_framed_with_deadline(write_half, body, WRITE_DEADLINE).await
+}
+
+async fn write_framed_with_deadline(
+    write_half: &mut OwnedWriteHalf,
+    body: Bytes,
+    deadline: Duration,
+) -> Result<()> {
     let mut out = BytesMut::with_capacity(body.len() + 4);
     codec()
         .encode(body, &mut out)
         .context("length-prefixing a frame")?;
-    write_half
-        .write_all(&out)
-        .await
-        .context("writing to the hub")?;
-    write_half.flush().await.context("flushing to the hub")?;
-    Ok(())
+    match tokio::time::timeout(deadline, async {
+        write_half
+            .write_all(&out)
+            .await
+            .context("writing to the hub")?;
+        write_half.flush().await.context("flushing to the hub")?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => bail!("timed out writing frame to the hub"),
+    }
 }
 
 /// Refuse to dial a socket this host does not keep private.

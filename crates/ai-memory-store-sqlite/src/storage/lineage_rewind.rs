@@ -449,7 +449,7 @@ pub fn stamp_contaminated_ids_as(
     use rusqlite::OptionalExtension;
     crate::storage::record_stop::gate_storage_conn(conn)?;
 
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let mut report = ContaminationStampReport {
         root_id: root_id.to_string(),
         ..ContaminationStampReport::default()

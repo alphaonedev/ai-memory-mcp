@@ -716,9 +716,10 @@ async fn namespace_standard_postgres_set_get_clear_and_merge() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "pg set body={body}");
-    assert_eq!(
-        body[ai_memory::models::field_names::STORAGE_BACKEND],
-        json!("postgres")
+    assert!(
+        body.get(ai_memory::models::field_names::STORAGE_BACKEND)
+            .is_none(),
+        "#8962: asymmetric storage_backend omitted on postgres: {body}"
     );
     let standard_id = body[ai_memory::models::field_names::STANDARD_ID]
         .as_str()
@@ -779,9 +780,10 @@ async fn namespace_standard_postgres_set_get_clear_and_merge() {
     let (status, body) = delete_req(&r, &format!("/api/v1/namespaces/{ns}/standard")).await;
     assert_eq!(status, StatusCode::OK, "pg clear body={body}");
     assert_eq!(body["cleared"], json!(true));
-    assert_eq!(
-        body[ai_memory::models::field_names::STORAGE_BACKEND],
-        json!("postgres")
+    assert!(
+        body.get(ai_memory::models::field_names::STORAGE_BACKEND)
+            .is_none(),
+        "#8962: asymmetric storage_backend omitted on postgres: {body}"
     );
 }
 

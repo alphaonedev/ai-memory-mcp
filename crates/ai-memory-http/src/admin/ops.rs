@@ -300,10 +300,7 @@ pub async fn run_gc(State(app): State<AppState>, headers: IdentityHeaders) -> im
             lock.3
         };
         return match app.store.run_gc(archive_flag).await {
-            Ok(n) => {
-                Json(json!({(field_names::EXPIRED_DELETED): n, (field_names::STORAGE_BACKEND): "postgres"}))
-                    .into_response()
-            }
+            Ok(n) => Json(json!({(field_names::EXPIRED_DELETED): n})).into_response(),
             Err(e) => store_err_to_response(e),
         };
     }

@@ -101,6 +101,9 @@ pub async fn list_memories(
         )
             .into_response();
     }
+    if let Err(resp) = crate::validate_offset(p.offset) {
+        return resp;
+    }
 
     // v0.7.0 Wave-3 — Postgres-backed daemons dispatch through the
     // SAL trait. The trait's `Filter` shape carries

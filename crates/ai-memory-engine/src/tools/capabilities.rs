@@ -284,8 +284,16 @@ pub fn handle_capabilities_with_conn_v3(
     // B4 — present only when we know the harness; otherwise omit so
     // unaware callers and HTTP callers see no schema drift.
     let deferred = harness.map(crate::harness::Harness::supports_deferred_registration);
-    let mut value = serde_json::to_value(caps.to_v3(summary, describe, tools, permitted, deferred))
-        .map_err(|e| e.to_string())?;
+    let mut v3 = caps.to_v3(summary, describe, tools, permitted, deferred);
+    // `#3032` — surface live `governance_rules` counts and per-rule enforcement
+    // posture from the active SQLite connection (Postgres HTTP overlays from
+    // `app.store.list_governance_rules` in `system.rs`).
+    if let Some(c) = conn
+        && let Ok(rules) = crate::governance::rules_store::list(c)
+    {
+        v3.governance.apply_live_rules(&rules);
+    }
+    let mut value = serde_json::to_value(v3).map_err(|e| e.to_string())?;
     // v0.7.0 (issue #691) — substrate-level agent-action rules engine
     // surface. Stamps two top-level keys onto the `governance` object
     // in the v3 capabilities payload. Operator UI can inspect these
@@ -384,6 +392,7 @@ fn build_capabilities_overlay(
     if let Some(c) = conn {
         if let Ok(n) = db::count_active_governance_rules(c) {
             caps.permissions.active_rules = n;
+            caps.permissions.governed_namespace_standards = Some(n);
         }
         // v0.7.0 K5 — populate `permissions.rule_summary` with a
         // one-line summary per active governance policy, sorted lex by

@@ -335,7 +335,7 @@ async fn stats_round_trip_via_sal() {
     assert_eq!(rows.len(), 1, "exactly the seeded namespace: {direct}");
     assert_eq!(rows[0]["namespace"], unique_ns);
     assert_eq!(rows[0]["count"].as_u64(), Some(3));
-    assert_eq!(stats["storage_backend"], "postgres");
+    assert!(stats.get("storage_backend").is_none(), "#8962: {stats}");
 
     shutdown.notify_one();
     let _ = handle.await;
@@ -532,7 +532,7 @@ async fn recall_keyword_fallback_via_sal() {
         .await
         .expect("recall body");
     assert_eq!(recall["mode"], "keyword");
-    assert_eq!(recall["storage_backend"], "postgres");
+    assert!(recall.get("storage_backend").is_none(), "#8962: {recall}");
     let mems = recall["memories"].as_array().expect("memories array");
     // Postgres FTS may or may not match a synthetic uuid token, so we
     // assert structural shape rather than non-empty result count.
@@ -597,7 +597,7 @@ async fn taxonomy_round_trip_via_sal() {
     assert_eq!(total, 3, "only the seeded rows are under the prefix: {tax}");
     assert_eq!(tax["tree"]["namespace"], unique_ns);
     assert_eq!(tax["tree"]["subtree_count"].as_u64(), Some(3));
-    assert_eq!(tax["storage_backend"], "postgres");
+    assert!(tax.get("storage_backend").is_none(), "#8962: {tax}");
 
     shutdown.notify_one();
     let _ = handle.await;
@@ -764,7 +764,7 @@ async fn subscriptions_list_returns_structured_empty_on_postgres() {
         .expect("subs body");
     assert_eq!(resp["count"], 0);
     assert!(resp["subscriptions"].is_array());
-    assert_eq!(resp["storage_backend"], "postgres");
+    assert!(resp.get("storage_backend").is_none(), "#8962: {resp}");
 
     shutdown.notify_one();
     let _ = handle.await;

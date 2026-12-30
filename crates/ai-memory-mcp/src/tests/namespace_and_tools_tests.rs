@@ -591,8 +591,11 @@ fn test_build_namespace_chain_with_explicit_parent() {
 fn test_extract_governance_default_when_metadata_absent() {
     let mem_val = json!({"id": "x"});
     let gov = super::extract_governance(&mem_val);
-    // Default policy is non-null and serializes to an object.
-    assert!(gov.is_object() || gov.is_null());
+    // #3395: absent metadata has no governance policy -> null.
+    assert!(
+        gov.is_null(),
+        "expected null for absent metadata; got: {gov}"
+    );
 }
 
 #[test]

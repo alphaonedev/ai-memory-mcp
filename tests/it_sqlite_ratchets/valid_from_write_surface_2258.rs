@@ -293,6 +293,7 @@ fn cli_store_args(title: &str, ns: &str) -> ai_memory::cli::store::StoreArgs {
         write_v2: None,
         capability: None,
         capability_file: None,
+        on_conflict: None,
     }
 }
 

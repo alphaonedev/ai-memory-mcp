@@ -226,6 +226,24 @@ pub async fn get_capabilities(
     #[cfg(not(feature = "sal"))]
     let kg_backend_tag: &str = "cte";
 
+    #[cfg(feature = "sal")]
+    let pg_live_governance_rules: Option<Vec<crate::governance::rules_store::Rule>> =
+        if matches!(app.storage_backend, super::StorageBackend::Postgres) {
+            match app.store.list_governance_rules(None, false).await {
+                Ok(rules) => Some(rules),
+                Err(e) => {
+                    tracing::warn!(
+                        target: "capabilities",
+                        error = %e,
+                        "#3032: list_governance_rules via SAL failed; keeping zero counts"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
     match result {
         Ok(mut v) => {
             // v0.7.0 Wave-3 — surface the resolved storage backend so
@@ -234,6 +252,32 @@ pub async fn get_capabilities(
             // emitted (sqlite | postgres) so polling clients can rely
             // on the field shape.
             if let Some(obj) = v.as_object_mut() {
+                #[cfg(feature = "sal")]
+                if let Some(pg_rules) = pg_live_governance_rules {
+                    let mut gov = crate::config::CapabilityGovernance::current();
+                    gov.apply_live_rules(&pg_rules);
+                    if let Some(gov_obj) = obj
+                        .get_mut("governance")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        gov_obj.insert("rules_total".into(), serde_json::json!(gov.rules_total));
+                        gov_obj
+                            .insert("rules_enabled".into(), serde_json::json!(gov.rules_enabled));
+                        gov_obj.insert(
+                            "rules_enforced".into(),
+                            serde_json::json!(gov.rules_enforced),
+                        );
+                        gov_obj.insert(
+                            "rules_enabled_but_inert".into(),
+                            serde_json::json!(gov.rules_enabled_but_inert),
+                        );
+                        if gov.rules.is_empty() {
+                            gov_obj.remove("rules");
+                        } else if let Ok(v_rules) = serde_json::to_value(&gov.rules) {
+                            gov_obj.insert("rules".into(), v_rules);
+                        }
+                    }
+                }
                 obj.insert(
                     field_names::STORAGE_BACKEND.to_string(),
                     serde_json::Value::String(app.storage_backend.as_str().to_string()),

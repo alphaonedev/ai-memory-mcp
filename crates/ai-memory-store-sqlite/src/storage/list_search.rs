@@ -174,8 +174,8 @@ pub fn build_list_query(
     sql.push(' ');
     sql.push_str(&crate::models::lifecycle_visible_clause(""));
     sql.push_str(SQL_LIST_ORDER_LIMIT);
-    params_vec.push(Box::new(limit));
-    params_vec.push(Box::new(offset));
+    params_vec.push(Box::new(i64::try_from(limit).unwrap_or(i64::MAX)));
+    params_vec.push(Box::new(i64::try_from(offset).unwrap_or(i64::MAX)));
     (sql, params_vec)
 }
 

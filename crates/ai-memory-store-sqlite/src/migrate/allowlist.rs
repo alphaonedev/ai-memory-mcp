@@ -4,7 +4,12 @@
 /// #9946 — Tables copied by [`migrate`]. Ratcheted together with
 /// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`] by `migrate_table_coverage_ratchet_9946`
 /// so no new durable table can be silently omitted from cross-backend migration.
-pub const MIGRATE_COPIED_TABLES: &[&str] = &["memories", "memory_links", "archived_memories"];
+pub const MIGRATE_COPIED_TABLES: &[&str] = &[
+    "memories",
+    "memory_links",
+    "archived_memories",
+    "archived_memory_links",
+];
 
 /// Shared reason text for SQLite FTS5 internal shadow tables in
 /// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`].
@@ -151,10 +156,6 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
     (
         "skill_outcomes",
         "v112 #10765/#10806 (CV-B6): append-only signed skill outcome evidence rows",
-    ),
-    (
-        "archived_memory_links",
-        "tracked in #10392: archive link snapshots",
     ),
     (
         "namespace_meta",

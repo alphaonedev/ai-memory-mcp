@@ -272,7 +272,6 @@ pub async fn import_memories(
             "errors": outcome.errors,
             "pending": outcome.pending,
             (field_names::PUBKEY_BINDINGS_STRIPPED): outcome.pubkey_bindings_stripped,
-            (field_names::STORAGE_BACKEND): "postgres",
         });
         outcome.link_receipt.insert_into(&mut receipt);
         if let Some(absent) = outcome.atoms_absent {

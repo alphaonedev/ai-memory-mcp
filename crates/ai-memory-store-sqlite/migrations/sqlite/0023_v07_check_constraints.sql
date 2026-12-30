@@ -89,38 +89,10 @@ BEGIN
 END;
 
 -- ---------- memory_links.relation ----------
--- Closed set must stay byte-identical to
--- `crate::models::MemoryLinkRelation::as_str` and to the Rust
--- validator (`crate::validate::validate_relation`).
---
--- v0.7.0 WT-1-A (schema v35) extended the closed set with
--- `derives_from` (atomisation provenance edges, atom -> parent). The
--- v33 (migration 0027) full-table-rebuild dropped these triggers and
--- promoted the constraint to a column-level CHECK clause, but
--- `connection::open` re-applies this SQL on every fresh open as
--- defense-in-depth (see `apply_check_constraint_triggers`). Keep the
--- closed set here in sync with the column-level CHECK and the
--- Rust-side enum so taxonomy drift surfaces loudly on either side.
--- v0.8.0 Pillar-2 (schema v63, #1709) extended the closed set with the
--- Goal/Plan/Step typed-cognition wiring relations `decomposes_into` /
--- `depends_on` / `advances`; this SQL re-applies on every open, so the
--- nine-relation set here MUST match the column-level CHECK, the
--- postgres constraint, and `crate::validate::VALID_RELATIONS`.
-CREATE TRIGGER IF NOT EXISTS memory_links_ck_relation_ins
-BEFORE INSERT ON memory_links
-FOR EACH ROW
-WHEN NEW.relation NOT IN ('related_to', 'supersedes', 'contradicts', 'derived_from', 'reflects_on', 'derives_from', 'decomposes_into', 'depends_on', 'advances')
-BEGIN
-    SELECT RAISE(ABORT, 'CHECK constraint failed: memory_links.relation must be one of related_to/supersedes/contradicts/derived_from/reflects_on/derives_from/decomposes_into/depends_on/advances');
-END;
-
-CREATE TRIGGER IF NOT EXISTS memory_links_ck_relation_upd
-BEFORE UPDATE OF relation ON memory_links
-FOR EACH ROW
-WHEN NEW.relation NOT IN ('related_to', 'supersedes', 'contradicts', 'derived_from', 'reflects_on', 'derives_from', 'decomposes_into', 'depends_on', 'advances')
-BEGIN
-    SELECT RAISE(ABORT, 'CHECK constraint failed: memory_links.relation must be one of related_to/supersedes/contradicts/derived_from/reflects_on/derives_from/decomposes_into/depends_on/advances');
-END;
+-- #8811: The legacy `memory_links_ck_relation_ins` / `_upd` triggers were
+-- promoted to the column-level `CHECK` constraint on `memory_links` in v33/v63
+-- (`apply_v63` drops them on upgrade). Omitted here so fresh v112 databases
+-- match upgraded databases cleanly without stale duplicate triggers.
 
 -- ---------- memory_links.attest_level ----------
 -- Mirrors `crate::models::AttestLevel::as_str`. NULL is permitted

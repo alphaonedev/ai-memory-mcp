@@ -471,12 +471,20 @@ pub async fn resolve_memory(
         ) {
             Ok(outcome) => outcome,
             Err(e) => {
-                if !caller.is_empty() {
-                    let _ = crate::quotas::refund_op(
+                if !caller.is_empty()
+                    && let Err(re) = crate::quotas::refund_op(
                         &lock.0,
                         &caller,
                         &winner_mem.namespace,
                         crate::quotas::QuotaOp::Link,
+                    )
+                {
+                    tracing::warn!(
+                        agent_id = %caller,
+                        namespace = %winner_mem.namespace,
+                        delta = 0_i64,
+                        error = %re,
+                        "#9617: quota link refund failed on resolve error path"
                     );
                 }
                 return crate::handlers::errors::anyhow_error_response(&e);

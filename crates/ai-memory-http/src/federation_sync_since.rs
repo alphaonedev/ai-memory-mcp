@@ -826,7 +826,6 @@ pub async fn sync_since(
                 (crate::federation::receive_auth::LANE_REWIND_INTENTS): scoped_intents,
                 (crate::federation::receive_auth::LANE_FLEET_RECORD_STOPS): fleet_stops,
                 (crate::federation::receive_auth::LANE_LINEAGE_RECORDS): lineage_records,
-                (field_names::STORAGE_BACKEND): "postgres",
                 (field_names::EXCLUDED_FOR_SCOPE): excluded,
                 (field_names::EXCLUDED_FOR_SCOPE_PRIVATE): excluded_for_scope_private,
                 (field_names::SCOPE_STATUS): scope_status(allow_all_legacy),

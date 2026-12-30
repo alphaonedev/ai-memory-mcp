@@ -268,7 +268,10 @@ fn federation_sync_push_round_trip_via_sal() {
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         let resp_body: Value = resp.json().await.expect("body");
         assert_eq!(resp_body["applied"], 1);
-        assert_eq!(resp_body["storage_backend"], "postgres");
+        assert!(
+            resp_body.get("storage_backend").is_none(),
+            "#8962: {resp_body}"
+        );
 
         // Read back the pushed row via GET /api/v1/memories/{id} to confirm it
         // persisted through the Postgres SAL write path.
@@ -580,7 +583,7 @@ async fn recall_hybrid_pipeline_runs_on_postgres() {
         .json::<Value>()
         .await
         .expect("body");
-    assert_eq!(r["storage_backend"], "postgres");
+    assert!(r.get("storage_backend").is_none(), "#8962: {r}");
     assert!(r["count"].as_u64().unwrap_or(0) > 0);
     let memories = r["memories"].as_array().expect("memories array");
     // Each memory carries a numeric `score` from the trait.
@@ -625,7 +628,7 @@ async fn namespace_standard_set_via_sal() {
         .expect("set standard");
     assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
     let body: Value = resp.json().await.expect("body");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert!(body["standard_id"].as_str().is_some());
 
     // Idempotent re-set with the same namespace returns the same
@@ -675,7 +678,7 @@ async fn namespace_standard_clear_via_sal() {
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let body: Value = resp.json().await.expect("body");
     assert_eq!(body["cleared"], true);
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
 
     // Re-clear should now 404 since the namespace_meta row is gone.
     let resp2 = client

@@ -16,8 +16,15 @@ pub fn insert(conn: &Connection, req: &NewSubscription<'_>) -> Result<String> {
     let secret_hash = req.secret.map(sha256_hex);
     let now = chrono::Utc::now().to_rfc3339();
 
-    // P5: validate + serialise the structured event-type list.
+    // P5 + #3370: validate + serialise the structured event-type list or legacy
+    // comma-separated `events` string so empty / unknown event names are
+    // refused fail-closed instead of stored as silent no-ops.
     let (events_csv, event_types_json) = if let Some(list) = req.event_types {
+        if list.is_empty() {
+            return Err(anyhow!(
+                "event_types must not be empty; valid types: {WEBHOOK_EVENT_TYPES:?}"
+            ));
+        }
         for ev in list {
             if !WEBHOOK_EVENT_TYPES.contains(&ev.as_str()) {
                 return Err(anyhow!(
@@ -30,7 +37,27 @@ pub fn insert(conn: &Connection, req: &NewSubscription<'_>) -> Result<String> {
         let json = serde_json::to_string(list).context("event_types serialise")?;
         (csv, Some(json))
     } else {
-        (req.events.to_string(), None)
+        let trimmed = req.events.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!(
+                "events must not be empty (use \"*\" or one of {WEBHOOK_EVENT_TYPES:?})"
+            ));
+        }
+        if trimmed != "*" {
+            let mut normalized = Vec::new();
+            for part in trimmed.split(',') {
+                let tok = part.trim();
+                if tok.is_empty() || (tok != "*" && !WEBHOOK_EVENT_TYPES.contains(&tok)) {
+                    return Err(anyhow!(
+                        "unknown webhook event type {tok:?}; valid types: {WEBHOOK_EVENT_TYPES:?}"
+                    ));
+                }
+                normalized.push(tok);
+            }
+            (normalized.join(","), None)
+        } else {
+            ("*".to_string(), None)
+        }
     };
 
     // #10830 (`S3-P1-2`) — wrap subscription insert + `subscription.created`

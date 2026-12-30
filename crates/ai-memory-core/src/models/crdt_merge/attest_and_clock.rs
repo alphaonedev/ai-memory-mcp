@@ -59,9 +59,30 @@ pub fn stamp_local_version_vector(
         write_now + chrono::Duration::seconds(LOCAL_VERSION_VECTOR_MAX_FUTURE_SKEW_SECS);
     let bounded_at: std::borrow::Cow<'_, str> = match chrono::DateTime::parse_from_rfc3339(at) {
         Ok(parsed) if parsed.with_timezone(&chrono::Utc) <= max_allowed => {
-            std::borrow::Cow::Borrowed(at)
+            let utc = parsed.with_timezone(&chrono::Utc);
+            let canonical = crate::models::write_clock::WriteClock::from_instant(
+                utc,
+                field_names::UPDATED_AT,
+                at,
+            )
+            .map_or_else(
+                |_| crate::models::sal_pure::truncate_to_microseconds(utc).to_rfc3339(),
+                crate::models::write_clock::WriteClock::canonical,
+            );
+            std::borrow::Cow::Owned(canonical)
         }
-        _ => std::borrow::Cow::Owned(write_now.to_rfc3339()),
+        _ => {
+            let canonical = crate::models::write_clock::WriteClock::from_instant(
+                write_now,
+                field_names::UPDATED_AT,
+                "",
+            )
+            .map_or_else(
+                |_| crate::models::sal_pure::truncate_to_microseconds(write_now).to_rfc3339(),
+                crate::models::write_clock::WriteClock::canonical,
+            );
+            std::borrow::Cow::Owned(canonical)
+        }
     };
     clock.observe(node_id, bounded_at.as_ref());
     if let Ok(vc_value) = serde_json::to_value(&clock) {
@@ -297,4 +318,23 @@ pub fn clamp_inbound_updated_at(mut inbound: Memory, now_rfc3339: &str, skew_sec
         }
     }
     inbound
+}
+
+#[cfg(test)]
+mod clamp_canonical_tests_10637 {
+    use super::clamp_inbound_updated_at;
+    use crate::models::Memory;
+
+    #[test]
+    fn clamp_inbound_updated_at_emits_canonical_microsecond_z_10637() {
+        let mem = Memory {
+            updated_at: "2099-01-01T00:00:00Z".to_string(),
+            ..Memory::default()
+        };
+        let clamped = clamp_inbound_updated_at(mem, "2026-07-01T12:00:00.123456789+00:00", 60);
+        assert_eq!(
+            clamped.updated_at, "2026-07-01T12:01:00.123456Z",
+            "#10637: clamped timestamp must be canonical 6-digit microsecond UTC Z"
+        );
+    }
 }

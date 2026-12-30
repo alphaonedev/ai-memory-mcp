@@ -467,10 +467,9 @@ async fn postgres_self_register_emits_the_same_registered_field_as_sqlite() {
         "postgres must acknowledge with the same field sqlite does: {v}"
     );
     assert_eq!(v["agent_id"].as_str(), Some(agent.as_str()), "{v}");
-    assert_eq!(
-        v["storage_backend"].as_str(),
-        Some("postgres"),
-        "the house backend marker is preserved: {v}"
+    assert!(
+        v.get("storage_backend").is_none(),
+        "#8962: asymmetric storage_backend omitted on postgres: {v}"
     );
 }
 

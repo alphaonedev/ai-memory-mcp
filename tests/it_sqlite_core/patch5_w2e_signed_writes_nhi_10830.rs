@@ -360,7 +360,7 @@ fn s3_p1_2_atomic_in_tx_signed_events_on_all_sqlite_mutations() {
         &conn,
         &NewSubscription {
             url: "https://hooks.example.test/w2e",
-            events: "memory.stored",
+            events: "memory_store",
             event_types: None,
             secret: None,
             namespace_filter: Some("w2e-audit"),

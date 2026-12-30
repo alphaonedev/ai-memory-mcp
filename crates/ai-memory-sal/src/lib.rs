@@ -237,6 +237,7 @@ pub type AtomColumnsDto = sal_portability_dto::AtomColumnsDto;
 pub type AtomColumnsApplied = sal_portability_dto::AtomColumnsApplied;
 #[cfg(feature = "sal")]
 pub type ArchivedMemoryRow = sal_portability::dto_pure::ArchivedMemoryRow;
+pub type ArchivedMemoryLinkRow = sal_portability::dto_pure::ArchivedMemoryLinkRow;
 #[cfg(feature = "sal")]
 pub type Transcript = sal_transcript::Transcript;
 #[cfg(feature = "sal")]

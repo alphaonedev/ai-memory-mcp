@@ -377,4 +377,11 @@ mod watch_line_file_3587;
     clippy::missing_panics_doc,
     clippy::too_many_lines
 )]
+mod wave4_bc_pg_tests;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
 mod witness_and_compaction_pg_10841_10842;

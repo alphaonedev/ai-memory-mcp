@@ -186,7 +186,7 @@ async fn call(
 fn subscribe_body(tag: &str) -> Value {
     json!({
         "url": format!("https://example.com/hook-3775-{tag}"),
-        "events": "store",
+        "events": "memory_store",
         "secret": "per-sub-secret-3775",
     })
 }

@@ -461,7 +461,7 @@ async fn pg_sync_push_via_store_applies_nonempty_memory_batch() {
         status.is_success(),
         "non-empty pg batch must ack; status={status} body={b}"
     );
-    assert_eq!(b["storage_backend"], "postgres");
+    assert!(b.get("storage_backend").is_none(), "#8962: body={b}");
     // Both rows hit the apply loop; each is either applied or skipped, never
     // dropped silently. NEVER assert a global count — only this batch.
     let applied = b["applied"].as_i64().unwrap_or(0);
@@ -556,7 +556,7 @@ async fn pg_sync_push_via_store_applies_signal() {
         status.is_success(),
         "signal push must ack; status={status} body={b}"
     );
-    assert_eq!(b["storage_backend"], "postgres");
+    assert!(b.get("storage_backend").is_none(), "#8962: body={b}");
     assert_eq!(
         b["signals_applied"].as_i64().unwrap_or(-1),
         2,
@@ -677,7 +677,7 @@ async fn pg_sync_push_via_store_applies_action_transition() {
         status.is_success(),
         "tx push acks; status={status} body={b}"
     );
-    assert_eq!(b["storage_backend"], "postgres");
+    assert!(b.get("storage_backend").is_none(), "#8962: body={b}");
     assert_eq!(
         b["action_transitions_applied"].as_i64().unwrap_or(-1),
         1,
@@ -1208,7 +1208,7 @@ async fn pg_sync_push_enrolled_signed_nonce_drives_deep_body() {
         status.is_success(),
         "enrolled signed+nonce pg push must pass verify + apply; status={status} body={b}"
     );
-    assert_eq!(b["storage_backend"], "postgres");
+    assert!(b.get("storage_backend").is_none(), "#8962: body={b}");
     assert_eq!(
         b["applied"].as_i64().unwrap_or(0),
         1,

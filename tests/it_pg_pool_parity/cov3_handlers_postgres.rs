@@ -176,7 +176,7 @@ pg_test!(pg_recall_get_keyword_branch, url, {
     let r = pg_router(&url).await;
     let (status, body) = get(&r, "/api/v1/recall?context=anything&limit=5").await;
     assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert_eq!(body["mode"], "keyword");
 });
 

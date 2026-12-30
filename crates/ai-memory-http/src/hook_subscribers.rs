@@ -559,6 +559,9 @@ pub async fn get_namespace_standard_qs(
     headers: IdentityHeaders,
     Query(q): Query<NamespaceStandardQuery>,
 ) -> impl IntoResponse {
+    if let Err(resp) = crate::validate_offset(q.offset) {
+        return resp;
+    }
     // If no namespace is supplied this shares a route with the existing
     // `list_namespaces` GET; the router chains the two so a plain
     // `GET /api/v1/namespaces` still returns the list.

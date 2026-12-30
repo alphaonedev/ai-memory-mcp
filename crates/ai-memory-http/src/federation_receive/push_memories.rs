@@ -650,14 +650,22 @@ pub(super) fn apply_inbound_memories(
                 // zero so a buggy double-refund cannot poison the row.
                 // #1156 — refund on the same `(agent_id, namespace)`
                 // row the check_and_record above incremented.
-                let _ = crate::quotas::refund_op(
+                if let Err(re) = crate::quotas::refund_op(
                     conn,
                     &attribute_agent,
                     &mem.namespace,
                     crate::quotas::QuotaOp::Memory {
                         bytes: bytes_estimate,
                     },
-                );
+                ) {
+                    tracing::warn!(
+                        agent_id = %attribute_agent,
+                        namespace = %mem.namespace,
+                        delta = bytes_estimate,
+                        error = %re,
+                        "#9617: quota memory refund failed on sync_push merge_inbound error"
+                    );
+                }
                 tracing::warn!("sync_push: merge_inbound failed for {}: {e}", mem.id);
                 skipped += 1;
             }

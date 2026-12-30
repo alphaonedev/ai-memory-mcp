@@ -53,6 +53,21 @@ where
 /// the underlying serde error message; on parse failure it is left
 /// empty so callers can still rely on the envelope shape.
 fn json_rejection_to_400(rej: &JsonRejection) -> Response {
+    // `#8874` — Preserve HTTP 413 Payload Too Large when axum's
+    // `DefaultBodyLimit` rejects an oversized body (`LengthLimitError`).
+    if rej.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({
+                "error": format!(
+                    "request body exceeds {} bytes",
+                    crate::router::HTTP_BODY_LIMIT_BYTES
+                ),
+                "fields": [],
+            })),
+        )
+            .into_response();
+    }
     let raw_msg = rej.body_text();
     // serde_json's "missing field" diagnostic: `missing field \`<name>\``.
     // We extract the backtick-quoted identifier and surface it both as

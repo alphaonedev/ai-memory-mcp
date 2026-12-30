@@ -81,20 +81,32 @@ pub fn handle_kg_timeline(
             }
         }
     }
-    let since = params["since"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let until = params["until"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(s) = since {
-        validate::validate_expires_at_format(s).map_err(|e| e.to_string())?;
-    }
-    if let Some(u) = until {
-        validate::validate_expires_at_format(u).map_err(|e| e.to_string())?;
-    }
+    // `#9029` — validate `since`/`until` with their own field names and reject
+    // empty or non-string inputs instead of silently coercing them to `None`.
+    let since = match params.get("since") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return Err("since must be an RFC3339 timestamp (got empty string)".to_string());
+            }
+            validate::validate_rfc3339_timestamp("since", t).map_err(|e| e.to_string())?;
+            Some(t)
+        }
+        Some(_) => return Err("since must be an RFC3339 timestamp string".to_string()),
+    };
+    let until = match params.get("until") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return Err("until must be an RFC3339 timestamp (got empty string)".to_string());
+            }
+            validate::validate_rfc3339_timestamp("until", t).map_err(|e| e.to_string())?;
+            Some(t)
+        }
+        Some(_) => return Err("until must be an RFC3339 timestamp string".to_string()),
+    };
     let limit = params["limit"]
         .as_u64()
         .and_then(|n| usize::try_from(n).ok());
