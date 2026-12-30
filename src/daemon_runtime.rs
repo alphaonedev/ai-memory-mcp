@@ -621,6 +621,7 @@ const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
         | Command::ReflectionOrigin(_)
         | Command::QuotaStatus(_)
         | Command::Cost(_)
+        | Command::A2a(_)
         | Command::Features => false,
         #[cfg(feature = "sal")]
         Command::Migrate(_) | Command::SchemaInit(_) => false,
@@ -781,6 +782,7 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         | Command::SubscriptionReplay(_)
         | Command::SubscriptionDlqList(_)
         | Command::Notify(_)
+        | Command::A2a(_)
         | Command::CaptureTurn(_)
         | Command::Inbox(_)
         | Command::IngestMultistep(_)

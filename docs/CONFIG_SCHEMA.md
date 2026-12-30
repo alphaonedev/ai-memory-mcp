@@ -233,7 +233,7 @@ to certify a stack whose probed versions drift from the pins below).
 | Apache AGE | **1.7.0** | Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19): `AGE_SOURCE_REPO=https://github.com/apache/age.git`, `AGE_SOURCE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958`, `AGE_PATCH_UPSTREAM_COMMIT=06ce678d74210539705c77e2dc7c9fa861e2a331`, `AGE_PATCH_SHA256=7efe593224097d43bd6779075388e16ae793f555da0ff3c5ced951d9b906d20c` (the build checks `git rev-parse HEAD` and applies the patch with `apply_age_patch.py`, #9965; `CREATE EXTENSION age` reports extversion 1.7.0), `EXPECTED_AGE_VERSION=1.7.0` |
 | pgvector (server extension) | **1.0.0** | `PGVECTOR_APT_VERSION=1.0.0-1.pgdg13+1` |
 | pgvector (Rust binding crate) | **0.4** | `Cargo.toml` → `pgvector = "0.4"` |
-| ai-memory postgres schema | **v110** | postgres ladder pinned in lockstep with SQLite `CURRENT_SCHEMA_VERSION = 110` (`src/storage/migrations.rs`). NOTE: the `deploy/docker-1461` / `deploy/do-1461` provisioning configs are reproducibility anchors **pinned to the v0.7.0 release** (`EXPECTED_VERSION=0.7.0`, `EXPECTED_SCHEMA=57`, golden SHA), so their `57` is correct *for that pinned release* — it is not a stale copy of the current tip (`CURRENT_SCHEMA_VERSION = 110`). A deployment-validation anchor at the current schema would be a separate config. |
+| ai-memory postgres schema | **v111** | postgres ladder pinned in lockstep with SQLite `CURRENT_SCHEMA_VERSION = 111` (`src/storage/migrations.rs`). NOTE: the `deploy/docker-1461` / `deploy/do-1461` provisioning configs are reproducibility anchors **pinned to the v0.7.0 release** (`EXPECTED_VERSION=0.7.0`, `EXPECTED_SCHEMA=57`, golden SHA), so their `57` is correct *for that pinned release* — it is not a stale copy of the current tip (`CURRENT_SCHEMA_VERSION = 111`). A deployment-validation anchor at the current schema would be a separate config. |
 
 The bundled stacked image at
 [`deploy/docker-1461/Dockerfile.pg-age-vector`](../deploy/docker-1461/Dockerfile.pg-age-vector)
@@ -532,6 +532,19 @@ must match a caller's resolved `agent_id` verbatim (no glob); entries
 failing `validate_agent_id` are logged at `warn` and dropped so a typo
 cannot lock the operator out. The role gate runs **after**
 `api_key_auth` — set `api_key` too for sensitive corpora.
+
+### `[a2a]` — Agent2Agent (A2A 1.0) discovery (CV-A4 Option B, #10813)
+
+```toml
+[a2a]
+public_agent_card = true   # default true; set false to return 404 on /.well-known/agent-card.json
+```
+
+Controls whether the strict-allowlist, RFC 8785 JCS + detached JWS (`EdDSA`)
+public Agent Card endpoint `GET /.well-known/agent-card.json` is served
+unauthenticated. Set `public_agent_card = false` to opt out (the endpoint
+returns `404 Not Found`); authenticated `GetExtendedAgentCard` on
+`POST /api/v1/a2a` remains available to credential-bound callers.
 
 ## Canonical resolver
 

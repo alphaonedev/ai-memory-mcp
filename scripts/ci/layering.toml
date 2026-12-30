@@ -44,6 +44,7 @@ modules = [
 # Workspace member crates under `crates/` mapped to their architectural layer (#10749).
 [crates]
 ai-memory-a2a = "L0"
+ai-memory-a2a-grpc = "L0"
 ai-memory-core = "L0"
 ai-memory-engine = "L4"
 ai-memory-federation = "L4"

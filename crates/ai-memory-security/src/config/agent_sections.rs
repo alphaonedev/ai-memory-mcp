@@ -385,3 +385,56 @@ pub struct WakeHubConfig {
     #[serde(default)]
     pub allowlist: Option<std::path::PathBuf>,
 }
+
+const fn default_public_agent_card() -> bool {
+    true
+}
+
+/// v1.1.0 #10813 (CV-A4 Option B) — `[a2a]` config block.
+///
+/// Controls whether the signed, leak-free public
+/// `GET /.well-known/agent-card.json` endpoint is advertised.
+///
+/// Wire format:
+/// ```toml
+/// [a2a]
+/// public_agent_card = true   # default true; set false to opt out
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct A2aConfig {
+    /// Publish the strict-allowlist, signed `GET /.well-known/agent-card.json`
+    /// endpoint. Defaults to `true`; set `false` to opt out.
+    #[serde(default = "default_public_agent_card")]
+    pub public_agent_card: bool,
+}
+
+impl Default for A2aConfig {
+    fn default() -> Self {
+        Self {
+            public_agent_card: default_public_agent_card(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod a2a_config_tests {
+    use super::A2aConfig;
+    use crate::config::AppConfig;
+
+    #[test]
+    fn public_agent_card_defaults_true_and_supports_opt_out() {
+        assert!(A2aConfig::default().public_agent_card);
+        let empty: A2aConfig = toml::from_str("").expect("empty [a2a]");
+        assert!(empty.public_agent_card);
+        let opt_out: A2aConfig = toml::from_str("public_agent_card = false").expect("opt out");
+        assert!(!opt_out.public_agent_card);
+        let app_default = AppConfig::default();
+        assert!(app_default.effective_public_agent_card());
+        let app_off: AppConfig =
+            toml::from_str("[a2a]\npublic_agent_card = false\n").expect("app config opt out");
+        assert!(!app_off.effective_public_agent_card());
+        let app_on: AppConfig =
+            toml::from_str("[a2a]\npublic_agent_card = true\n").expect("app config opt in");
+        assert!(app_on.effective_public_agent_card());
+    }
+}

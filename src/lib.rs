@@ -165,6 +165,7 @@ pub const ROUTE_SYNC_PUSH: &str = handlers::routes::SYNC_PUSH;
 pub const ROUTE_SYNC_SINCE: &str = handlers::routes::SYNC_SINCE;
 pub const ROUTE_NOTIFY: &str = handlers::routes::NOTIFY;
 pub const ROUTE_A2A: &str = handlers::routes::A2A;
+pub const ROUTE_A2A_STREAM: &str = handlers::routes::A2A_STREAM;
 pub const ROUTE_AGENT_CARD: &str = handlers::routes::AGENT_CARD;
 pub const ROUTE_INBOX: &str = handlers::routes::INBOX;
 pub const ROUTE_SUBSCRIPTIONS: &str = handlers::routes::SUBSCRIPTIONS;
@@ -477,7 +478,9 @@ pub const META_KEY_FAMILY: &str = "family";
 // EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
 // 2026-12-06 (#10646 G-03b) - bumped 110 -> 111: `POST /api/v1/memories/{id}/corroborate`
 // (`handlers::corroborate_memory`), multi-writer corroboration gate; one new PATH.
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 116;
+// 2026-12-22 (#10813, v1.1.0 Wave 2) - bumped 116 -> 117: `GET /api/v1/a2a/stream`
+// (`handlers::a2a::a2a_stream_sse`), authenticated SSE push plane; one new PATH.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 117;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -529,7 +532,8 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // 2026-12-06 (#10646 G-03b) - bumped 96 -> 97: `/api/v1/memories/{id}/corroborate`.
 // 2026-12-25 (#10830 ARCH-03) - bumped 97 -> 102: `/api/v1/actions/frontier`,
 // `/api/v1/leases`, `/api/v1/leases/renew`, `/api/v1/leases/release`, `/api/v1/leases/{action_id}`.
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 102;
+// 2026-12-22 (#10813, v1.1.0 Wave 2) - bumped 102 -> 103: `/api/v1/a2a/stream`.
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 103;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —
@@ -590,8 +594,9 @@ pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 102;
 /// bumping 95 → 96; v1.0.0 #3709 item 2 added `Tls` for the `ai-memory tls
 /// init|import|status` listener-material verbs, bumping 96 → 97; #10410 added
 /// `Links` for `ai-memory links raise-attest`, bumping 97 → 98; #3323 (G-12)
-/// added `Cost` for `ai-memory cost`, bumping 98 → 99.)
-pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 100;
+/// added `Cost` for `ai-memory cost`, bumping 98 → 99; #10813 (v1.1.0 Wave 2)
+/// added `A2a` for `ai-memory a2a send|inbox|watch|ack|card`, bumping 100 → 101.)
+pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 101;
 
 /// Variants in `pub enum Command` that COMPILE under `--features sal`
 /// (or `sal-postgres`, which implies sal in `Cargo.toml`). Equals the
@@ -622,8 +627,9 @@ pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 100;
 /// bumping 97 → 98; v1.0.0 #3709 item 2 added `Tls` (the `ai-memory tls
 /// init|import|status` listener-material verbs), bumping 98 → 99; #10410 added
 /// `Links` (`ai-memory links raise-attest`), bumping 99 → 100; #3323 (G-12)
-/// added `Cost` (`ai-memory cost`), bumping 100 → 101.
-pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 102;
+/// added `Cost` (`ai-memory cost`), bumping 100 → 101; #10813 (v1.1.0 Wave 2)
+/// added `A2a` (`ai-memory a2a send|inbox|watch|ack|card`), bumping 102 → 103.
+pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 103;
 
 // ARCH-10 (FX-C4-batch2, 2026-05-26) — minimal FFI self-identification
 // symbol, owned by the `ai-memory-ffi` workspace crate (#10749) and

@@ -1303,6 +1303,7 @@ mod tests {
         ("subscription-replay", false),
         ("subscription-dlq-list", false),
         ("notify", false),
+        ("a2a", false),
         ("capture-turn", true),
         ("inbox", false),
         ("ingest-multistep", false),

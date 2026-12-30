@@ -541,6 +541,12 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // Guarded by `PRAGMA table_info`, idempotent, reversible, NoLoss.
     // Postgres twin is `PostgresStore::migrate_v110`.
     meta(110, "CONTINUITY_CORE", true, true, NoLoss, Sqlite),
+    // v111 (#10813, v1.1.0, CV-A3 Option B): content-free append-only
+    // `a2a_delivery_events` log + `a2a_delivery_meta` retention watermark for
+    // the A2A SSE push plane (`GET /api/v1/a2a/stream`), with `BEFORE UPDATE`
+    // immutability trigger. Additive `CREATE TABLE IF NOT EXISTS`, idempotent,
+    // NoLoss. Postgres twin is `PostgresStore::migrate_v111`.
+    meta(111, "A2A_DELIVERY_EVENTS", true, true, NoLoss, Sqlite),
 ];
 
 /// Look up the metadata for a target schema version.

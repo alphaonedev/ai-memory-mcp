@@ -261,4 +261,8 @@ impl PostgresStore {
     pub(super) async fn migrate_v110(&self) -> StoreResult<()> {
         continuity_core_v110::migrate_v110(&self.pool).await
     }
+
+    pub(super) async fn migrate_v111(&self) -> StoreResult<()> {
+        a2a_delivery_events::migrate_v111(&self.pool).await
+    }
 }

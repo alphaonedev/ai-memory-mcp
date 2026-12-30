@@ -132,6 +132,8 @@ pub mod row_attest_pg;
 pub(crate) mod row_attest_pg_helpers;
 #[cfg(test)]
 mod row_attest_pg_tests;
+// #10813 — v111 content-free A2A delivery event log with FORCE RLS.
+mod a2a_delivery_events;
 // v1.0.0 #3124 R4 — audited `reown` sweep (own module: qual_10 budget).
 pub mod contradiction_10646;
 mod corroboration;
@@ -855,13 +857,15 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
 // v109 — #8542: `pending_actions.decision_sig` + `decision_sig_version`
 //       (at-rest daemon Ed25519 signature over stored approval decisions).
 //       Doc twin: migrations/postgres/0065_v109_pending_decision_sig.sql.
-//       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
 // v110 (#10835/#10837/#10838, v1.1.0): Day-1 Continuity Core —
 //       authority_origin + falsifiers on memories/archived_memories,
 //       governance_rules.pinned. Doc twin:
 //       migrations/postgres/0066_v110_continuity_core.sql.
+// v111 — #10813 (CV-A3 Option B): `a2a_delivery_events` (FORCE RLS) +
+//       `a2a_delivery_meta` (bounded-retention watermark for SSE replay).
+//       Doc twin: migrations/postgres/0067_v111_a2a_delivery_events.sql.
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 110;
+const CURRENT_SCHEMA_VERSION: i32 = 111;
 
 /// Test-only accessor for [`CURRENT_SCHEMA_VERSION`] used by relocated schema
 /// parity integration tests (`tests/it_pg_pool_parity/postgres_cross_crate_parity_tests.rs`, #10749).

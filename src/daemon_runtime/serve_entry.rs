@@ -197,7 +197,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         &addr,
         &mut bootstrap,
         Arc::clone(&tls_reload_slot),
-    );
+    )?;
 
     let checkpoint_state = bootstrap.db_state.clone();
     let drain_metrics = bootstrap.deferred_audit_metrics.clone();

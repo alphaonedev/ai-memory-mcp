@@ -8,7 +8,16 @@
 
 use serde_json::Value;
 
-pub use ai_memory_a2a::{A2A_HISTORY_ENTRY_MAX_BYTES, A2aHistoryEntry, A2aTaskRow};
+pub use ai_memory_a2a::{
+    A2A_DELIVERY_DEFAULT_LIMIT, A2A_DELIVERY_DEFAULT_RETENTION, A2A_DELIVERY_MAX_LIMIT,
+    A2A_HISTORY_ENTRY_MAX_BYTES, A2aDeliveryEvent, A2aDeliveryEventKind, A2aDeliveryPage,
+    A2aHistoryEntry, A2aTaskRow, NewA2aDeliveryEvent,
+};
+
+/// Shared SQL query reading the single-row bounded-retention watermark for
+/// `a2a_delivery_events` (identical on SQLite and PostgreSQL).
+pub const SQL_SELECT_MIN_RETAINED_SEQ: &str =
+    "SELECT min_retained_seq FROM a2a_delivery_meta WHERE singleton = 1";
 
 /// `ListTasks` filter. `limit` is already clamped by the caller (1..=100).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

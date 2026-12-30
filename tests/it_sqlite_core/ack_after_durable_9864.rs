@@ -283,6 +283,7 @@ const HTTP_CELLS: &[(&str, &str, Expect)] = &[
     ("POST", r::NOTIFY, NotDurable),
     ("POST", r::A2A, NotDurable),
     ("GET", r::AGENT_CARD, Answers),
+    ("GET", r::A2A_STREAM, Answers),
     ("GET", r::INBOX, Answers),
     ("GET", r::INBOX_STREAM, Answers),
     ("POST", r::SUBSCRIPTIONS, NotDurable),

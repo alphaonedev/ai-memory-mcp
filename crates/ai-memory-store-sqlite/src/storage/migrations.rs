@@ -353,7 +353,7 @@ pub(super) use self::schema::SCHEMA;
 /// for schema reporting and compatibility checks. Settled ladder arms still
 /// gate on their own literal rung so adding v98 cannot make a v96 database
 /// skip v97.
-pub const CURRENT_SCHEMA_VERSION: i64 = 110;
+pub const CURRENT_SCHEMA_VERSION: i64 = 111;
 
 /// v1.0.0 #2555 — the ABSOLUTE upper ceiling for a `schema_version` stamp,
 /// the single source of truth shared by the SQL-side `CHECK` constraint (the
@@ -909,11 +909,15 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             // v109 (#8542): at-rest daemon signature columns on pending_actions
             rungs_v90_v109::apply_const_arm_8(conn)?;
         }
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 110 {
             // v110 (#10835, #10837, #10838): Day-1 Continuity Core
             // (memories/archived_memories authority_origin + falsifiers,
             // governance_rules.pinned).
             rungs_v90_v109::apply_v110(conn)?;
+        }
+        if version < CURRENT_SCHEMA_VERSION {
+            // v111 (#10813, CV-A3 Option B): content-free a2a_delivery_events + retention watermark.
+            crate::storage::a2a_delivery_events::migrate_v111(conn)?;
         }
 
         // v88 and v89 are SQLite no-ops; see rungs_v64_v89.rs for their doc-twin rationale.

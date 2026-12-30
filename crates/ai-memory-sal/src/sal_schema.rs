@@ -169,7 +169,7 @@ fn render_zeroed(observed: i64, supported: i64, backend: &str, target: &str) -> 
 
 /// Canonical schema version tip mirrored for [`SchemaVersionPoisoned::new`]
 /// (`src/storage/migrations.rs::CURRENT_SCHEMA_VERSION`, `src/store/postgres.rs`).
-const CURRENT_SCHEMA_VERSION: i64 = 110;
+const CURRENT_SCHEMA_VERSION: i64 = 111;
 
 impl SchemaVersionPoisoned {
     /// Build the refusal for `observed`, rendering the operator message and

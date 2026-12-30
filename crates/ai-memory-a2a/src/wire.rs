@@ -5,9 +5,10 @@
 //! never collides with the root crate's `crate::a2a` re-export module.
 
 pub use ::a2a::{
-    A2AError, AgentCapabilities, AgentCard, AgentInterface, AgentSkill, ApiKeySecurityScheme,
-    Artifact, CancelTaskRequest, GetTaskRequest, JsonRpcError, JsonRpcId, JsonRpcResponse,
-    ListTasksRequest, ListTasksResponse, Message, Part, PartContent, Role, SecurityRequirement,
-    SecurityScheme, SendMessageRequest, SendMessageResponse, TRANSPORT_PROTOCOL_JSONRPC, Task,
-    TaskState, TaskStatus, VERSION, error_code, methods,
+    A2AError, AgentCapabilities, AgentCard, AgentCardSignature, AgentInterface, AgentSkill,
+    ApiKeySecurityScheme, Artifact, CancelTaskRequest, GetExtendedAgentCardRequest, GetTaskRequest,
+    JsonRpcError, JsonRpcId, JsonRpcResponse, ListTasksRequest, ListTasksResponse, Message, Part,
+    PartContent, Role, SecurityRequirement, SecurityScheme, SendMessageRequest,
+    SendMessageResponse, TRANSPORT_PROTOCOL_JSONRPC, Task, TaskState, TaskStatus, VERSION,
+    error_code, methods,
 };

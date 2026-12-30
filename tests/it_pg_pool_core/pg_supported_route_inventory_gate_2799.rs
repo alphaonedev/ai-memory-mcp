@@ -82,9 +82,10 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::LEASES_ID,
         routes::LEASES_RELEASE,
         routes::LEASES_RENEW,
-        // v1.0.0 #8444 - the Agent2Agent standard binding pair (served on postgres).
+        // v1.0.0 #8444 + v1.1.0 #10813 - the Agent2Agent standard binding + SSE stream (served on postgres).
         routes::A2A,
         routes::AGENT_CARD,
+        routes::A2A_STREAM,
         // v1.0.0 #2402 + #10646 G-13b — operator quarantine route-OUT + subtree decontamination.
         routes::ADMIN_QUARANTINE,
         routes::ADMIN_QUARANTINE_ID_RELEASE,
@@ -418,9 +419,11 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // HTTP coordination surfaces: ACTIONS_FRONTIER, LEASES, LEASES_RENEW,
 // LEASES_RELEASE, LEASES_ID). Fully-501 drops 13 -> 8 (skills only);
 // total unique paths rises 97 -> 102.
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 94;
+// 2026-12-22 (#10813, v1.1.0 Wave 2) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `GET /api/v1/a2a/stream` (authenticated SSE push plane over `a2a_delivery_events`).
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 95;
 const EXPECTED_FULLY_501_PATHS: usize = 8;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 102;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 103;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -433,8 +436,9 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "ADMIN_QUARANTINE",
     // #10646 (G-02 Wave 2A) — admin-gated HTTP record-stop (+ read-freeze + fleet).
     "ADMIN_RECORD_STOP",
-    // v1.0.0 #8444 - the Agent2Agent standard binding pair.
+    // v1.0.0 #8444 + v1.1.0 #10813 - the Agent2Agent standard binding + SSE stream.
     "A2A",
+    "A2A_STREAM",
     "AGENT_CARD",
     "AGENTS",
     "APPROVALS_STREAM",
