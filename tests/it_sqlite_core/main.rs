@@ -330,6 +330,9 @@ mod vectorlite_1860;
 mod visibility_cross_crate_tests;
 #[cfg(feature = "sal")]
 mod w3d_ops_perf_sqlite_10830;
+#[cfg(feature = "sal")]
+#[allow(clippy::doc_markdown, clippy::too_many_lines)]
+mod wave4_sec_parity_tests;
 mod write_receipt_models_3555;
 mod write_receipts_3555;
 #[cfg(feature = "sal")]

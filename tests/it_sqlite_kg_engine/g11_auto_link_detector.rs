@@ -42,9 +42,33 @@ use crate::common::child_stdin_report;
 /// blocks on the `OnceLock`, then re-uses the cached `PathBuf`.
 /// All subsequent spawns observe a fully-linked, immutable
 /// executable.
+/// `#2500` — Prebuilt binary env var so CI can avoid nested `cargo build`.
+const PREBUILT_BIN_ENV: &str = "AI_MEMORY_AUTO_LINK_DETECTOR_BIN";
+
+fn prebuilt_detector() -> Option<PathBuf> {
+    let raw = std::env::var_os(PREBUILT_BIN_ENV)?;
+    if raw.is_empty() {
+        return None;
+    }
+    let bin = PathBuf::from(raw);
+    if bin.is_file() {
+        eprintln!(
+            "G11 (#2500): using prebuilt detector from {PREBUILT_BIN_ENV}={}",
+            bin.display()
+        );
+        Some(bin)
+    } else {
+        eprintln!(
+            "G11 (#2500): {PREBUILT_BIN_ENV}={} missing; falling back to nested cargo build",
+            bin.display()
+        );
+        None
+    }
+}
+
 fn detector_bin() -> &'static PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(build_detector_once)
+    BIN.get_or_init(|| prebuilt_detector().unwrap_or_else(build_detector_once))
 }
 
 #[expect(

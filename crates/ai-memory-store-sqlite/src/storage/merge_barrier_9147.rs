@@ -266,7 +266,9 @@ pub(super) fn federated_delete_authorized_in_tx(
 ///
 /// # Errors
 /// Propagates the `rusqlite` update error.
-pub fn dequarantine(conn: &Connection, id: &str) -> Result<bool> {
+/// #6224 — crate-internal primitive called exclusively by
+/// [`super::dequarantine_if_verified_unit`] after evidence-bound verification.
+pub(crate) fn dequarantine(conn: &Connection, id: &str) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let now = Utc::now().to_rfc3339();
     // `#10830` (`SEC-P1-7`) — if a quarantined row also carries a

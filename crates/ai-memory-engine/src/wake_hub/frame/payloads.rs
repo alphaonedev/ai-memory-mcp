@@ -188,9 +188,14 @@ impl WakeMeta {
 }
 
 fn str_from(raw: &[u8]) -> Result<String, FrameError> {
-    std::str::from_utf8(raw)
-        .map(ToOwned::to_owned)
-        .map_err(|_| FrameError::MetaTruncated)
+    let s = std::str::from_utf8(raw).map_err(|_| FrameError::MetaTruncated)?;
+    // #9640 — reject ASCII / Unicode control characters (NUL, CR, LF, ANSI ESC,
+    // C0/C1 controls) in wake frame metadata so peers cannot inject terminal
+    // escape sequences or fake log lines into `wake-listen`.
+    if s.chars().any(char::is_control) {
+        return Err(FrameError::MetaTruncated);
+    }
+    Ok(s.to_owned())
 }
 
 fn put_short(field: &'static str, buf: &mut BytesMut, raw: &[u8]) -> Result<(), FrameError> {
@@ -401,4 +406,43 @@ pub fn decode_error(buf: &[u8]) -> Result<(u16, String), FrameError> {
         .map_err(|_| FrameError::MetaTruncated)?
         .to_owned();
     Ok((code, reason))
+}
+
+#[cfg(test)]
+mod tests_9640 {
+    use super::*;
+
+    #[test]
+    fn wake_meta_decode_rejects_control_chars_in_any_string_field_9640() {
+        let valid = WakeMeta {
+            inbox_row_id: "row-1".into(),
+            namespace: "team/ops".into(),
+            sender: "ai:alice".into(),
+            digest: vec![0xAB; WAKE_DIGEST_BYTES],
+            seq_high_watermark: 7,
+        };
+        let wire = valid.encode().expect("encode valid");
+        assert_eq!(WakeMeta::decode(&wire).expect("decode valid"), valid);
+
+        for bad_meta in [
+            WakeMeta {
+                inbox_row_id: "row-\x1b[31m1".into(),
+                ..valid.clone()
+            },
+            WakeMeta {
+                namespace: "team\r\nfake".into(),
+                ..valid.clone()
+            },
+            WakeMeta {
+                sender: "ai:evil\0null".into(),
+                ..valid.clone()
+            },
+        ] {
+            let encoded = bad_meta.encode().expect("encode raw payload");
+            assert!(
+                matches!(WakeMeta::decode(&encoded), Err(FrameError::MetaTruncated)),
+                "#9640: WakeMeta::decode must reject control chars in {bad_meta:?}"
+            );
+        }
+    }
 }

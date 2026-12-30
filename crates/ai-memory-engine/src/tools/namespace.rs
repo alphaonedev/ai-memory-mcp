@@ -336,7 +336,8 @@ fn handle_namespace_set_standard_inner(
         mem.metadata = metadata;
     }
 
-    db::set_namespace_standard(conn, namespace, id, parent).map_err(|e| e.to_string())?;
+    db::set_namespace_standard(conn, namespace, id, parent)
+        .map_err(|e| crate::error_text::mcp_foreign_err("set_namespace_standard", e))?;
     let mut resp = json!({"set": true, "namespace": namespace, (field_names::STANDARD_ID): id});
     if let Some(p) = parent {
         resp["parent"] = json!(p);

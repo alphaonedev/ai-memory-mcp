@@ -45,12 +45,16 @@ use crate::config::HttpIdentityMode;
 mod registry;
 mod types;
 
-pub(crate) use registry::LoadTicket;
+#[cfg(any(test, feature = "test-support"))]
+pub use registry::refresh_agent_keys;
+#[cfg(feature = "sal")]
+pub use registry::refresh_agent_keys_from_store;
 pub use registry::{
     AgentKeyRefresh, DEFAULT_AGENT_KEY_REFRESH_SECS, ENV_AGENT_KEY_REFRESH_SECS, EnrolledAgentKeys,
-    RegistryLoadState, refresh_agent_keys, refresh_posture_note,
+    RegistryLoadState, refresh_agent_keys_from_sqlite, refresh_posture_note,
     resolve_agent_key_refresh_interval,
 };
+pub(crate) use registry::{LoadTicket, refresh_agent_keys_internal};
 pub use types::{AuthLevel, IdentityHeaders, api_key_sha256_hex};
 
 /// Re-derive the caller's [`AuthLevel`] from trusted certificate context or

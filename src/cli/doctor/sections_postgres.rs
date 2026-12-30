@@ -442,8 +442,8 @@ pub fn assemble_postgres_embedding_dim_section_8259(
 }
 
 #[cfg(feature = "sal-postgres")]
-pub(super) fn resolve_pg_store_url() -> Option<String> {
-    match crate::store_url::resolve_store_url(None) {
+pub(super) fn resolve_pg_store_url(cli_store_url: Option<&str>) -> Option<String> {
+    match crate::store_url::resolve_store_url(cli_store_url) {
         Ok(Some(url)) if crate::store_url::is_postgres_url(&url) => Some(url),
         _ => None,
     }

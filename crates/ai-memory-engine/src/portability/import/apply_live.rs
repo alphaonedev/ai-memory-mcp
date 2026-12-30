@@ -297,8 +297,37 @@ pub(super) fn apply_memories(
         let fail_closed = opts.on_conflict != ConflictMode::Merge;
         if let Some(existing_id) = collision {
             match opts.on_conflict {
-                // Legacy silent upsert-merge — the operator opted in.
-                ConflictMode::Merge => {}
+                // Legacy silent upsert-merge — the operator opted in, EXCEPT
+                // #8932/#8968 cross-owner (title, namespace) overwrite is
+                // refused fail-closed by owner_guard.
+                ConflictMode::Merge => {
+                    if existing_id != staged.id
+                        && let Ok(Some(existing)) = crate::storage::get(conn, &existing_id)
+                    {
+                        let existing_owner = existing
+                            .metadata
+                            .get(crate::META_KEY_AGENT_ID)
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let incoming_owner = staged
+                            .metadata
+                            .get(crate::META_KEY_AGENT_ID)
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        if let (Some(eo), Some(io)) = (existing_owner, incoming_owner)
+                            && eo != io
+                        {
+                            report.conflicts_skipped += 1;
+                            report.warnings.push(format!(
+                                "memory {} skipped by owner_guard: cross-owner (title, namespace) collision with existing {existing_id} (#8932/#8968)",
+                                staged.id
+                            ));
+                            continue;
+                        }
+                    }
+                }
                 // Default: auto-suffix the INCOMING title so both rows
                 // persist — never clobber the destination's durable text.
                 ConflictMode::Version => {

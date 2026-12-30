@@ -145,7 +145,7 @@ SQL
 )" || { echo "FAIL: AGE edge lookup through the pooler failed" >&2; exit 1; }
 path_count="$(printf '%s' "$path_count" | tr -dc '0-9')"
 if [ "${path_count:-0}" -lt 1 ]; then
-  echo "FAIL: AGE edge not found through the pooler (count=$path_count) — transaction-mode pinning broken?" >&2
+  echo "FAIL: AGE edge not found through the pooler (count=$path_count) — session-mode pinning broken?" >&2
   exit 1
 fi
 echo "      OK: AGE edge round-tripped through pgbouncer:6432 (count=$path_count)"
@@ -165,8 +165,8 @@ pool_mode="$(printf '%s\n' "$cfg" | awk -F'|' '$1 == "pool_mode" { print $2 }')"
 auth_type="$(printf '%s\n' "$cfg" | awk -F'|' '$1 == "auth_type" { print $2 }')"
 echo "      pool_mode = ${pool_mode:-<unreported>}"
 echo "      auth_type = ${auth_type:-<unreported>}"
-if [ "$pool_mode" != "transaction" ]; then
-  echo "FAIL: pooler pool_mode is '${pool_mode}', want 'transaction'" >&2
+if [ "$pool_mode" != "session" ]; then
+  echo "FAIL: pooler pool_mode is '${pool_mode}', want 'session'" >&2
   exit 1
 fi
 if [ "$auth_type" != "scram-sha-256" ]; then

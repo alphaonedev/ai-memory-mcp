@@ -217,6 +217,7 @@ fn doctor_remote_queries_capabilities_endpoint() {
     let db = tmp.path().join("ai-memory.db");
     let serve = spawn_serve(&db, |_| {});
 
+    let key_file = serve.loopback_api_key_path();
     let assert = ai_memory(&db)
         .args([
             "doctor",
@@ -224,6 +225,8 @@ fn doctor_remote_queries_capabilities_endpoint() {
             &serve.base_url(),
             "--ca-cert",
             serve.tls.cert_path.to_str().unwrap(),
+            "--api-key-file",
+            key_file.to_str().unwrap(),
         ])
         .assert();
     let output = assert.get_output();
@@ -261,6 +264,8 @@ fn doctor_remote_queries_capabilities_endpoint() {
             &serve.base_url(),
             "--ca-cert",
             serve.tls.cert_path.to_str().unwrap(),
+            "--api-key-file",
+            key_file.to_str().unwrap(),
             "--json",
         ])
         .assert()

@@ -72,8 +72,7 @@ pub fn resolve_verify_require_nonce(
 
 pub(super) fn require_api_key_strict() -> bool {
     if let Some(strict) = crate::effective_policy::EffectivePolicy::with_current(|p| {
-        p.effective_env(crate::config::ENV_REQUIRE_API_KEY)
-            .is_some_and(crate::security_profile::is_truthy)
+        require_api_key_strict_value(p.effective_env(crate::config::ENV_REQUIRE_API_KEY))
     }) {
         return strict;
     }

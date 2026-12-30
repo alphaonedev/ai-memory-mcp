@@ -359,6 +359,59 @@ impl PostgresStore {
             .collect())
     }
 
+    /// `#2807` — Idempotently import `governance_rules` rows into PostgreSQL
+    /// (`ON CONFLICT (id) DO NOTHING`), preserving `enabled`, `signature`,
+    /// `attest_level`, and `pinned` byte-for-byte.
+    pub(super) async fn import_governance_rules_inner(
+        &self,
+        rules: &[Rule],
+    ) -> StoreResult<(usize, usize)> {
+        self.gate_record_stop().await?;
+        if rules.is_empty() {
+            return Ok((0, 0));
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("import_governance_rules begin", e))?;
+        let mut written = 0usize;
+        let mut skipped = 0usize;
+        for rule in rules {
+            let res = sqlx::query(
+                "INSERT INTO governance_rules \
+                    (id, kind, matcher, severity, reason, namespace, created_by, \
+                     created_at, enabled, signature, attest_level, pinned) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(&rule.id)
+            .bind(&rule.kind)
+            .bind(&rule.matcher)
+            .bind(&rule.severity)
+            .bind(&rule.reason)
+            .bind(&rule.namespace)
+            .bind(&rule.created_by)
+            .bind(rule.created_at)
+            .bind(rule.enabled)
+            .bind(&rule.signature)
+            .bind(&rule.attest_level)
+            .bind(rule.pinned)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("import_governance_rules insert", e))?;
+            if res.rows_affected() > 0 {
+                written += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("import_governance_rules commit", e))?;
+        Ok((written, skipped))
+    }
+
     pub(super) async fn list_governance_rules_inner(
         &self,
         kind: Option<&str>,

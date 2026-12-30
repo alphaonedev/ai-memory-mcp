@@ -333,8 +333,11 @@ async fn skill_register_handler_refuses_without_the_route_gate() {
     assert_documented_501_envelope(status, &body, "/api/v1/skill/register");
 }
 
-/// Claims-truth: `/capabilities` must not advertise a plane that cannot
-/// durably hold a row on this backend.
+/// Claims-truth (#2804): `/api/v1/capabilities` reports the skills plane as
+/// natively implemented on PostgreSQL (when built with `sal-postgres`) instead
+/// of the retired v1.0.x 501 disclosure, while a fake-PG fixture whose SAL
+/// handle is NOT a real `PostgresStore` still fails closed on every skill route
+/// above (never writing to the local scratch SQLite file).
 #[tokio::test]
 async fn capabilities_discloses_the_skills_plane_as_unsupported_on_postgres() {
     let router = router(StorageBackend::Postgres);
@@ -345,22 +348,16 @@ async fn capabilities_discloses_the_skills_plane_as_unsupported_on_postgres() {
         "fixture really is postgres-backed: {body}"
     );
     assert_eq!(
-        body["skills"]["implemented"], false,
-        "postgres must not claim an implemented skills plane: {body}"
-    );
-    assert_eq!(
-        body["skills"]["unsupported_on_postgres"], true,
-        "postgres carries the explicit disclosure flag: {body}"
+        body["skills"]["implemented"], true,
+        "#2804: postgres natively implements the skills plane: {body}"
     );
     assert!(
-        body["skills"]["unsupported_reason"]
-            .as_str()
-            .is_some_and(|r| r.contains("501")),
-        "the reason states the failure mode is a hard 501: {body}"
+        body["skills"].get("unsupported_on_postgres").is_none(),
+        "#2804: retired v1.0.x 501 disclosure must no longer appear: {body}"
     );
     assert!(
         body["skills"]["tools"].is_array(),
-        "the canonical tool list stays present (additive disclosure): {body}"
+        "the canonical tool list stays present: {body}"
     );
 }
 

@@ -90,12 +90,51 @@ const SKILLS_TRACE_TARGET: &str = "ai_memory::handlers::skills";
 /// means a future middleware reorder, a direct in-process call, or a
 /// custom router assembled without the gate can never re-open the
 /// silent-local-write path. The postgres port is tracked by #2804.
+/// `#2804` (`#2803`) — map a PostgreSQL `StoreError` from the native PG skills
+/// plane into a sanitized HTTP response.
+#[cfg(all(feature = "sal", feature = "sal-postgres"))]
+fn pg_skill_err_to_response(err: crate::store::StoreError) -> axum::response::Response {
+    match &err {
+        crate::store::StoreError::NotFound { id } => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("{}: {id}", crate::errors::msg::SKILL_NOT_FOUND)})),
+        )
+            .into_response(),
+        crate::store::StoreError::InvalidInput { detail } => {
+            (StatusCode::BAD_REQUEST, Json(json!({"error": detail}))).into_response()
+        }
+        crate::store::StoreError::IntegrityFailed { detail } => {
+            (StatusCode::BAD_REQUEST, Json(json!({"error": detail}))).into_response()
+        }
+        _ => super::store_err_to_response(err),
+    }
+}
+
+/// Resolve the backing [`crate::store::postgres::PostgresStore`] when the
+/// daemon is running on PostgreSQL (`#2804`). Returns `None` on SQLite.
+#[cfg(all(feature = "sal", feature = "sal-postgres"))]
+fn pg_skills_store(app: &AppState) -> Option<&crate::store::postgres::PostgresStore> {
+    if matches!(app.storage_backend, super::StorageBackend::Postgres) {
+        app.store
+            .as_any()
+            .downcast_ref::<crate::store::postgres::PostgresStore>()
+    } else {
+        None
+    }
+}
+
+/// Fallback refusal only when `StorageBackend::Postgres` is active without a
+/// downcastable `PostgresStore` (e.g. `sal`-only build without `sal-postgres`).
 #[cfg(feature = "sal")]
 fn refuse_skills_on_postgres(
     app: &AppState,
     endpoint: &'static str,
 ) -> Option<axum::response::Response> {
     if matches!(app.storage_backend, super::StorageBackend::Postgres) {
+        #[cfg(feature = "sal-postgres")]
+        if pg_skills_store(app).is_some() {
+            return None;
+        }
         return Some(crate::handlers::postgres_not_implemented(endpoint));
     }
     None
@@ -154,6 +193,13 @@ pub async fn skill_register_route(
             })),
         )
             .into_response();
+    }
+    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
+    if let Some(pg) = pg_skills_store(&app) {
+        return match pg.pg_skill_register(&body, kp, &caller).await {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => pg_skill_err_to_response(e),
+        };
     }
     let lock = app.db.lock().await;
     match crate::mcp::handle_skill_register_as(
@@ -232,6 +278,20 @@ pub async fn skill_list_route(
     if let Err(resp) = crate::handlers::admin_role::require_admin(&app, &headers, "skill_list") {
         return resp;
     }
+    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
+    if let Some(pg) = pg_skills_store(&app) {
+        return match pg
+            .pg_skill_list(
+                q.namespace.as_deref(),
+                q.filter.as_deref(),
+                q.include_retired.unwrap_or(false),
+            )
+            .await
+        {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => pg_skill_err_to_response(e),
+        };
+    }
     let mut params = json!({});
     if let Some(ns) = q.namespace {
         params["namespace"] = json!(ns);
@@ -281,6 +341,13 @@ pub async fn skill_get_route(
     // (decompressed) skill body — the executable capability bundle.
     if let Err(resp) = crate::handlers::admin_role::require_admin(&app, &headers, "skill_get") {
         return resp;
+    }
+    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
+    if let Some(pg) = pg_skills_store(&app) {
+        return match pg.pg_skill_get(&id).await {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => pg_skill_err_to_response(e),
+        };
     }
     let params = json!({"skill_id": id});
     let lock = app.db.lock().await;
@@ -392,6 +459,13 @@ pub async fn skill_resource_route(
     {
         return resp;
     }
+    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
+    if let Some(pg) = pg_skills_store(&app) {
+        return match pg.pg_skill_resource(&id, &q.path).await {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => pg_skill_err_to_response(e),
+        };
+    }
     let params = json!({
         "skill_id": id,
         (field_names::RESOURCE_PATH): &q.path,
@@ -433,6 +507,23 @@ pub async fn skill_export_route(
     // #957 (`export_memories`).
     if let Err(resp) = crate::handlers::admin_role::require_admin(&app, &headers, "skill_export") {
         return resp;
+    }
+    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
+    if let Some(pg) = pg_skills_store(&app) {
+        let fallback_root = {
+            let lock = app.db.lock().await;
+            lock.1
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("skills-export")
+        };
+        return match pg
+            .pg_skill_export(&id, &body.target_folder, &fallback_root)
+            .await
+        {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => pg_skill_err_to_response(e),
+        };
     }
     let params = json!({
         "skill_id": id,
@@ -494,6 +585,30 @@ pub async fn skill_promote_route(
     } else {
         Some(caller.as_str())
     };
+    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
+    if let Some(pg) = pg_skills_store(&app) {
+        let ctx = if is_admin {
+            crate::store::CallerContext::for_admin(caller.clone())
+        } else {
+            crate::store::CallerContext::for_agent(caller.clone())
+        };
+        let kp = (*app.active_keypair).as_ref();
+        return match pg
+            .pg_skill_promote(
+                &ctx,
+                &id,
+                &body.name,
+                &body.description,
+                body.parameters_schema.as_ref(),
+                kp,
+                &caller,
+            )
+            .await
+        {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => pg_skill_err_to_response(e),
+        };
+    }
     let mut params = json!({
         (field_names::REFLECTION_ID): id,
         (field_names::SKILL_NAME): body.name,
@@ -594,6 +709,14 @@ pub async fn skill_compose_route(
         return resp;
     }
     let Json(body) = body.unwrap_or(Json(SkillComposeBody::default()));
+    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
+    if let Some(pg) = pg_skills_store(&app) {
+        let ctx = crate::store::CallerContext::for_admin("admin:skill_compose");
+        return match pg.pg_skill_compose(&ctx, &id, body.budget_tokens).await {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => pg_skill_err_to_response(e),
+        };
+    }
     let mut params = json!({"skill_id": id});
     if let Some(b) = body.budget_tokens {
         params[field_names::BUDGET_TOKENS] = json!(b);
@@ -641,10 +764,29 @@ pub async fn skill_retire_route(
     // #2024 — admin-only, like every other skill HTTP surface (#949).
     // Retire toggles the discovery + re-register lifecycle of an
     // executable artefact; cross-tenant retire is a supply-chain lever.
-    if let Err(resp) = crate::handlers::admin_role::require_admin(&app, &headers, "skill_retire") {
-        return resp;
-    }
+    let caller = match crate::handlers::admin_role::require_admin(&app, &headers, "skill_retire") {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
     let Json(body) = body.unwrap_or(Json(SkillRetireBody::default()));
+    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
+    if let Some(pg) = pg_skills_store(&app) {
+        return match pg
+            .pg_skill_retire(
+                &id,
+                body.unretire,
+                body.reason.as_deref(),
+                body.namespace.as_deref(),
+                body.name.as_deref(),
+                &caller,
+            )
+            .await
+        {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => pg_skill_err_to_response(e),
+        };
+    }
+    let _ = caller;
     let mut params = json!({
         "skill_id": id,
         "unretire": body.unretire,
@@ -702,10 +844,19 @@ pub async fn skill_delete_route(
     }
     // #2024 — admin-only (#949). Purge is irreversible; the substrate's
     // retire-first safety gate (or explicit force) still applies underneath.
-    if let Err(resp) = crate::handlers::admin_role::require_admin(&app, &headers, "skill_delete") {
-        return resp;
-    }
+    let caller = match crate::handlers::admin_role::require_admin(&app, &headers, "skill_delete") {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
     let Json(body) = body.unwrap_or(Json(SkillDeleteBody::default()));
+    #[cfg(all(feature = "sal", feature = "sal-postgres"))]
+    if let Some(pg) = pg_skills_store(&app) {
+        return match pg.pg_skill_delete(&id, body.force, &caller).await {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => pg_skill_err_to_response(e),
+        };
+    }
+    let _ = caller;
     let params = json!({ "skill_id": id, "force": body.force });
     let lock = app.db.lock().await;
     let kp = (*app.active_keypair).as_ref();

@@ -273,10 +273,12 @@ async fn pg_sec_p1_7_quarantined_contaminated_transitions_to_contaminated_on_deq
     .await
     .expect("set quarantined + agent_attested");
 
+    let mut verified_in = mem.clone();
+    verified_in.metadata["attest_level"] = serde_json::json!("agent_attested");
     let changed = store
-        .dequarantine(&stored_id)
+        .dequarantine_verified(&stored_id, &verified_in)
         .await
-        .expect("dequarantine pg");
+        .expect("dequarantine_verified pg");
     assert!(changed);
 
     let state: String = sqlx::query_scalar("SELECT lifecycle_state FROM memories WHERE id = $1")

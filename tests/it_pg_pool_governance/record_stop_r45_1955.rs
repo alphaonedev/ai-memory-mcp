@@ -376,12 +376,13 @@ async fn federation_receive_link_action_dequarantine_cas_refused_under_stop_b5()
         ),
         "action execute via federation-receive must refuse under stop (gate before lookup)"
     );
+    let verified_probe = mk_memory("b5-src", "s");
     assert!(
         matches!(
-            store.dequarantine(&src).await,
+            store.dequarantine_verified(&src, &verified_probe).await,
             Err(StoreError::Stopped { .. })
         ),
-        "dequarantine via federation-receive must refuse under stop"
+        "dequarantine_verified via federation-receive must refuse under stop"
     );
     assert!(
         matches!(
@@ -677,8 +678,9 @@ fn mutating_ssot_funnels_refuse_under_record_stop_b6() {
         ai_memory::db::restore_archived(&conn, "no-such").map(|_| ())
     );
     check_any!(
-        "dequarantine",
-        ai_memory::db::dequarantine(&conn, "no-such").map(|_| ())
+        "dequarantine_if_verified_unit",
+        ai_memory::db::dequarantine_if_verified_unit(&conn, "no-such", &mk_memory("no-such", "x"))
+            .map(|_| ())
     );
     check_any!(
         "delete_link",
@@ -1201,8 +1203,8 @@ fn b7_entity_register_existing_alias_refuses_under_stop() {
 fn b8_pg_if_match_and_dequarantine_source_pin() {
     let src = crate::pg_sources::pg_adapter_concat();
     for method in [
-        "async fn dequarantine(",
-        "async fn dequarantine_raw(",
+        "async fn dequarantine_verified_in_tx(",
+        "async fn operator_dequarantine_pg(",
         "pub async fn update_with_expected_version(",
         "async fn update_with_expected_version_once(",
     ] {

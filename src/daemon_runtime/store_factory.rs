@@ -106,8 +106,8 @@ pub(super) fn resolve_configured_embedding_dim(
 
 /// #8259 — numeric configured embedder dimension resolved through the exact
 /// same ladder [`resolve_configured_embedding_dim`] uses at daemon startup,
-/// for `ai-memory doctor`'s PostgreSQL corpus-dimension diagnostic.
-#[cfg(feature = "sal-postgres")]
+/// for `ai-memory doctor`'s SQLite & PostgreSQL corpus-dimension diagnostics.
+#[cfg(feature = "sal")]
 #[must_use]
 pub(crate) fn resolve_configured_embedding_dim_value(
     app_config: &crate::config::AppConfig,

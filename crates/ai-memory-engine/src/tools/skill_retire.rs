@@ -284,7 +284,7 @@ pub fn handle_skill_retire(
             params![now_secs, caller, reason, namespace, name],
         )
     }
-    .map_err(|e| format!("skill retire UPDATE: {e}"))?;
+    .map_err(|e| crate::error_text::mcp_foreign_err("skill_retire_update", e))?;
 
     // Daemon-signed audit event in the SAME tx (governance-toggle lane).
     let event_type = if unretire {

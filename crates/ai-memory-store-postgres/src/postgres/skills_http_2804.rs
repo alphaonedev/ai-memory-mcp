@@ -1,0 +1,992 @@
+// Copyright 2026 AlphaOne LLC
+// SPDX-License-Identifier: Apache-2.0
+
+//! `#2804` (`#2803`) — Native PostgreSQL implementation of all 8 `/api/v1/skill/*`
+//! HTTP routes (`register`, `list`, `get`, `resource`, `export`, `promote`,
+//! `compose`, `retire`, `delete`) backed by the `v112` `skills` and
+//! `skill_resources` tables.
+
+use std::path::{Component, Path, PathBuf};
+
+use base64::Engine as _;
+use ed25519_dalek::Signer as _;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use sqlx::Row as _;
+use uuid::Uuid;
+
+use ai_memory_core::models::field_names;
+use ai_memory_sal::{CallerContext, MemoryStoreCore as _, StoreError, StoreResult};
+use ai_memory_security::identity::keypair::AgentKeypair;
+
+const MAX_SKILL_VERSION_HOPS: usize = 10_000;
+const ZSTD_LEVEL: i32 = 3;
+const MAX_DECOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
+const SKILL_EXPORT_ROOT_ENV: &str = "AI_MEMORY_SKILLS_EXPORT_ROOT";
+
+#[derive(Debug, Clone)]
+struct PgSkillRow {
+    id: String,
+    namespace: String,
+    name: String,
+    description: String,
+    license: Option<String>,
+    compatibility: Option<String>,
+    allowed_tools: Option<String>,
+    metadata_str: String,
+    body_blob: Vec<u8>,
+    digest: Vec<u8>,
+    signature: Option<Vec<u8>>,
+    signing_agent: Option<String>,
+    created_at: i64,
+    superseded_by: Option<String>,
+    retired_at: Option<i64>,
+    retired_by: Option<String>,
+    retire_reason: Option<String>,
+}
+
+fn invalid_input(detail: impl Into<String>) -> StoreError {
+    StoreError::InvalidInput {
+        detail: detail.into(),
+    }
+}
+
+fn zstd_compress(raw: &[u8]) -> StoreResult<Vec<u8>> {
+    zstd::encode_all(raw, ZSTD_LEVEL)
+        .map_err(|e| invalid_input(format!("skill zstd compress failed: {e}")))
+}
+
+fn zstd_decompress_bounded(blob: &[u8]) -> StoreResult<Vec<u8>> {
+    use std::io::Read as _;
+    let dec = zstd::Decoder::new(blob)
+        .map_err(|e| invalid_input(format!("skill zstd decode init failed: {e}")))?;
+    let mut out = Vec::new();
+    dec.take((MAX_DECOMPRESSED_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| invalid_input(format!("skill zstd decode failed: {e}")))?;
+    if out.len() > MAX_DECOMPRESSED_BYTES {
+        return Err(invalid_input(
+            "skill payload exceeds maximum decompressed size",
+        ));
+    }
+    Ok(out)
+}
+
+fn sha256_bytes(data: &[u8]) -> Vec<u8> {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize().to_vec()
+}
+
+fn validate_rel_resource_path(rel: &str) -> StoreResult<()> {
+    let p = Path::new(rel);
+    if rel.trim().is_empty() || p.is_absolute() {
+        return Err(invalid_input(format!(
+            "invalid resource_path '{rel}': must be non-empty relative path"
+        )));
+    }
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) => {}
+            _ => {
+                return Err(invalid_input(format!(
+                    "invalid resource_path '{rel}': path traversal not allowed"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_skill_name(name: &str) -> StoreResult<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err(invalid_input("skill name must be 1..=128 characters"));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(invalid_input(
+            "skill name may only contain ASCII alphanumerics, '-', '_', or '.'",
+        ));
+    }
+    Ok(())
+}
+
+fn row_from_pg(r: &sqlx::postgres::PgRow) -> StoreResult<PgSkillRow> {
+    Ok(PgSkillRow {
+        id: r
+            .try_get("id")
+            .map_err(|e| super::to_store_err("skill id", e))?,
+        namespace: r
+            .try_get("namespace")
+            .map_err(|e| super::to_store_err("skill namespace", e))?,
+        name: r
+            .try_get("name")
+            .map_err(|e| super::to_store_err("skill name", e))?,
+        description: r
+            .try_get("description")
+            .map_err(|e| super::to_store_err("skill description", e))?,
+        license: r
+            .try_get("license")
+            .map_err(|e| super::to_store_err("skill license", e))?,
+        compatibility: r
+            .try_get("compatibility")
+            .map_err(|e| super::to_store_err("skill compatibility", e))?,
+        allowed_tools: r
+            .try_get("allowed_tools")
+            .map_err(|e| super::to_store_err("skill allowed_tools", e))?,
+        metadata_str: r
+            .try_get("metadata")
+            .map_err(|e| super::to_store_err("skill metadata", e))?,
+        body_blob: r
+            .try_get("body_blob")
+            .map_err(|e| super::to_store_err("skill body_blob", e))?,
+        digest: r
+            .try_get("digest")
+            .map_err(|e| super::to_store_err("skill digest", e))?,
+        signature: r
+            .try_get("signature")
+            .map_err(|e| super::to_store_err("skill signature", e))?,
+        signing_agent: r
+            .try_get("signing_agent")
+            .map_err(|e| super::to_store_err("skill signing_agent", e))?,
+        created_at: r
+            .try_get("created_at")
+            .map_err(|e| super::to_store_err("skill created_at", e))?,
+        superseded_by: r
+            .try_get("superseded_by")
+            .map_err(|e| super::to_store_err("skill superseded_by", e))?,
+        retired_at: r
+            .try_get("retired_at")
+            .map_err(|e| super::to_store_err("skill retired_at", e))?,
+        retired_by: r
+            .try_get("retired_by")
+            .map_err(|e| super::to_store_err("skill retired_by", e))?,
+        retire_reason: r
+            .try_get("retire_reason")
+            .map_err(|e| super::to_store_err("skill retire_reason", e))?,
+    })
+}
+
+fn verify_body_digest(row: &PgSkillRow) -> StoreResult<String> {
+    let raw = zstd_decompress_bounded(&row.body_blob)?;
+    let actual = sha256_bytes(&raw);
+    if actual != row.digest {
+        return Err(StoreError::IntegrityFailed {
+            detail: format!("skill {} body digest mismatch", row.id),
+        });
+    }
+    String::from_utf8(raw)
+        .map_err(|e| invalid_input(format!("skill {} body not UTF-8: {e}", row.id)))
+}
+
+fn resolve_export_jail(target_folder: &str, fallback_root: &Path) -> StoreResult<PathBuf> {
+    let jail_root = match std::env::var(SKILL_EXPORT_ROOT_ENV) {
+        Ok(v) if !v.trim().is_empty() => PathBuf::from(v.trim()),
+        _ => fallback_root.to_path_buf(),
+    };
+    std::fs::create_dir_all(&jail_root)
+        .map_err(|e| invalid_input(format!("create export jail root failed: {e}")))?;
+    let canon_root = std::fs::canonicalize(&jail_root)
+        .map_err(|e| invalid_input(format!("canonicalize export jail root: {e}")))?;
+    let req = Path::new(target_folder);
+    let candidate = if req.is_absolute() {
+        req.to_path_buf()
+    } else {
+        canon_root.join(req)
+    };
+    // Reject `..` components before creating any directories.
+    for comp in candidate.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err(invalid_input(
+                "target_folder must not contain parent-directory traversal",
+            ));
+        }
+    }
+    if !candidate.starts_with(&canon_root) {
+        return Err(invalid_input(
+            "target_folder escapes the allowed skills export root",
+        ));
+    }
+    std::fs::create_dir_all(&candidate)
+        .map_err(|e| invalid_input(format!("create export folder failed: {e}")))?;
+    let canon_target = std::fs::canonicalize(&candidate)
+        .map_err(|e| invalid_input(format!("canonicalize export folder: {e}")))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(invalid_input(
+            "target_folder resolves outside the allowed skills export root",
+        ));
+    }
+    Ok(canon_target)
+}
+
+/// Parse an `inline_skill` markdown document with YAML frontmatter
+/// (`---\nkey: value\n---\n<body>`) into `(name, description, namespace, body)`.
+fn parse_inline_skill_doc(raw: &str) -> StoreResult<(String, String, Option<String>, String)> {
+    let trimmed = raw.trim_start();
+    let Some(after_open) = trimmed
+        .strip_prefix("---\n")
+        .or_else(|| trimmed.strip_prefix("---\r\n"))
+    else {
+        return Err(invalid_input(
+            "inline_skill must start with YAML frontmatter delimiter '---'",
+        ));
+    };
+    let close_idx = after_open
+        .find("\n---")
+        .ok_or_else(|| invalid_input("inline_skill missing closing '---' frontmatter delimiter"))?;
+    let fm_str = &after_open[..close_idx];
+    let rest = &after_open[close_idx + 4..];
+    let body = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))
+        .unwrap_or(rest)
+        .trim()
+        .to_string();
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut namespace: Option<String> = None;
+    for line in fm_str.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let val = v.trim().trim_matches('"').trim_matches('\'');
+            match key {
+                "name" => name = val.to_string(),
+                "description" => description = val.to_string(),
+                "namespace" if !val.is_empty() => namespace = Some(val.to_string()),
+                _ => {}
+            }
+        }
+    }
+    if name.is_empty() {
+        return Err(invalid_input("inline_skill frontmatter requires 'name'"));
+    }
+    if body.is_empty() {
+        return Err(invalid_input("inline_skill body must not be empty"));
+    }
+    Ok((name, description, namespace, body))
+}
+
+impl super::PostgresStore {
+    async fn load_pg_skill_row(&self, skill_id: &str) -> StoreResult<PgSkillRow> {
+        let row = sqlx::query(
+            "SELECT id, namespace, name, description, license, compatibility, \
+                    allowed_tools, metadata, body_blob, digest, signature, \
+                    signing_agent, created_at, superseded_by, retired_at, \
+                    retired_by, retire_reason \
+             FROM skills WHERE id = $1",
+        )
+        .bind(skill_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| super::to_store_err("select skill by id", e))?
+        .ok_or_else(|| StoreError::NotFound {
+            id: skill_id.to_string(),
+        })?;
+        row_from_pg(&row)
+    }
+
+    async fn compute_pg_skill_version(&self, skill_id: &str) -> StoreResult<u64> {
+        let mut version: u64 = 1;
+        let mut cur = skill_id.to_string();
+        for _ in 0..MAX_SKILL_VERSION_HOPS {
+            let prev: Option<String> =
+                sqlx::query_scalar("SELECT id FROM skills WHERE superseded_by = $1 LIMIT 1")
+                    .bind(&cur)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|e| super::to_store_err("skill version walk", e))?;
+            match prev {
+                Some(p) => {
+                    version += 1;
+                    cur = p;
+                }
+                None => break,
+            }
+        }
+        Ok(version)
+    }
+
+    /// `POST /api/v1/skill` on PostgreSQL (`#2804`).
+    ///
+    /// # Errors
+    /// Propagates record-stop refusal, validation, or SQL errors.
+    pub async fn pg_skill_register(
+        &self,
+        params: &Value,
+        kp: Option<&AgentKeypair>,
+        caller: &str,
+    ) -> StoreResult<Value> {
+        self.gate_record_stop().await?;
+        let (name_owned, description, inline_ns, body_owned) =
+            if let Some(inline) = params.get("inline_skill").and_then(Value::as_str) {
+                parse_inline_skill_doc(inline)?
+            } else {
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid_input("name is required"))?
+                    .to_string();
+                let description = params
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let body = params
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid_input("body is required"))?
+                    .to_string();
+                (name, description, None, body)
+            };
+        let name = name_owned.as_str();
+        let body = body_owned.as_str();
+        validate_skill_name(name)?;
+        if body.trim().is_empty() {
+            return Err(invalid_input("body must not be empty"));
+        }
+        let namespace = params
+            .get("namespace")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or(inline_ns)
+            .unwrap_or_else(|| "default".to_string());
+        let license = params
+            .get("license")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let compatibility = params
+            .get("compatibility")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let allowed_tools = params.get("allowed_tools").map(|v| match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        });
+        let metadata_val = params.get("metadata").cloned().unwrap_or_else(|| json!({}));
+        let metadata_str = serde_json::to_string(&metadata_val)
+            .map_err(|e| invalid_input(format!("invalid metadata JSON: {e}")))?;
+
+        let raw_bytes = body.as_bytes();
+        let digest = sha256_bytes(raw_bytes);
+        let body_blob = zstd_compress(raw_bytes)?;
+        let (signature, signing_agent) = match kp {
+            Some(k) if k.can_sign() => {
+                let sig = k
+                    .private
+                    .as_ref()
+                    .map(|sk| sk.sign(&digest).to_bytes().to_vec());
+                (sig, Some(k.agent_id.clone()))
+            }
+            _ => (None, Some(caller.to_string())),
+        };
+
+        let mut resources: Vec<(String, String, Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+        if let Some(arr) = params.get("resources").and_then(Value::as_array) {
+            for item in arr {
+                let path = item
+                    .get("path")
+                    .or_else(|| item.get(field_names::RESOURCE_PATH))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid_input("resource path is required"))?;
+                validate_rel_resource_path(path)?;
+                let kind = item
+                    .get("kind")
+                    .or_else(|| item.get("resource_kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("asset")
+                    .to_string();
+                let content = item
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .as_bytes();
+                let res_digest = sha256_bytes(content);
+                let res_blob = zstd_compress(content)?;
+                let res_sig = kp
+                    .and_then(|k| k.private.as_ref())
+                    .map(|sk| sk.sign(&res_digest).to_bytes().to_vec());
+                resources.push((path.to_string(), kind, res_blob, res_digest, res_sig));
+            }
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let now_secs = chrono::Utc::now().timestamp();
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| super::to_store_err("begin pg_skill_register tx", e))?;
+
+        let prior_head: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM skills WHERE namespace = $1 AND name = $2 AND superseded_by IS NULL \
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(&namespace)
+        .bind(name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| super::to_store_err("query prior skill head", e))?;
+
+        sqlx::query(
+            "INSERT INTO skills \
+                (id, namespace, name, description, license, compatibility, allowed_tools, \
+                 metadata, body_blob, digest, signature, signing_agent, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+        )
+        .bind(&id)
+        .bind(&namespace)
+        .bind(name)
+        .bind(&description)
+        .bind(&license)
+        .bind(&compatibility)
+        .bind(&allowed_tools)
+        .bind(&metadata_str)
+        .bind(&body_blob)
+        .bind(&digest)
+        .bind(&signature)
+        .bind(&signing_agent)
+        .bind(now_secs)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| super::to_store_err("insert pg skill", e))?;
+
+        if let Some(ref prev_id) = prior_head {
+            sqlx::query("UPDATE skills SET superseded_by = $1 WHERE id = $2")
+                .bind(&id)
+                .bind(prev_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| super::to_store_err("supersede prior pg skill", e))?;
+        }
+
+        for (rpath, rkind, rblob, rdig, rsig) in &resources {
+            sqlx::query(
+                "INSERT INTO skill_resources \
+                    (skill_id, resource_path, resource_kind, content_blob, digest, signature) \
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(&id)
+            .bind(rpath)
+            .bind(rkind)
+            .bind(rblob)
+            .bind(rdig)
+            .bind(rsig)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| super::to_store_err("insert pg skill_resource", e))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| super::to_store_err("commit pg_skill_register", e))?;
+
+        let version = self.compute_pg_skill_version(&id).await?;
+        Ok(json!({
+            "id": id,
+            "skill_id": id,
+            "namespace": namespace,
+            "name": name,
+            "description": description,
+            "version": version,
+            "digest": hex::encode(&digest),
+            "signing_agent": signing_agent,
+            "signed": signature.is_some(),
+            "supersedes": prior_head,
+            "resource_count": resources.len(),
+            "created_at": now_secs,
+        }))
+    }
+
+    /// `GET /api/v1/skill/list` on PostgreSQL (`#2804`).
+    ///
+    /// # Errors
+    /// Propagates SQL or digest-verification errors.
+    pub async fn pg_skill_list(
+        &self,
+        namespace: Option<&str>,
+        filter: Option<&str>,
+        include_retired: bool,
+    ) -> StoreResult<Value> {
+        let rows = sqlx::query(
+            "SELECT id, namespace, name, description, license, compatibility, \
+                    allowed_tools, metadata, body_blob, digest, signature, \
+                    signing_agent, created_at, superseded_by, retired_at, \
+                    retired_by, retire_reason \
+             FROM skills \
+             WHERE superseded_by IS NULL \
+               AND ($1::TEXT IS NULL OR namespace = $1) \
+               AND ($2::BOOL OR retired_at IS NULL) \
+             ORDER BY created_at DESC, id ASC \
+             LIMIT 1001",
+        )
+        .bind(namespace)
+        .bind(include_retired)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| super::to_store_err("list pg skills", e))?;
+
+        let needle = filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let mut skills = Vec::new();
+        for r in &rows {
+            let row = row_from_pg(r)?;
+            let _ = verify_body_digest(&row)?;
+            if let Some(ref q) = needle {
+                let hay = format!(
+                    "{} {} {}",
+                    row.name.to_ascii_lowercase(),
+                    row.description.to_ascii_lowercase(),
+                    row.namespace.to_ascii_lowercase()
+                );
+                if !hay.contains(q) {
+                    continue;
+                }
+            }
+            let version = self.compute_pg_skill_version(&row.id).await?;
+            let meta: Value = serde_json::from_str(&row.metadata_str).unwrap_or_else(|_| json!({}));
+            skills.push(json!({
+                "id": row.id,
+                "skill_id": row.id,
+                "namespace": row.namespace,
+                "name": row.name,
+                "description": row.description,
+                "version": version,
+                "license": row.license,
+                "compatibility": row.compatibility,
+                "allowed_tools": row.allowed_tools,
+                "metadata": meta,
+                "digest": hex::encode(&row.digest),
+                "signing_agent": row.signing_agent,
+                "signed": row.signature.is_some(),
+                "created_at": row.created_at,
+                "retired": row.retired_at.is_some(),
+                "retired_at": row.retired_at,
+                "retired_by": row.retired_by,
+                "retire_reason": row.retire_reason,
+            }));
+        }
+        Ok(json!({
+            "count": skills.len(),
+            "skills": skills,
+        }))
+    }
+
+    /// `GET /api/v1/skill/{id}` on PostgreSQL (`#2804`).
+    ///
+    /// # Errors
+    /// Returns `StoreError::NotFound` if absent, `IntegrityFailed` on digest
+    /// mismatch, or SQL error.
+    pub async fn pg_skill_get(&self, skill_id: &str) -> StoreResult<Value> {
+        let row = self.load_pg_skill_row(skill_id).await?;
+        let body = verify_body_digest(&row)?;
+        let version = self.compute_pg_skill_version(&row.id).await?;
+        let res_rows = sqlx::query(
+            "SELECT resource_path, resource_kind, digest \
+             FROM skill_resources WHERE skill_id = $1 ORDER BY resource_path ASC",
+        )
+        .bind(&row.id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| super::to_store_err("list pg skill resources", e))?;
+        let mut resources = Vec::with_capacity(res_rows.len());
+        for rr in res_rows {
+            let rp: String = rr
+                .try_get("resource_path")
+                .map_err(|e| super::to_store_err("resource_path", e))?;
+            let rk: String = rr
+                .try_get("resource_kind")
+                .map_err(|e| super::to_store_err("resource_kind", e))?;
+            let rd: Option<Vec<u8>> = rr
+                .try_get("digest")
+                .map_err(|e| super::to_store_err("resource digest", e))?;
+            resources.push(json!({
+                "path": rp,
+                "kind": rk,
+                "digest": rd.map(hex::encode),
+            }));
+        }
+        let meta: Value = serde_json::from_str(&row.metadata_str).unwrap_or_else(|_| json!({}));
+        Ok(json!({
+            "id": row.id,
+            "skill_id": row.id,
+            "namespace": row.namespace,
+            "name": row.name,
+            "description": row.description,
+            "version": version,
+            "body": body,
+            "license": row.license,
+            "compatibility": row.compatibility,
+            "allowed_tools": row.allowed_tools,
+            "metadata": meta,
+            "digest": hex::encode(&row.digest),
+            "signing_agent": row.signing_agent,
+            "signed": row.signature.is_some(),
+            "created_at": row.created_at,
+            "superseded_by": row.superseded_by,
+            "retired": row.retired_at.is_some(),
+            "retired_at": row.retired_at,
+            "retired_by": row.retired_by,
+            "retire_reason": row.retire_reason,
+            "resources": resources,
+        }))
+    }
+
+    /// `GET /api/v1/skill/{id}/resource?path=...` on PostgreSQL (`#2804`).
+    ///
+    /// # Errors
+    /// Returns `NotFound`, `InvalidInput`, `IntegrityFailed`, or SQL error.
+    pub async fn pg_skill_resource(
+        &self,
+        skill_id: &str,
+        resource_path: &str,
+    ) -> StoreResult<Value> {
+        validate_rel_resource_path(resource_path)?;
+        let row = self.load_pg_skill_row(skill_id).await?;
+        let _ = verify_body_digest(&row)?;
+        let rr = sqlx::query(
+            "SELECT resource_kind, content_blob, digest \
+             FROM skill_resources WHERE skill_id = $1 AND resource_path = $2",
+        )
+        .bind(&row.id)
+        .bind(resource_path)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| super::to_store_err("fetch pg skill resource", e))?
+        .ok_or_else(|| StoreError::NotFound {
+            id: format!("{skill_id}:{resource_path}"),
+        })?;
+        let kind: String = rr
+            .try_get("resource_kind")
+            .map_err(|e| super::to_store_err("resource_kind", e))?;
+        let blob: Option<Vec<u8>> = rr
+            .try_get("content_blob")
+            .map_err(|e| super::to_store_err("content_blob", e))?;
+        let stored_digest: Option<Vec<u8>> = rr
+            .try_get("digest")
+            .map_err(|e| super::to_store_err("resource digest", e))?;
+        let blob = blob.ok_or_else(|| {
+            invalid_input(format!(
+                "resource '{resource_path}' is reference-only with no stored blob"
+            ))
+        })?;
+        let raw = zstd_decompress_bounded(&blob)?;
+        let actual = sha256_bytes(&raw);
+        if let Some(ref exp) = stored_digest
+            && exp != &actual
+        {
+            return Err(StoreError::IntegrityFailed {
+                detail: format!("resource '{resource_path}' digest mismatch"),
+            });
+        }
+        let (encoding, content) = match String::from_utf8(raw.clone()) {
+            Ok(text) => ("utf-8", text),
+            Err(_) => (
+                "base64",
+                base64::engine::general_purpose::STANDARD.encode(&raw),
+            ),
+        };
+        Ok(json!({
+            "skill_id": row.id,
+            "resource_path": resource_path,
+            "resource_kind": kind,
+            "encoding": encoding,
+            "content": content,
+            "bytes": raw.len(),
+            "digest": hex::encode(&actual),
+        }))
+    }
+
+    /// `POST /api/v1/skill/{id}/export` on PostgreSQL (`#2804`).
+    ///
+    /// # Errors
+    /// Propagates jail escape, not-found, integrity, or I/O errors.
+    pub async fn pg_skill_export(
+        &self,
+        skill_id: &str,
+        target_folder: &str,
+        fallback_root: &Path,
+    ) -> StoreResult<Value> {
+        let row = self.load_pg_skill_row(skill_id).await?;
+        let body = verify_body_digest(&row)?;
+        let out_dir = resolve_export_jail(target_folder, fallback_root)?;
+        let skill_md = out_dir.join("SKILL.md");
+        std::fs::write(&skill_md, body.as_bytes())
+            .map_err(|e| invalid_input(format!("write SKILL.md failed: {e}")))?;
+
+        let res_rows = sqlx::query(
+            "SELECT resource_path, content_blob, digest \
+             FROM skill_resources WHERE skill_id = $1 ORDER BY resource_path ASC",
+        )
+        .bind(&row.id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| super::to_store_err("fetch pg export resources", e))?;
+        let mut written_files = vec!["SKILL.md".to_string()];
+        for rr in res_rows {
+            let rp: String = rr
+                .try_get("resource_path")
+                .map_err(|e| super::to_store_err("resource_path", e))?;
+            validate_rel_resource_path(&rp)?;
+            let blob: Option<Vec<u8>> = rr
+                .try_get("content_blob")
+                .map_err(|e| super::to_store_err("content_blob", e))?;
+            let exp: Option<Vec<u8>> = rr
+                .try_get("digest")
+                .map_err(|e| super::to_store_err("digest", e))?;
+            if let Some(b) = blob {
+                let raw = zstd_decompress_bounded(&b)?;
+                let actual = sha256_bytes(&raw);
+                if let Some(ref e_dig) = exp
+                    && e_dig != &actual
+                {
+                    return Err(StoreError::IntegrityFailed {
+                        detail: format!("resource '{rp}' digest mismatch during export"),
+                    });
+                }
+                let dst = out_dir.join("resources").join(&rp);
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| invalid_input(format!("create resource dir failed: {e}")))?;
+                }
+                std::fs::write(&dst, &raw)
+                    .map_err(|e| invalid_input(format!("write resource {rp} failed: {e}")))?;
+                written_files.push(format!("resources/{rp}"));
+            }
+        }
+        Ok(json!({
+            "exported": true,
+            "skill_id": row.id,
+            "name": row.name,
+            "target_folder": out_dir.display().to_string(),
+            "files": written_files,
+        }))
+    }
+
+    /// `POST /api/v1/skill/{id}/promote` on PostgreSQL (`#2804`).
+    ///
+    /// # Errors
+    /// Returns `NotFound` if reflection is missing, `InvalidInput` if invalid,
+    /// or SQL errors.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pg_skill_promote(
+        &self,
+        ctx: &CallerContext,
+        reflection_id: &str,
+        name: &str,
+        description: &str,
+        parameters_schema: Option<&Value>,
+        kp: Option<&AgentKeypair>,
+        caller: &str,
+    ) -> StoreResult<Value> {
+        self.gate_record_stop().await?;
+        validate_skill_name(name)?;
+        let mem = self.get(ctx, reflection_id).await?;
+        let mut meta = json!({
+            "promoted_from_reflection_id": mem.id,
+            "reflection_depth": mem.reflection_depth,
+            "promoted_by": caller,
+        });
+        if let Some(ps) = parameters_schema {
+            meta[field_names::PARAMETERS_SCHEMA] = ps.clone();
+        }
+        let body = format!(
+            "---\nname: {name}\ndescription: {description}\nsource_reflection_id: {}\n---\n\n# {}\n\n{}\n",
+            mem.id, mem.title, mem.content
+        );
+        let reg_params = json!({
+            "name": name,
+            "description": description,
+            "namespace": mem.namespace,
+            "body": body,
+            "metadata": meta,
+        });
+        let mut resp = self.pg_skill_register(&reg_params, kp, caller).await?;
+        if let Some(obj) = resp.as_object_mut() {
+            obj.insert("promoted_from".to_string(), json!(mem.id));
+        }
+        Ok(resp)
+    }
+
+    /// `POST /api/v1/skill/{id}/compose` on PostgreSQL (`#2804`).
+    ///
+    /// # Errors
+    /// Returns `NotFound`, `IntegrityFailed`, or SQL error.
+    pub async fn pg_skill_compose(
+        &self,
+        ctx: &CallerContext,
+        skill_id: &str,
+        budget_tokens: Option<u64>,
+    ) -> StoreResult<Value> {
+        let row = self.load_pg_skill_row(skill_id).await?;
+        let body = verify_body_digest(&row)?;
+        let meta: Value = serde_json::from_str(&row.metadata_str).unwrap_or_else(|_| json!({}));
+        let mut namespaces: Vec<String> = meta
+            .get("composes_with_reflections")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if namespaces.is_empty() {
+            namespaces.push(row.namespace.clone());
+        }
+        let budget = usize::try_from(budget_tokens.unwrap_or(4096)).unwrap_or(4096);
+        let mut used_tokens = body.len() / 4;
+        let mut reflections = Vec::new();
+        for ns in &namespaces {
+            let mut filter = ai_memory_sal::Filter::default();
+            filter.namespace = Some(ns.clone());
+            filter.limit = 50;
+            let mems = self.list(ctx, &filter).await?;
+            for m in mems {
+                if m.reflection_depth <= 0 {
+                    continue;
+                }
+                let est = (m.content.len() / 4).max(1);
+                if used_tokens + est > budget {
+                    continue;
+                }
+                used_tokens += est;
+                reflections.push(json!({
+                    "id": m.id,
+                    "namespace": m.namespace,
+                    "title": m.title,
+                    "content": m.content,
+                    "reflection_depth": m.reflection_depth,
+                    "access_count": m.access_count,
+                }));
+            }
+        }
+        Ok(json!({
+            "skill_id": row.id,
+            "name": row.name,
+            "namespace": row.namespace,
+            "body": body,
+            "reflections": reflections,
+            "reflection_count": reflections.len(),
+            "estimated_tokens": used_tokens,
+            "budget_tokens": budget,
+        }))
+    }
+
+    /// `POST /api/v1/skill/{id}/retire` on PostgreSQL (`#2804`).
+    ///
+    /// # Errors
+    /// Returns `NotFound`, record-stop refusal, or SQL error.
+    pub async fn pg_skill_retire(
+        &self,
+        skill_id: &str,
+        unretire: bool,
+        reason: Option<&str>,
+        namespace: Option<&str>,
+        name: Option<&str>,
+        caller: &str,
+    ) -> StoreResult<Value> {
+        self.gate_record_stop().await?;
+        let target = self.load_pg_skill_row(skill_id).await?;
+        let eff_ns = namespace.unwrap_or(&target.namespace);
+        let eff_name = name.unwrap_or(&target.name);
+        let now_secs = chrono::Utc::now().timestamp();
+        let affected = if unretire {
+            sqlx::query(
+                "UPDATE skills SET retired_at = NULL, retired_by = NULL, retire_reason = NULL \
+                 WHERE namespace = $1 AND name = $2 AND retired_at IS NOT NULL",
+            )
+            .bind(eff_ns)
+            .bind(eff_name)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| super::to_store_err("unretire pg skill", e))?
+            .rows_affected()
+        } else {
+            sqlx::query(
+                "UPDATE skills SET retired_at = $1, retired_by = $2, retire_reason = $3 \
+                 WHERE namespace = $4 AND name = $5 AND retired_at IS NULL",
+            )
+            .bind(now_secs)
+            .bind(caller)
+            .bind(reason)
+            .bind(eff_ns)
+            .bind(eff_name)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| super::to_store_err("retire pg skill", e))?
+            .rows_affected()
+        };
+        Ok(json!({
+            "skill_id": target.id,
+            "namespace": eff_ns,
+            "name": eff_name,
+            "action": if unretire { "unretired" } else { "retired" },
+            "retired": !unretire,
+            "affected": affected,
+            "retired_by": if unretire { Value::Null } else { json!(caller) },
+            "reason": reason,
+        }))
+    }
+
+    /// `DELETE /api/v1/skill/{id}` on PostgreSQL (`#2804`).
+    ///
+    /// # Errors
+    /// Returns `NotFound`, `InvalidInput` when active skill lacks `force: true`,
+    /// record-stop refusal, or SQL error.
+    pub async fn pg_skill_delete(
+        &self,
+        skill_id: &str,
+        force: bool,
+        caller: &str,
+    ) -> StoreResult<Value> {
+        self.gate_record_stop().await?;
+        let target = self.load_pg_skill_row(skill_id).await?;
+        if target.retired_at.is_none() && !force {
+            return Err(invalid_input(format!(
+                "skill {} is not retired; retire first or pass force=true",
+                target.id
+            )));
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| super::to_store_err("begin pg_skill_delete tx", e))?;
+        // Clear self-referencing superseded_by / rollback_of pointers in the
+        // lineage before deleting rows so FK constraints never trip.
+        sqlx::query(
+            "UPDATE skills SET superseded_by = NULL, rollback_of = NULL \
+             WHERE namespace = $1 AND name = $2",
+        )
+        .bind(&target.namespace)
+        .bind(&target.name)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| super::to_store_err("clear pg skill lineage refs", e))?;
+        let deleted = sqlx::query("DELETE FROM skills WHERE namespace = $1 AND name = $2")
+            .bind(&target.namespace)
+            .bind(&target.name)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| super::to_store_err("delete pg skill lineage", e))?
+            .rows_affected();
+        tx.commit()
+            .await
+            .map_err(|e| super::to_store_err("commit pg_skill_delete", e))?;
+        Ok(json!({
+            "deleted": true,
+            "skill_id": target.id,
+            "namespace": target.namespace,
+            "name": target.name,
+            "purged_versions": deleted,
+            "deleted_by": caller,
+        }))
+    }
+}

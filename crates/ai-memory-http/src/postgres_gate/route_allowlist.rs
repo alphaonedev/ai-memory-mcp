@@ -358,6 +358,20 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("POST", crate::handlers::routes::LEASES_RENEW) => true,
         ("POST", crate::handlers::routes::LEASES_RELEASE) => true,
         ("GET", p) if leases_id_path(p) => true,
+        // #2804 (#2803) — all 8 /api/v1/skill/* HTTP routes natively backed by
+        // PostgreSQL v112 `skills` + `skill_resources` (`PostgresStore::pg_skill_*`).
+        ("POST", crate::handlers::routes::SKILL_REGISTER) => true,
+        ("GET", crate::handlers::routes::SKILL_LIST) => true,
+        ("GET" | "DELETE", p) if skill_id_path(p) => true,
+        ("GET", p) if skill_id_sub_path(p, "resource") => true,
+        ("POST", p)
+            if skill_id_sub_path(p, "export")
+                || skill_id_sub_path(p, "promote")
+                || skill_id_sub_path(p, "compose")
+                || skill_id_sub_path(p, "retire") =>
+        {
+            true
+        }
         _ => false,
     }
 }

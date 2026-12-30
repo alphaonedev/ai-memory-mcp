@@ -4,7 +4,12 @@
 /// #9946 — Tables copied by [`migrate`]. Ratcheted together with
 /// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`] by `migrate_table_coverage_ratchet_9946`
 /// so no new durable table can be silently omitted from cross-backend migration.
-pub const MIGRATE_COPIED_TABLES: &[&str] = &["memories", "memory_links", "archived_memories"];
+pub const MIGRATE_COPIED_TABLES: &[&str] = &[
+    "memories",
+    "memory_links",
+    "archived_memories",
+    crate::storage::schema_integrity::TABLE_GOVERNANCE_RULES,
+];
 
 /// Shared reason text for SQLite FTS5 internal shadow tables in
 /// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`].
@@ -159,10 +164,6 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
     (
         "namespace_meta",
         "tracked in #9931 and #9920: per-namespace governance standard bindings",
-    ),
-    (
-        crate::storage::schema_integrity::TABLE_GOVERNANCE_RULES,
-        "tracked in #9920: governance rule definitions",
     ),
     (
         TABLE_PENDING_ACTIONS,

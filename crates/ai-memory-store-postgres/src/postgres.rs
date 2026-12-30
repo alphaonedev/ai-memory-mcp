@@ -58,6 +58,8 @@ mod notify_dedup;
 mod parity_3064; // #3064 L-PGP postgres SAL parity (qual_10 budget) // #3535 transactional api-key bind (qual_10 budget)
 // #8444 - durable Agent2Agent Task rows (own module: qual_10 budget).
 mod a2a_tasks;
+// #2804 (#2803) — native PostgreSQL HTTP skills plane (all 8 /api/v1/skill/* routes).
+mod skills_http_2804;
 // #10816 — atomic resolve (link + demote/archive + TTL touch in one tx).
 mod resolve_atomic;
 // #8907 - compare-and-set vector re-embed after content updates (qual_10 budget).

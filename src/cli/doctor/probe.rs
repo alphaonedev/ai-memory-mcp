@@ -336,6 +336,9 @@ pub struct DoctorArgs {
     /// #3434 — resolved CLI caller id for Identity signing facts.
     /// `None` falls through [`crate::identity::resolve_agent_id`].
     pub agent_id: Option<String>,
+    /// `#2810` — optional store URL (`postgres://...` or `sqlite://...`)
+    /// threaded into the regular `ai-memory doctor` health pass.
+    pub store_url: Option<String>,
 }
 
 /// #2815 — the transport posture `doctor --remote` presents to the daemon.
