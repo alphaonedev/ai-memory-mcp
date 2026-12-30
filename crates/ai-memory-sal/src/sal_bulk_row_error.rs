@@ -196,3 +196,64 @@ pub fn classify_bulk_row_error(raw: &str) -> BulkRowErrorClass {
         retryable: true,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_and_sanitize_bulk_row_error_exhaustive_cov() {
+        let cases = [
+            (
+                "ATTESTED_WRITE_REPLAY detected",
+                StatusCode::CONFLICT,
+                false,
+            ),
+            (
+                "signed write refused on on_conflict=version",
+                StatusCode::CONFLICT,
+                false,
+            ),
+            ("secret_screen_mode mismatch", StatusCode::FORBIDDEN, false),
+            (
+                "ATTESTED_WRITE_LEDGER_UNAVAILABLE",
+                StatusCode::SERVICE_UNAVAILABLE,
+                true,
+            ),
+            (
+                "AI_MEMORY_REQUIRE_AUDIT_TRAIL latch open",
+                StatusCode::SERVICE_UNAVAILABLE,
+                true,
+            ),
+            (
+                "QUOTA_EXCEEDED: agent hit limit",
+                StatusCode::TOO_MANY_REQUESTS,
+                true,
+            ),
+            ("title cannot be empty", StatusCode::BAD_REQUEST, false),
+            (
+                "row already exists in namespace",
+                StatusCode::CONFLICT,
+                false,
+            ),
+            ("memory not found", StatusCode::NOT_FOUND, false),
+            ("denied by governance policy", StatusCode::FORBIDDEN, false),
+            (
+                "quorum fanout peer error",
+                StatusCode::SERVICE_UNAVAILABLE,
+                true,
+            ),
+            (
+                "unexpected opaque db fault",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                true,
+            ),
+        ];
+        for (raw, expected_status, expected_retryable) in cases {
+            let cls = classify_bulk_row_error(raw);
+            assert_eq!(cls.status, expected_status, "raw={raw}");
+            assert_eq!(cls.retryable, expected_retryable, "raw={raw}");
+            assert_eq!(sanitize_bulk_row_error(raw), cls.label);
+        }
+    }
+}

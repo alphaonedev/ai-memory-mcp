@@ -251,3 +251,231 @@ fn mlkem_keypair_persists_0600_and_keystore_trait_round_trips() {
             .expect("restore 0600");
     }
 }
+
+#[test]
+fn envelope_v3_error_display_parse_and_edge_branches_cov() {
+    // Exercise Display & downcast for every EnvelopeV3Error variant.
+    let variants = [
+        EnvelopeV3Error::BindingRequired,
+        EnvelopeV3Error::UnsupportedSuite { suite_id: 0x77 },
+        EnvelopeV3Error::Malformed("short".into()),
+        EnvelopeV3Error::AuthenticationFailed,
+    ];
+    for v in &variants {
+        assert!(!v.to_string().is_empty());
+        let wrapped = anyhow::Error::new(v.clone());
+        assert_eq!(envelope_v3_error(&wrapped), Some(v));
+    }
+    assert!(envelope_v3_error(&anyhow::anyhow!("plain")).is_none());
+
+    // EnvelopeV3::from_bytes error arms.
+    assert!(matches!(
+        envelope_v3_error(&EnvelopeV3::from_bytes(&[0x06, 0x01]).unwrap_err()),
+        Some(EnvelopeV3Error::Malformed(_))
+    ));
+    assert!(matches!(
+        envelope_v3_error(&EnvelopeV3::from_bytes(&[0x02, 0x01, 0x06, 0x20]).unwrap_err()),
+        Some(EnvelopeV3Error::Malformed(_))
+    ));
+    assert!(matches!(
+        envelope_v3_error(&EnvelopeV3::from_bytes(&[0x06, 0x99, 0x06, 0x20]).unwrap_err()),
+        Some(EnvelopeV3Error::UnsupportedSuite { suite_id: 0x99 })
+    ));
+    assert!(matches!(
+        envelope_v3_error(&EnvelopeV3::from_bytes(&[0x06, 0x01, 0x00, 0x10]).unwrap_err()),
+        Some(EnvelopeV3Error::Malformed(_))
+    ));
+    let mut trunc = vec![0x06, 0x01];
+    trunc.extend_from_slice(&(MLKEM1024_CT_LEN as u16).to_be_bytes());
+    trunc.extend_from_slice(&vec![0xaa; MLKEM1024_CT_LEN + 8]);
+    assert!(matches!(
+        envelope_v3_error(&EnvelopeV3::from_bytes(&trunc).unwrap_err()),
+        Some(EnvelopeV3Error::Malformed(_))
+    ));
+
+    // Empty binding & unsupported suite on encrypt_v3 / decrypt_v3.
+    let kp = MlKemKeypair::generate("ai:edge-v3").expect("gen");
+    assert_eq!(
+        envelope_v3_error(
+            &encrypt_v3("x", &kp.public, EnvelopeV3Binding::new("", "m1")).unwrap_err()
+        ),
+        Some(&EnvelopeV3Error::BindingRequired)
+    );
+    assert_eq!(
+        envelope_v3_error(
+            &encrypt_v3("x", &kp.public, EnvelopeV3Binding::new("a1", "")).unwrap_err()
+        ),
+        Some(&EnvelopeV3Error::BindingRequired)
+    );
+
+    let env = encrypt_v3("hello v3", &kp.public, EnvelopeV3Binding::new("a1", "m1")).expect("enc");
+    assert_eq!(
+        envelope_v3_error(
+            &decrypt_v3(&env, &kp.secret, EnvelopeV3Binding::new("", "m1")).unwrap_err()
+        ),
+        Some(&EnvelopeV3Error::BindingRequired)
+    );
+    let mut bad_suite = env.clone();
+    bad_suite.suite_id = 0x55;
+    assert_eq!(
+        envelope_v3_error(
+            &decrypt_v3(&bad_suite, &kp.secret, EnvelopeV3Binding::new("a1", "m1")).unwrap_err()
+        ),
+        Some(&EnvelopeV3Error::UnsupportedSuite { suite_id: 0x55 })
+    );
+
+    // Tamper each authenticated component -> AuthenticationFailed.
+    let mut bad_wrap = env.clone();
+    bad_wrap.wrapped_dek[0] ^= 0x01;
+    assert_eq!(
+        envelope_v3_error(
+            &decrypt_v3(&bad_wrap, &kp.secret, EnvelopeV3Binding::new("a1", "m1")).unwrap_err()
+        ),
+        Some(&EnvelopeV3Error::AuthenticationFailed)
+    );
+    let mut bad_ct = env;
+    bad_ct.ciphertext[0] ^= 0x01;
+    assert_eq!(
+        envelope_v3_error(
+            &decrypt_v3(&bad_ct, &kp.secret, EnvelopeV3Binding::new("a1", "m1")).unwrap_err()
+        ),
+        Some(&EnvelopeV3Error::AuthenticationFailed)
+    );
+
+    // Reseal error branches + KeyAbsent on disk helpers + MlKemKeypair length checks.
+    let x_sk = StaticSecret::random_from_rng(rand_core::OsRng);
+    assert!(
+        reseal_v2_to_v3(
+            &[0x7f, 0x00],
+            &x_sk,
+            &kp.public,
+            EnvelopeV3Binding::new("a1", "m1")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("unsupported envelope version")
+    );
+    assert!(
+        reseal_v2_to_v3(
+            &[RECORD_ENVELOPE_VERSION, 0x00],
+            &x_sk,
+            &kp.public,
+            EnvelopeV3Binding::new("a1", "m1")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("too short")
+    );
+    assert!(
+        reseal_v2_to_v3(
+            &[RECORD_ENVELOPE_VERSION, 0x00, 0x10, 0x01, 0x02],
+            &x_sk,
+            &kp.public,
+            EnvelopeV3Binding::new("a1", "m1")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("too short")
+    );
+
+    let empty_dir = private_0700_tempdir();
+    let v3_wire =
+        seal_content_v3("secret", &kp.public, EnvelopeV3Binding::new("a1", "m1")).expect("seal");
+    assert!(
+        key_absent(&open_content_v3_in(&v3_wire, "a1", "m1", empty_dir.path()).unwrap_err())
+            .is_some()
+    );
+    assert!(
+        key_absent(
+            &reseal_agent_envelope_to_v3_in(&[0x02], "a1", "m1", empty_dir.path()).unwrap_err()
+        )
+        .is_some()
+    );
+
+    // ML-KEM-1024 byte-length validation, Debug formatting, and disk I/O error branches.
+    assert!(MlKemPublicKey::from_bytes(&[1u8; 16]).is_err());
+    assert!(MlKemSecretKey::from_bytes(&[1u8; 16]).is_err());
+    assert!(kp.secret.decapsulate(&[1u8; 16]).is_err());
+    assert!(format!("{:?}", kp.public).contains("MlKemPublicKey"));
+    assert!(format!("{:?}", kp.secret).contains(crate::REDACTED_PLACEHOLDER));
+    assert!(format!("{kp:?}").contains("MlKemKeypair"));
+    assert!(get_or_create_mlkem_keypair_in("", empty_dir.path()).is_err());
+    assert!(
+        load_mlkem_keypair_in("nonexistent-agent", empty_dir.path())
+            .expect("missing is none")
+            .is_none()
+    );
+    let minted = get_or_create_mlkem_keypair_in("ai:kem-io", empty_dir.path()).expect("mint");
+    let reloaded = get_or_create_mlkem_keypair_in("ai:kem-io", empty_dir.path()).expect("reload");
+    assert_eq!(minted.public, reloaded.public);
+    // Corrupt pub file -> load fails closed.
+    let (pub_p, priv_p) = mlkem_key_paths("ai:kem-io", empty_dir.path());
+    std::fs::write(&pub_p, b"short-pub").expect("corrupt pub");
+    assert!(load_mlkem_keypair_in("ai:kem-io", empty_dir.path()).is_err());
+    std::fs::write(&priv_p, b"short-priv").expect("corrupt priv");
+    assert!(load_mlkem_keypair_in("ai:kem-io", empty_dir.path()).is_err());
+
+    // ML-DSA-87 keypair + hybrid sign/verify + disk load/save error branches.
+    use crate::identity::mldsa87::{
+        MLDSA87_PUBLIC_KEY_LEN, MLDSA87_SEED_LEN, MlDsa87Keypair, agent_mldsa87_priv_path,
+        agent_mldsa87_pub_path, combine_hybrid_public_key, decode_mldsa87_public_base64,
+        hybrid_sign, hybrid_verify, load as mldsa_load, load_public as mldsa_load_public,
+        mldsa87_key_material_present, save as mldsa_save, save_public_only as mldsa_save_pub,
+        verify_mldsa87,
+    };
+    let dsa_dir = private_0700_tempdir();
+    let dsa_kp = MlDsa87Keypair::generate("ai:dsa-cov").expect("gen mldsa87");
+    assert!(dsa_kp.can_sign());
+    assert_eq!(dsa_kp.public_bytes().len(), MLDSA87_PUBLIC_KEY_LEN);
+    assert_eq!(
+        decode_mldsa87_public_base64(&dsa_kp.public_base64()).expect("decode b64"),
+        dsa_kp.public_bytes()
+    );
+    assert!(decode_mldsa87_public_base64("not-valid-b64!!!").is_err());
+    assert!(decode_mldsa87_public_base64("YWJj").is_err());
+    assert!(MlDsa87Keypair::from_public_bytes("a", &[1u8; 8]).is_err());
+    let pub_only =
+        MlDsa87Keypair::from_public_bytes("ai:dsa-pub", dsa_kp.public_bytes()).expect("pub only");
+    assert!(!pub_only.can_sign());
+    assert!(pub_only.sign(b"msg").is_err());
+    let sig = dsa_kp.sign(b"hello-pqc").expect("sign");
+    assert!(dsa_kp.verify(b"hello-pqc", &sig).is_ok());
+    assert!(dsa_kp.verify(b"tampered", &sig).is_err());
+    assert!(verify_mldsa87(&[1u8; 8], b"hello-pqc", &sig).is_err());
+    assert!(verify_mldsa87(dsa_kp.public_bytes(), b"hello-pqc", &[1u8; 8]).is_err());
+    // Seed determinism
+    let seed: [u8; MLDSA87_SEED_LEN] = std::array::from_fn(|i| ((i * 7 + 3) & 0xff) as u8);
+    let dsa_s1 = MlDsa87Keypair::from_seed("ai:s1", &seed).expect("seed1");
+    let dsa_s2 = MlDsa87Keypair::from_seed("ai:s2", &seed).expect("seed2");
+    assert_eq!(dsa_s1.public_bytes(), dsa_s2.public_bytes());
+    // Hybrid sign/verify + error paths
+    let ed_sk = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+    let combined_pk = combine_hybrid_public_key(&ed_sk.verifying_key(), dsa_kp.public_bytes());
+    let hsig = hybrid_sign(&ed_sk, &dsa_kp, b"hybrid-msg").expect("hybrid sign");
+    assert!(hybrid_verify(&combined_pk, b"hybrid-msg", &hsig).is_ok());
+    assert!(hybrid_verify(&combined_pk, b"wrong-msg", &hsig).is_err());
+    assert!(hybrid_verify(&[1u8; 16], b"hybrid-msg", &hsig).is_err());
+    assert!(hybrid_verify(&combined_pk, b"hybrid-msg", &[1u8; 16]).is_err());
+    let mut bad_hsig = hsig.clone();
+    bad_hsig[0] ^= 0xff;
+    assert!(hybrid_verify(&combined_pk, b"hybrid-msg", &bad_hsig).is_err());
+    // Disk save/load/save_public_only
+    assert!(!mldsa87_key_material_present("ai:dsa-cov", dsa_dir.path()));
+    mldsa_save(&dsa_kp, dsa_dir.path()).expect("save mldsa87");
+    assert!(mldsa87_key_material_present("ai:dsa-cov", dsa_dir.path()));
+    assert!(agent_mldsa87_pub_path(dsa_dir.path(), "ai:dsa-cov").is_file());
+    assert!(agent_mldsa87_priv_path(dsa_dir.path(), "ai:dsa-cov").is_file());
+    let loaded_dsa = mldsa_load("ai:dsa-cov", dsa_dir.path()).expect("load mldsa87");
+    assert_eq!(loaded_dsa.public_bytes(), dsa_kp.public_bytes());
+    assert_eq!(
+        mldsa_load_public("ai:dsa-cov", dsa_dir.path()).expect("load pub"),
+        dsa_kp.public_bytes()
+    );
+    mldsa_save_pub("ai:dsa-pub-only", dsa_kp.public_bytes(), dsa_dir.path()).expect("save pub");
+    let loaded_pub_only = mldsa_load("ai:dsa-pub-only", dsa_dir.path()).expect("load pub only");
+    assert!(!loaded_pub_only.can_sign());
+    assert!(mldsa_load("ai:missing-dsa", dsa_dir.path()).is_err());
+    assert!(mldsa_load_public("ai:missing-dsa", dsa_dir.path()).is_err());
+    assert!(mldsa_save(&pub_only, dsa_dir.path()).is_err());
+    assert!(mldsa_save_pub("ai:bad-pub", &[1u8; 8], dsa_dir.path()).is_err());
+}

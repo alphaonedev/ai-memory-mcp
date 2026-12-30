@@ -84,3 +84,7 @@ impl dyn MemoryStore + '_ {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "traits_default_cov_tests.rs"]
+mod default_cov_tests;

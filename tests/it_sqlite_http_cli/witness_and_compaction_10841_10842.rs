@@ -62,7 +62,7 @@ fn seed_memory(conn: &rusqlite::Connection, id: &str, ns: &str, content: &str) {
     ai_memory::db::insert(conn, &mem).expect("insert memory");
 }
 
-fn ensure_daemon_keypair() -> ai_memory::identity::keypair::AgentKeypair {
+pub(crate) fn ensure_daemon_keypair() -> ai_memory::identity::keypair::AgentKeypair {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
         let _ = ai_memory::identity::test_key_dir::install();

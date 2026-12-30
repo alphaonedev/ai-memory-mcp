@@ -911,3 +911,60 @@ pub(super) fn resolve_quota_agent_id(ctx: &CallerContext, metadata: &serde_json:
 pub(super) fn memory_storage_bytes(memory: &Memory) -> i64 {
     ai_memory_security::quotas::memory_charge_bytes(memory)
 }
+
+#[cfg(test)]
+mod age_graph_unit_cov_tests {
+    use super::*;
+
+    #[test]
+    fn age_fallback_classifiers_and_warn_helpers_cov() {
+        let orphan = StoreError::BackendUnavailable {
+            backend: "postgres".into(),
+            detail: format!("{AGE_GRAPH_ORPHAN_LAST_ERROR_PREFIX} schema exists without registry"),
+            sqlstate: Some("42P06".into()),
+        };
+        let stmt_defect = StoreError::BackendUnavailable {
+            backend: "postgres".into(),
+            detail: "ERROR: syntax error at or near \"RETURN\"".into(),
+            sqlstate: Some("42601".into()),
+        };
+        let unreachable = StoreError::BackendUnavailable {
+            backend: "postgres".into(),
+            detail: "connection closed".into(),
+            sqlstate: None,
+        };
+        let not_found = StoreError::NotFound { id: "m1".into() };
+
+        assert!(is_age_runtime_failure(&orphan));
+        assert!(is_age_runtime_failure(&stmt_defect));
+        assert!(is_age_runtime_failure(&unreachable));
+        assert!(!is_age_runtime_failure(&not_found));
+
+        assert!(is_age_graph_orphan(&orphan));
+        assert!(!is_age_graph_orphan(&stmt_defect));
+        assert!(!is_age_graph_orphan(&not_found));
+
+        assert!(is_age_adapter_statement_defect(&stmt_defect));
+        assert!(!is_age_adapter_statement_defect(&unreachable));
+        assert!(!is_age_adapter_statement_defect(&not_found));
+
+        for err in [&orphan, &stmt_defect, &unreachable] {
+            warn_age_fallback("query", "m-src", err);
+            warn_age_fallback_pair("find_paths", "m-src", "m-dst", err);
+        }
+
+        let ctx = CallerContext::for_agent("ctx-agent");
+        assert_eq!(
+            resolve_quota_agent_id(&ctx, &serde_json::json!({"agent_id": "meta-agent"})),
+            "meta-agent"
+        );
+        assert_eq!(
+            resolve_quota_agent_id(&ctx, &serde_json::json!({})),
+            "ctx-agent"
+        );
+        let mut m = Memory::default();
+        m.title = "abc".into();
+        m.content = "defgh".into();
+        assert_eq!(memory_storage_bytes(&m), 8);
+    }
+}

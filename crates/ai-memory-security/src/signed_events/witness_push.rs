@@ -775,4 +775,260 @@ mod tests {
             assert_eq!(status.exit_code(), code);
         }
     }
+
+    #[test]
+    fn witness_push_exhaustive_validation_chain_eval_and_file_io() {
+        let kp = test_keypair("ai:witness-cov");
+        let h1 = "11".repeat(32);
+        let h2 = "22".repeat(32);
+        let h3 = "33".repeat(32);
+
+        // Node id length/empty & public-only keypair refusals.
+        assert!(
+            sign_witness_push_anchor(1, &h1, GENESIS_ANCHOR_HASH, 1, "   ", None, &kp)
+                .unwrap_err()
+                .to_string()
+                .contains("empty")
+        );
+        let long_node = "x".repeat(MAX_WITNESS_NODE_ID_BYTES + 1);
+        assert!(
+            sign_witness_push_anchor(1, &h1, GENESIS_ANCHOR_HASH, 1, &long_node, None, &kp)
+                .unwrap_err()
+                .to_string()
+                .contains("maximum length")
+        );
+        let pub_only = AgentKeypair {
+            agent_id: kp.agent_id.clone(),
+            public: kp.public,
+            private: None,
+        };
+        assert!(
+            sign_witness_push_anchor(1, &h1, GENESIS_ANCHOR_HASH, 1, "node-1", None, &pub_only)
+                .unwrap_err()
+                .to_string()
+                .contains("public-only")
+        );
+
+        let a1 = sign_witness_push_anchor(
+            5,
+            &h1,
+            GENESIS_ANCHOR_HASH,
+            1_700_000_000,
+            "ws-cov",
+            Some("db-1".to_string()),
+            &kp,
+        )
+        .expect("a1");
+
+        // verify_witness_push_anchor_sig error paths: version, seq, b64, sig len, bad sig.
+        let mut bad_ver = a1.clone();
+        bad_ver.version = 99;
+        assert!(verify_witness_push_anchor_sig(&bad_ver, &kp.public).is_err());
+
+        let mut bad_seq = a1.clone();
+        bad_seq.chain_head_seq = 0;
+        assert!(verify_witness_push_anchor_sig(&bad_seq, &kp.public).is_err());
+
+        let mut bad_b64 = a1.clone();
+        bad_b64.ed25519_sig = "!!!not-base64!!!".to_string();
+        assert!(verify_witness_push_anchor_sig(&bad_b64, &kp.public).is_err());
+
+        let mut short_sig = a1.clone();
+        short_sig.ed25519_sig = URL_SAFE_NO_PAD.encode([1u8; 32]);
+        assert!(verify_witness_push_anchor_sig(&short_sig, &kp.public).is_err());
+
+        // verify_anchor_chain: empty, broken prev_anchor_hash, seq regression, equivocation, db_id drift.
+        assert!(
+            verify_anchor_chain(&[], &kp.public)
+                .expect("empty")
+                .is_none()
+        );
+        let bad_prev = sign_witness_push_anchor(
+            6,
+            &h2,
+            &"aa".repeat(32),
+            1_700_000_010,
+            "ws-cov",
+            Some("db-1".to_string()),
+            &kp,
+        )
+        .expect("bad_prev");
+        assert!(
+            verify_anchor_chain(&[a1.clone(), bad_prev], &kp.public)
+                .unwrap_err()
+                .to_string()
+                .contains("prev_anchor_hash mismatch")
+        );
+
+        let a1_hash = anchor_hash_hex(&a1);
+        let regressed = sign_witness_push_anchor(
+            4,
+            &h2,
+            &a1_hash,
+            1_700_000_010,
+            "ws-cov",
+            Some("db-1".to_string()),
+            &kp,
+        )
+        .expect("regressed");
+        assert!(
+            verify_anchor_chain(&[a1.clone(), regressed], &kp.public)
+                .unwrap_err()
+                .to_string()
+                .contains("regressed")
+        );
+
+        let equivoc = sign_witness_push_anchor(
+            5,
+            &h2,
+            &a1_hash,
+            1_700_000_010,
+            "ws-cov",
+            Some("db-1".to_string()),
+            &kp,
+        )
+        .expect("equivoc");
+        assert!(
+            verify_anchor_chain(&[a1.clone(), equivoc], &kp.public)
+                .unwrap_err()
+                .to_string()
+                .contains("equivocation")
+        );
+
+        let db_drift = sign_witness_push_anchor(
+            6,
+            &h2,
+            &a1_hash,
+            1_700_000_010,
+            "ws-cov",
+            Some("db-2".to_string()),
+            &kp,
+        )
+        .expect("db_drift");
+        assert!(
+            verify_anchor_chain(&[a1.clone(), db_drift], &kp.public)
+                .unwrap_err()
+                .to_string()
+                .contains("db_id changed")
+        );
+
+        // evaluate_witness_against_db: None tip, local tamper, equal-seq v1 match, equal-seq divergence,
+        // advanced intact (v1/v2), advanced missing anchored seq.
+        let base_db = WitnessDbSnapshot {
+            chain_head_seq: 5,
+            head_hash: h1.clone(),
+            db_id: Some("db-1".to_string()),
+            chain_intact: true,
+            chain_error: None,
+            anchored_seq_hashes: Some((h1.clone(), h1.clone())),
+        };
+        let unv = evaluate_witness_against_db(None, &base_db);
+        assert_eq!(unv.status, WitnessVerifyStatus::Unverifiable);
+
+        let tip = verify_anchor_chain(std::slice::from_ref(&a1), &kp.public)
+            .expect("tip")
+            .expect("some");
+
+        let tampered = evaluate_witness_against_db(
+            Some(&tip),
+            &WitnessDbSnapshot {
+                chain_intact: false,
+                chain_error: Some("bad sig at seq 3".to_string()),
+                ..base_db.clone()
+            },
+        );
+        assert_eq!(tampered.status, WitnessVerifyStatus::Tampered);
+        assert!(tampered.reason.contains("local_chain_tampered"));
+
+        let v1_ok = evaluate_witness_against_db(
+            Some(&tip),
+            &WitnessDbSnapshot {
+                head_hash: h2.clone(),
+                anchored_seq_hashes: Some((h2.clone(), h1.clone())),
+                ..base_db.clone()
+            },
+        );
+        assert_eq!(v1_ok.status, WitnessVerifyStatus::Intact);
+
+        let eq_div = evaluate_witness_against_db(
+            Some(&tip),
+            &WitnessDbSnapshot {
+                head_hash: h2.clone(),
+                anchored_seq_hashes: Some((h2.clone(), h3.clone())),
+                ..base_db.clone()
+            },
+        );
+        assert_eq!(eq_div.status, WitnessVerifyStatus::RollbackDetected);
+        assert!(eq_div.reason.contains("head_hash_divergence"));
+
+        let adv_ok = evaluate_witness_against_db(
+            Some(&tip),
+            &WitnessDbSnapshot {
+                chain_head_seq: 9,
+                head_hash: h3.clone(),
+                anchored_seq_hashes: Some((h1.clone(), h2.clone())),
+                ..base_db.clone()
+            },
+        );
+        assert_eq!(adv_ok.status, WitnessVerifyStatus::Intact);
+
+        let adv_missing = evaluate_witness_against_db(
+            Some(&tip),
+            &WitnessDbSnapshot {
+                chain_head_seq: 9,
+                head_hash: h3,
+                anchored_seq_hashes: None,
+                ..base_db
+            },
+        );
+        assert_eq!(adv_missing.status, WitnessVerifyStatus::RollbackDetected);
+        assert!(adv_missing.reason.contains("anchored_sequence_missing"));
+
+        // Durable file append + read + blank lines + malformed JSON + missing file + symlink refusal.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("nope.jsonl");
+        assert!(
+            read_anchor_file(&missing)
+                .expect("missing empty")
+                .is_empty()
+        );
+
+        let nested = dir.path().join("sub").join("anchors.jsonl");
+        append_anchor_file_durable(&nested, &a1).expect("append 1");
+        let a2 = sign_witness_push_anchor(
+            6,
+            &h2,
+            &a1_hash,
+            1_700_000_020,
+            "ws-cov",
+            Some("db-1".to_string()),
+            &kp,
+        )
+        .expect("a2");
+        append_anchor_file_durable(&nested, &a2).expect("append 2");
+        let loaded = read_anchor_file(&nested).expect("read 2");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[1].chain_head_seq, 6);
+
+        // Blank line skipped, malformed JSON refused.
+        let bad_file = dir.path().join("bad.jsonl");
+        {
+            let mut f = std::fs::File::options()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&bad_file)
+                .expect("open bad");
+            writeln!(f).expect("blank");
+            writeln!(f, "{{not valid json").expect("malformed");
+        }
+        assert!(read_anchor_file(&bad_file).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("sym.jsonl");
+            std::os::unix::fs::symlink(&nested, &link).expect("symlink");
+            assert!(read_anchor_file(&link).is_err());
+        }
+    }
 }

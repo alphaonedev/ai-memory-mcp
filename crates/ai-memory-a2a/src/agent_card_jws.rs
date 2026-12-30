@@ -820,4 +820,96 @@ mod tests {
             .expect_err("dup protected key must fail");
         assert_eq!(err, CardJwsError::DuplicateJsonKey("alg".to_string()));
     }
+
+    #[test]
+    fn card_jws_error_display_and_edge_refusals_cov() {
+        let errs = [
+            CardJwsError::Jcs(JcsError::Serialize("bad".into())),
+            CardJwsError::AllowlistViolation("bad".into()),
+            CardJwsError::InvalidKid,
+            CardJwsError::InvalidProtectedHeader("bad".into()),
+            CardJwsError::ForbiddenHeaderParameter("jwk".into()),
+            CardJwsError::UnsupportedAlgorithm("RS256".into()),
+            CardJwsError::InvalidBase64("sig".into()),
+            CardJwsError::InvalidSignature,
+            CardJwsError::UnknownKeyId("k1".into()),
+            CardJwsError::MissingSignature,
+            CardJwsError::TooManySignatures(99),
+            CardJwsError::DuplicateKeyId("k1".into()),
+            CardJwsError::DuplicateJsonKey("name".into()),
+            CardJwsError::InvalidPublicUrl,
+        ];
+        for e in &errs {
+            assert!(!e.to_string().is_empty());
+        }
+        assert!(public_agent_card("not-a-url").is_err());
+        assert!(extended_agent_card("not-a-url", Vec::new()).is_err());
+        assert!(validate_kid("").is_err());
+        assert!(validate_kid("bad\nkid").is_err());
+        assert!(validate_kid(&"k".repeat(MAX_JWS_KID_LEN + 1)).is_err());
+        assert!(decode_b64url_strict("===", "f").is_err());
+
+        let sk = test_key(44);
+        let vk = sk.verifying_key();
+        // Missing signatures
+        let unsigned = public_agent_card("https://agent.example").expect("card");
+        assert_eq!(
+            verify_signed_agent_card(&unsigned, |_| Some(vk)),
+            Err(CardJwsError::MissingSignature)
+        );
+        // Too many signatures
+        let mut many = public_agent_card("https://agent.example").expect("card");
+        let sig = sign_agent_card(&many, "k1", &sk).expect("sig");
+        many.signatures = Some(vec![sig.clone(); MAX_AGENT_CARD_SIGNATURES + 1]);
+        assert!(matches!(
+            verify_signed_agent_card(&many, |_| Some(vk)),
+            Err(CardJwsError::TooManySignatures(_))
+        ));
+        // Duplicate kid
+        let mut dup_kid = public_agent_card("https://agent.example").expect("card");
+        dup_kid.signatures = Some(vec![sig.clone(), sig]);
+        assert_eq!(
+            verify_signed_agent_card(&dup_kid, |_| Some(vk)),
+            Err(CardJwsError::DuplicateKeyId("k1".into()))
+        );
+        // Unknown kid
+        let mut valid_card = public_agent_card("https://agent.example").expect("card");
+        attach_agent_card_signature(&mut valid_card, "k-unknown", &sk).expect("attach");
+        assert_eq!(
+            verify_signed_agent_card(&valid_card, |_| None),
+            Err(CardJwsError::UnknownKeyId("k-unknown".into()))
+        );
+        // Wrong verifying key -> InvalidSignature
+        let other_vk = test_key(45).verifying_key();
+        assert_eq!(
+            verify_signed_agent_card(&valid_card, |_| Some(other_vk)),
+            Err(CardJwsError::InvalidSignature)
+        );
+        // Forbidden header param (jwk) & unsupported alg
+        type ErrPred = fn(&CardJwsError) -> bool;
+        let hdr_cases: [(&[u8], ErrPred); 4] = [
+            (br#"{"alg":"EdDSA","kid":"k1","jwk":{}}"#, |e| {
+                matches!(e, CardJwsError::ForbiddenHeaderParameter(_))
+            }),
+            (br#"{"alg":"RS256","kid":"k1"}"#, |e| {
+                matches!(e, CardJwsError::UnsupportedAlgorithm(_))
+            }),
+            (br#"not-json"#, |e| {
+                matches!(e, CardJwsError::InvalidProtectedHeader(_))
+            }),
+            (br#"[]"#, |e| {
+                matches!(e, CardJwsError::InvalidProtectedHeader(_))
+            }),
+        ];
+        for (hdr_json, check_fn) in hdr_cases {
+            let mut c = public_agent_card("https://agent.example").expect("card");
+            c.signatures = Some(vec![AgentCardSignature {
+                protected: URL_SAFE_NO_PAD.encode(hdr_json),
+                signature: URL_SAFE_NO_PAD.encode([1u8; 64]),
+                header: None,
+            }]);
+            let err = verify_signed_agent_card(&c, |_| Some(vk)).expect_err("must fail");
+            assert!(check_fn(&err), "unexpected err={err:?}");
+        }
+    }
 }

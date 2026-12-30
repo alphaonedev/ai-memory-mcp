@@ -176,3 +176,7 @@ pub(super) fn build_mcp_signal_hooks(
         None => signal::SignalHooks::empty(),
     }
 }
+
+#[cfg(test)]
+#[path = "signal_hooks_tests.rs"]
+mod tests;

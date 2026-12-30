@@ -248,3 +248,85 @@ pub(super) fn unreadable_detail(error: &std::io::Error) -> String {
 pub(super) fn poisoned() -> anyhow::Error {
     anyhow!("{ISSUE_TAG}: the scope-key cache lock is poisoned; refusing to answer from it")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_key_store_error_display_downcast_and_helpers_cov() {
+        let all = [
+            ScopeKeyStoreError::EscrowUnavailable {
+                namespace: "ns/a".into(),
+            },
+            ScopeKeyStoreError::NoRecipients {
+                namespace: "ns/a".into(),
+            },
+            ScopeKeyStoreError::LastRecipient {
+                namespace: "ns/a".into(),
+                epoch: 1,
+            },
+            ScopeKeyStoreError::NotAReader {
+                namespace: "ns/a".into(),
+                epoch: 2,
+                kek_fingerprint: "fp1".into(),
+            },
+            ScopeKeyStoreError::UnknownKey {
+                namespace: "ns/a".into(),
+                key: "k1".into(),
+            },
+            ScopeKeyStoreError::KeyIdMismatch {
+                namespace: "ns/a".into(),
+                epoch: 3,
+            },
+            ScopeKeyStoreError::StanzaBindingMismatch {
+                namespace: "ns/a".into(),
+                epoch: 4,
+            },
+            ScopeKeyStoreError::RecoveryKeyMismatch {
+                namespace: "ns/a".into(),
+                epoch: 5,
+            },
+            corrupt(Path::new("/nonexistent/rec.json"), "bad json"),
+            ScopeKeyStoreError::NamespaceTooLong,
+            ScopeKeyStoreError::EpochExhausted {
+                namespace: "ns/a".into(),
+            },
+            ScopeKeyStoreError::SealedForeign {
+                namespace: "ns/a".into(),
+                cached_head: 1,
+                required_head: 5,
+            },
+            ScopeKeyStoreError::AuditChainMismatch {
+                namespace: "ns/a".into(),
+                detail: "gap".into(),
+            },
+            ScopeKeyStoreError::RecoveryKeyChanged {
+                namespace: "ns/a".into(),
+                previous: "old".into(),
+                current: "new".into(),
+            },
+        ];
+        assert_eq!(ScopeKeyStoreError::CLASS, "scope_key_store_refused");
+        for err in &all {
+            assert!(err.to_string().contains(ISSUE_TAG));
+            let wrapped = refuse(err.clone());
+            assert_eq!(scope_key_store_error(&wrapped), Some(err));
+        }
+        assert!(scope_key_store_error(&anyhow!("unrelated")).is_none());
+        let uk = unknown_scope_key(
+            "ns/z",
+            crate::encryption::scope::ScopeKeyRef {
+                key_id: crate::encryption::scope::ScopeKeyId::random(),
+                epoch: 7,
+            },
+        );
+        assert!(matches!(
+            scope_key_store_error(&uk),
+            Some(ScopeKeyStoreError::UnknownKey { .. })
+        ));
+        let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
+        assert!(unreadable_detail(&io_err).starts_with(UNREADABLE_DETAIL));
+        assert!(poisoned().to_string().contains("poisoned"));
+    }
+}

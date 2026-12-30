@@ -463,4 +463,84 @@ mod tests_8855_r2 {
         assert_eq!(kinds, vec![KIND_SYNTHETIC]);
         assert_eq!(copy, INPUT.replace(MARKER, REDACTION_PLACEHOLDER));
     }
+
+    #[test]
+    fn views_homoglyphs_nfkc_entities_escapes_and_bounds_cov() {
+        use super::*;
+
+        // Exercise all homoglyphs (Cyrillic + Greek lowercase & uppercase)
+        for c in "аαеεоорρсухѕіιјԁԝωАΑВΒЕΕКΚМΜНΗОΟРРССТΤХΧЅІΙ".chars()
+        {
+            assert!(homoglyph(c).is_some(), "expected homoglyph for {c}");
+        }
+        assert!(homoglyph('z').is_none());
+
+        // Exercise NFKC math alphanumeric, digits, circled, subscript, superscript, BMP letterlike, ligatures
+        for c in [
+            '\u{1D400}',
+            '\u{1D41A}',
+            '\u{1D7CE}',
+            '\u{24B6}',
+            '\u{24D0}',
+            '\u{2080}',
+            '\u{2074}',
+            '\u{210E}',
+            '\u{212C}',
+            '\u{2130}',
+            '\u{2131}',
+            '\u{210B}',
+            '\u{2110}',
+            '\u{2112}',
+            '\u{2133}',
+            '\u{211B}',
+            '\u{212F}',
+            '\u{210A}',
+            '\u{2134}',
+            '\u{2102}',
+            '\u{2115}',
+            '\u{2119}',
+            '\u{211A}',
+            '\u{2124}',
+            '\u{1D6A4}',
+            '\u{1D6A5}',
+            '\u{2070}',
+            '\u{00B9}',
+            '\u{00B2}',
+            '\u{00B3}',
+            '\u{207A}',
+            '\u{207B}',
+            '\u{207C}',
+            '\u{207D}',
+            '\u{207E}',
+            '\u{207F}',
+            '\u{2071}',
+        ] {
+            assert!(fold_nfkc_math_alphanumeric(c).is_some(), "nfkc {c:?}");
+        }
+        assert!(fold_nfkc_math_alphanumeric('a').is_none());
+        for c in [
+            '\u{FB00}', '\u{FB01}', '\u{FB02}', '\u{FB03}', '\u{FB04}', '\u{FB05}', '\u{FB06}',
+        ] {
+            let _ = fold_nfkc_ligature(c);
+        }
+
+        // Exercise canonical + unescape views (fullwidth, invisible, %XX, \uHHHH, \xHH, HTML entities)
+        let mixed =
+            "\u{FF2D}A\u{200B}R%4B\\u0045&#82; &#x41; &amp; &lt; &gt; &quot; &apos; \u{FB01}";
+        let (k1, _) = screen_with_views(mixed, complete_pass);
+        assert!(k1.contains(&KIND_SYNTHETIC));
+
+        // Exercise nesting depth bound (> MAX_NESTED_SCREEN_DEPTH layers of %25 encoding)
+        let mut deeply_encoded = "MARKER".to_string();
+        for _ in 0..=MAX_NESTED_SCREEN_DEPTH + 1 {
+            deeply_encoded = deeply_encoded.replace('%', "%25").replace('M', "%4D");
+        }
+        let (k_depth, _) = screen_with_views(&deeply_encoded, complete_pass);
+        assert!(k_depth.contains(&KIND_DEPTH_BOUND));
+
+        // Exercise size bound (> MAX_VIEW_SCREEN_BYTES needing a view)
+        let big = format!("{}%4D", "a".repeat(MAX_VIEW_SCREEN_BYTES + 16));
+        let (k_size, _) = screen_with_views(&big, complete_pass);
+        assert!(k_size.contains(&KIND_SIZE_BOUND));
+    }
 }

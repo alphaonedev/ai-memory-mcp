@@ -113,3 +113,29 @@ impl<'a> std::fmt::Debug for SignalHooks<'a> {
             .finish()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signal_hooks_default_and_decision_variants_cov() {
+        let h = SignalHooks::default();
+        assert!(h.pre_signal_send.is_none());
+        assert!(h.post_signal_ack.is_none());
+        assert!(format!("{h:?}").contains("SignalHooks"));
+        let d_allow = SignalHookDecision::Allow;
+        let d_deny = SignalHookDecision::Deny {
+            reason: "no".into(),
+            code: 403,
+        };
+        let d_ask = SignalHookDecision::AskUser {
+            prompt: "ok?".into(),
+            options: vec!["y".into()],
+            default: Some("y".into()),
+        };
+        assert!(format!("{d_allow:?}").contains("Allow"));
+        assert!(format!("{:?}", d_deny.clone()).contains("403"));
+        assert!(format!("{:?}", d_ask.clone()).contains("ok?"));
+    }
+}

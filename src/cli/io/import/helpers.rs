@@ -237,3 +237,113 @@ pub(in crate::cli::io) fn redaction_would_clobber(
         existing.id
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn import_helpers_exhaustive_cov() {
+        let mut so = Vec::new();
+        let mut se = Vec::new();
+        {
+            let mut out = CliOutput::from_std(&mut so, &mut se);
+            write_parents_absent_lines(0, &[], &mut out).expect("zero absent");
+        }
+        assert!(se.is_empty());
+        {
+            let mut out = CliOutput::from_std(&mut so, &mut se);
+            write_parents_absent_lines(2, &["a1 -> p1".into()], &mut out).expect("two absent");
+        }
+        assert!(String::from_utf8_lossy(&se).contains("2 atom(s)"));
+
+        let mut absent = crate::portability::atom_columns::AtomParentsAbsent::default();
+        absent.record("atom-1 -> parent-1".to_string());
+        se.clear();
+        {
+            let mut out = CliOutput::from_std(&mut so, &mut se);
+            write_parents_absent(&absent, &mut out).expect("write_parents_absent");
+            write_parents_left_out(&absent, &mut out).expect("write_parents_left_out");
+        }
+        assert!(!se.is_empty());
+
+        let base_args = ImportArgs {
+            trust_source: false,
+            store_url: None,
+            on_conflict: crate::cli::io::OnConflict::Version,
+            allow_dangling: false,
+            quarantine_unverified: false,
+        };
+        let allow_args = ImportArgs {
+            trust_source: false,
+            store_url: None,
+            on_conflict: crate::cli::io::OnConflict::Version,
+            allow_dangling: true,
+            quarantine_unverified: false,
+        };
+
+        se.clear();
+        {
+            let mut out = CliOutput::from_std(&mut so, &mut se);
+            assert_eq!(
+                account_dangling_links(0, &base_args, &mut out).expect("0"),
+                0
+            );
+            assert_eq!(
+                account_dangling_links(3, &allow_args, &mut out).expect("allow"),
+                0
+            );
+            assert_eq!(
+                account_dangling_links(3, &base_args, &mut out).expect("deny"),
+                3
+            );
+            assert_eq!(import_exit_code(0, &mut out).expect("exit 0"), 0);
+            assert_ne!(import_exit_code(2, &mut out).expect("exit nonzero"), 0);
+        }
+
+        assert!(parse_links_leniently(None).0.is_empty());
+        let (ok_links, bad_links) = parse_links_leniently(Some(&json!([
+            {
+                "source_id": "s1",
+                "target_id": "t1",
+                "relation": "related_to",
+                "created_at": "2026-12-30T00:00:00Z"
+            },
+            {"source_id": "s2", "target_id": "t2", "relation": "not_a_real_rel"}
+        ])));
+        assert_eq!(ok_links.len(), 1);
+        assert_eq!(bad_links.len(), 1);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = db::open(&dir.path().join("imp_helpers.db")).expect("open db");
+        let orig = models::Memory {
+            id: "m-clob-1".into(),
+            title: "orig-title".into(),
+            content: "clean readable secret value".into(),
+            namespace: "global".into(),
+            created_at: "2026-12-30T00:00:00Z".into(),
+            updated_at: "2026-12-30T00:00:00Z".into(),
+            ..Default::default()
+        };
+        db::insert(&conn, &orig).expect("insert orig");
+
+        // Unmasked incoming -> None
+        assert!(redaction_would_clobber(&conn, &orig).is_none());
+        // Masked incoming colliding by id -> Some(reason)
+        let mut masked_by_id = orig.clone();
+        masked_by_id.content = format!(
+            "prefix {} suffix",
+            crate::secret_screen::REDACTION_PLACEHOLDER
+        );
+        assert!(redaction_would_clobber(&conn, &masked_by_id).is_some());
+        // Masked incoming colliding by (title, namespace) -> Some(reason)
+        let mut masked_by_title = masked_by_id.clone();
+        masked_by_title.id = "different-id".into();
+        assert!(redaction_would_clobber(&conn, &masked_by_title).is_some());
+        // Masked incoming with no collision -> None
+        let mut masked_fresh = masked_by_title;
+        masked_fresh.title = "brand-new-title".into();
+        assert!(redaction_would_clobber(&conn, &masked_fresh).is_none());
+    }
+}
