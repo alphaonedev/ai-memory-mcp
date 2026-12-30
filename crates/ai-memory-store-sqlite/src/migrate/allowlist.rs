@@ -134,7 +134,23 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
     ),
     (
         "a2a_delivery_meta",
-        "v110 #10813: bounded-retention watermark for A2A SSE delivery replay",
+        "v111 #10813: bounded-retention watermark for A2A SSE delivery replay",
+    ),
+    (
+        "memory_payloads",
+        "v112 #10765/#10806 (CV-B2): 1:1 binary/structured payload BLOB sidecar for memories",
+    ),
+    (
+        "sovereign_clearance_grants",
+        "v112 #10765/#10806 (CV-B5): append-only dual-operator sovereign downgrade grants",
+    ),
+    (
+        "sovereign_clearance_consumptions",
+        "v112 #10765/#10806 (CV-B5): single-use sovereign clearance grant consumption ledger",
+    ),
+    (
+        "skill_outcomes",
+        "v112 #10765/#10806 (CV-B6): append-only signed skill outcome evidence rows",
     ),
     (
         "archived_memory_links",

@@ -110,6 +110,9 @@ pub mod server_identity;
 pub mod shutdown;
 pub mod stdio_drain;
 pub(crate) mod stdio_guard;
+/// v1.1.0 (#10765, #10806) — outer-loop MCP handlers (CV-B2, D7, CV-B6, D11, D12).
+#[path = "tools/v110_surfaces.rs"]
+pub mod v110_surfaces;
 
 mod ack_barrier;
 mod backfill;

@@ -113,8 +113,8 @@ fn sqlite_schema_tip_carries_the_partial_title_slot_index_3690() {
     // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
     // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
     // #10835/#10837/#10838: tip pin moved 109 -> 110 with v1.1.0 continuity core.
-    // #10813: tip pin moved 110 -> 111 with a2a_delivery_events.
-    assert_eq!(ai_memory::storage::current_schema_version_for_tests(), 111);
+    // #10765/#10806: tip pin moved 111 -> 112 with CV-B2/CV-B5/CV-B6 storage.
+    assert_eq!(ai_memory::storage::current_schema_version_for_tests(), 112);
     let ddl: String = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_memories_title_ns'",

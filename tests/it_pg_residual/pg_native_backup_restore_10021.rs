@@ -68,9 +68,10 @@ const EMBEDDED_SEED: [u8; 32] = [9u8; 32];
 /// Plaintext API key whose hash is bound in the C-8 cell; it must never reach the artifact.
 const API_KEY_CANARY: &str = "pgnb-canary-10021-plaintext-api-key";
 
-/// The 51 dumped public tables, hand-written (the catalog of a migrated store minus
-/// `schema_version` and `sync_seq_counter`).
-const EXPECTED_TABLES: [&str; 51] = [
+/// The 58 dumped public tables, hand-written (the catalog of a migrated store minus
+/// `schema_version`, `sync_seq_counter`, and `a2a_delivery_meta`).
+const EXPECTED_TABLES: [&str; 58] = [
+    "a2a_delivery_events",
     "a2a_task_memories",
     "a2a_tasks",
     "action_edges",
@@ -99,6 +100,7 @@ const EXPECTED_TABLES: [&str; 51] = [
     "lineage_integrity_watermark",
     "memories",
     "memory_links",
+    "memory_payloads",
     "memory_revisions",
     "memory_transcript_links",
     "memory_transcripts",
@@ -114,6 +116,11 @@ const EXPECTED_TABLES: [&str; 51] = [
     "signals",
     "signed_events",
     "signed_events_dlq",
+    "skill_outcomes",
+    "skill_resources",
+    "skills",
+    "sovereign_clearance_consumptions",
+    "sovereign_clearance_grants",
     "subscription_dlq",
     "subscription_events",
     "subscriptions",
@@ -124,8 +131,9 @@ const EXPECTED_TABLES: [&str; 51] = [
     "transcript_line_dedup",
 ];
 
-/// The 8 dumped public sequences, hand-written.
-const EXPECTED_SEQUENCES: [&str; 8] = [
+/// The 9 dumped public sequences, hand-written.
+const EXPECTED_SEQUENCES: [&str; 9] = [
+    "a2a_delivery_events_seq_seq",
     "confidence_shadow_observations_id_seq",
     "federation_push_dlq_id_seq",
     "kg_projection_outbox_id_seq",
@@ -143,11 +151,13 @@ const R_AGE: &str =
 const R_LEDGER: &str = "target's own migration ledger; restore requires equal MAX(version)";
 const R_SYNC_SEQ: &str =
     "node-local sync_seq counter and epoch; restore advances head and re-mints epoch (#9082)";
+const R_A2A_DELIVERY_META: &str =
+    "node-local A2A delivery retention watermark singleton (#10813 v111)";
 const R_GEN: &str = "generated; recomputed";
 
 /// Every relation (and generated column) deliberately not dumped, with its reason,
 /// hand-written, sorted by relation.
-const EXPECTED_EXCLUSIONS: [(&str, &str); 16] = [
+const EXPECTED_EXCLUSIONS: [(&str, &str); 17] = [
     ("ag_catalog.ag_graph", R_EXT),
     ("ag_catalog.ag_label", R_EXT),
     ("memory_graph._ag_label_edge", R_AGE),
@@ -155,6 +165,7 @@ const EXPECTED_EXCLUSIONS: [(&str, &str); 16] = [
     ("memory_graph._ag_label_vertex", R_AGE),
     ("memory_graph._ag_label_vertex_id_seq", R_AGE),
     ("memory_graph._label_id_seq", R_AGE),
+    ("public.a2a_delivery_meta", R_A2A_DELIVERY_META),
     ("public.inbox_namespace_aliases", R_VIEW),
     ("public.kg_query_view", R_VIEW),
     ("public.kg_timeline_view", R_VIEW),
@@ -168,10 +179,11 @@ const EXPECTED_EXCLUSIONS: [(&str, &str); 16] = [
 
 /// Column types with a backup handler, hand-written. Every non-generated column of a
 /// migrated store has exactly these types.
-const EXPECTED_TYPES: [&str; 9] = [
+const EXPECTED_TYPES: [&str; 10] = [
     "bool",
     "bytea",
     "float8",
+    "int2",
     "int4",
     "int8",
     "jsonb",
@@ -251,11 +263,16 @@ fn sql_lit(v: &str) -> String {
 }
 
 async fn insert_rows(conn: &mut sqlx::PgConnection, table: &str, rows: &[&[corpus::Cell]]) {
+    let overriding = if table == "a2a_delivery_events" {
+        " OVERRIDING SYSTEM VALUE"
+    } else {
+        ""
+    };
     for row in rows {
         let cols: Vec<&str> = row.iter().filter(|c| c.1.is_some()).map(|c| c.0).collect();
         let vals: Vec<String> = row.iter().filter_map(|c| c.1).map(sql_lit).collect();
         let sql = format!(
-            "INSERT INTO public.{table} ({}) VALUES ({})",
+            "INSERT INTO public.{table} ({}){overriding} VALUES ({})",
             cols.join(", "),
             vals.join(", ")
         );
@@ -499,9 +516,9 @@ async fn round_trip_is_byte_exact_10021() {
     let want: BTreeSet<&str> = want.iter().map(String::as_str).collect();
     assert_eq!(
         got, want,
-        "#10021 backup must dump exactly the 51 public tables"
+        "#10021 backup must dump exactly the 58 public tables"
     );
-    assert_eq!(art.body.tables.len(), 51, "#10021 catalog table count");
+    assert_eq!(art.body.tables.len(), 58, "#10021 catalog table count");
     assert_eq!(art.body.tables[0].qualified(), FIRST_RESTORE_TABLE);
     for t in EXPECTED_TABLES {
         let rows = u64::try_from(corpus_rows(t).len()).expect("len");
@@ -535,9 +552,9 @@ async fn round_trip_is_byte_exact_10021() {
     assert_eq!(
         report,
         NativeRestoreReport {
-            tables: 51,
+            tables: 58,
             rows: corpus_row_total(),
-            sequences: 8,
+            sequences: 9,
             leases_clamped: 0,
             age_edges_projected: 1,
         }
@@ -545,7 +562,7 @@ async fn round_trip_is_byte_exact_10021() {
 
     assert_corpus_cells(&tgt.pool).await;
     let compared = assert_tables_equal(&src.pool, &tgt.pool, &[]).await;
-    assert_eq!(compared, 51, "#10021 compared table count");
+    assert_eq!(compared, 58, "#10021 compared table count");
 
     // Generated columns are recomputed on the target, equal to the hand-written values.
     let generated: (String, String, String) = sqlx::query_as(
@@ -653,10 +670,10 @@ async fn catalog_ratchet_every_relation_dumped_or_excluded_10021() {
         accounted += 1;
     }
     assert_eq!(
-        accounted, 71,
-        "#10021 catalog relation count (51 + 8 + 12 excluded)"
+        accounted, 80,
+        "#10021 catalog relation count (58 + 9 + 13 excluded)"
     );
-    assert_eq!(dumped.len() + seqs.len(), 59);
+    assert_eq!(dumped.len() + seqs.len(), 67);
 
     let gens: Vec<String> = sqlx::query_scalar(
         "SELECT format('%s.%s.%s', n.nspname, c.relname, a.attname) FROM pg_attribute a \
@@ -680,7 +697,7 @@ async fn catalog_ratchet_every_relation_dumped_or_excluded_10021() {
          JOIN pg_type t ON t.oid = a.atttypid \
          WHERE n.nspname = 'public' AND c.relkind = 'r' AND a.attnum > 0 \
            AND NOT a.attisdropped AND a.attgenerated = '' \
-           AND c.relname NOT IN ('schema_version', 'sync_seq_counter') \
+           AND c.relname NOT IN ('schema_version', 'sync_seq_counter', 'a2a_delivery_meta') \
          ORDER BY c.relname, a.attnum",
     )
     .fetch_all(&src.pool)
@@ -1170,7 +1187,7 @@ async fn mid_restore_failure_leaves_target_empty_and_retryable_10021() {
     restore(&tgt, &art.manifest, &art.data)
         .await
         .expect("retry succeeds");
-    assert_eq!(assert_tables_equal(&src.pool, &tgt.pool, &[]).await, 51);
+    assert_eq!(assert_tables_equal(&src.pool, &tgt.pool, &[]).await, 58);
 }
 
 /// A dump taken while writers commit linked rows is one snapshot: it restores (FKs hold)
@@ -1349,7 +1366,7 @@ async fn restored_state_has_no_side_effect_and_signatures_verify_10021() {
     // Chains and every other table are byte-identical; leases differ only by the clamp.
     assert_eq!(
         assert_tables_equal(&src.pool, &tgt.pool, &["leases"]).await,
-        49
+        57
     );
     for t in ["audit_log", "attested_write_ledger", "memory_links"] {
         let q = format!("public.{t}");
@@ -1896,8 +1913,8 @@ async fn custom_search_path_schema_isolated_round_trip_10692() {
     let art = dump(&src, "sp10692").await;
     assert_eq!(
         art.body.tables.len(),
-        51,
-        "#10692 backup must dump all 51 tables of ic_peer_1"
+        58,
+        "#10692 backup must dump all 58 tables of ic_peer_1"
     );
     assert!(
         art.body.tables.iter().all(|t| t.schema == "ic_peer_1"),
@@ -1930,7 +1947,7 @@ async fn custom_search_path_schema_isolated_round_trip_10692() {
     let report = restore(&tgt, &art.manifest, &art.data)
         .await
         .expect("#10692 restore into isolated ic_peer_1 schema must succeed");
-    assert_eq!(report.tables, 51, "#10692 restored table count");
+    assert_eq!(report.tables, 58, "#10692 restored table count");
     let restored_title: String =
         sqlx::query_scalar("SELECT title FROM ic_peer_1.memories WHERE id = 'm-10692'")
             .fetch_one(&tgt.pool)

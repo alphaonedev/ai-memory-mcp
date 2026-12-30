@@ -391,8 +391,8 @@ fn migration_v82_applies_and_is_idempotent() {
     // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
     // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
     // #10835/#10837/#10838: tip pin moved 109 -> 110 with v1.1.0 continuity core.
-    // #10813: tip pin moved 110 -> 111 with a2a_delivery_events.
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 111);
+    // #10765/#10806: tip pin moved 111 -> 112 with CV-B2/CV-B5/CV-B6 storage.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 112);
     assert!(
         conn.prepare("SELECT retired_at, retired_by, retire_reason FROM skills LIMIT 0")
             .is_ok(),

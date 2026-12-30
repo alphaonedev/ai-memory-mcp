@@ -358,3 +358,9 @@ pub(super) fn apply_v110(conn: &Connection) -> Result<()> {
     crate::storage::continuity_core_v110::migrate_v110(conn)?;
     Ok(())
 }
+
+pub(super) fn apply_v112(conn: &Connection) -> Result<()> {
+    // v112 (#10765, #10806): CV-B2 payload sidecar, CV-B5 monotonic trigger, CV-B6 skill_outcomes.
+    crate::storage::cv_b2_b5_b6::migrate_v112(conn)?;
+    Ok(())
+}

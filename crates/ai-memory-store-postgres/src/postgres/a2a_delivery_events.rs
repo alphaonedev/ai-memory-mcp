@@ -249,14 +249,14 @@ mod tests {
 
     #[test]
     fn migration_ddl_enforces_rls_cascade_and_content_free_shape() {
-        assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("GENERATED ALWAYS AS IDENTITY"));
-        assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("ON DELETE CASCADE"));
-        assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("ENABLE ROW LEVEL SECURITY"));
-        assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("FORCE ROW LEVEL SECURITY"));
-        assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("app.agent_id"));
-        assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("a2a_delivery_meta"));
-        assert!(MIGRATION_V110_A2A_DELIVERY_EVENTS.contains("trg_a2a_delivery_events_no_update"));
-        let create_body = MIGRATION_V110_A2A_DELIVERY_EVENTS
+        assert!(MIGRATION_V111_A2A_DELIVERY_EVENTS.contains("GENERATED ALWAYS AS IDENTITY"));
+        assert!(MIGRATION_V111_A2A_DELIVERY_EVENTS.contains("ON DELETE CASCADE"));
+        assert!(MIGRATION_V111_A2A_DELIVERY_EVENTS.contains("ENABLE ROW LEVEL SECURITY"));
+        assert!(MIGRATION_V111_A2A_DELIVERY_EVENTS.contains("FORCE ROW LEVEL SECURITY"));
+        assert!(MIGRATION_V111_A2A_DELIVERY_EVENTS.contains("app.agent_id"));
+        assert!(MIGRATION_V111_A2A_DELIVERY_EVENTS.contains("a2a_delivery_meta"));
+        assert!(MIGRATION_V111_A2A_DELIVERY_EVENTS.contains("trg_a2a_delivery_events_no_update"));
+        let create_body = MIGRATION_V111_A2A_DELIVERY_EVENTS
             .split("CREATE TABLE IF NOT EXISTS a2a_delivery_events (")
             .nth(1)
             .and_then(|s| s.split(");").next())

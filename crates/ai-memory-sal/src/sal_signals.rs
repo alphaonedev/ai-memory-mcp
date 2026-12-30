@@ -1018,14 +1018,17 @@ impl CorroborationRecord {
         );
         let discount = sanitize_discount(same_model_family_discount);
         let mut distinct_writers = Vec::new();
-        let mut effective_weight = 0.0;
-        if let Some(author) = author_id.map(str::trim).filter(|s| !s.is_empty()) {
-            distinct_writers.push(author.to_string());
-            effective_weight = FULL_CORROBORATION_WEIGHT;
-        }
         let mut distinct_model_families = Vec::new();
+        let mut effective_weight = 0.0;
         if let Some(mf) = author_model_family.and_then(normalize_model_family) {
             distinct_model_families.push(mf);
+        }
+        if let Some(author) = author_id.map(str::trim).filter(|s| !s.is_empty()) {
+            distinct_writers.push(author.to_string());
+            // CV-B1 / M-13: missing author_model_family earns weight 0.0 everywhere.
+            if !distinct_model_families.is_empty() {
+                effective_weight = FULL_CORROBORATION_WEIGHT;
+            }
         }
         Self {
             status: CorroborationStatus::Asserted,
@@ -1319,7 +1322,7 @@ fn compute_entry_weight(
     distinct_model_families: &mut Vec<String>,
     normalized_model_family: Option<&String>,
     operator_endorsed: bool,
-    discount: f64,
+    _discount: f64,
 ) -> f64 {
     if operator_endorsed {
         if let Some(mf) = normalized_model_family
@@ -1335,16 +1338,16 @@ fn compute_entry_weight(
             .iter()
             .any(|m| m.eq_ignore_ascii_case(mf))
         {
-            discount
+            // CV-B1 / M-13: same model family unconditionally collapses to 1.
+            0.0
         } else {
             distinct_model_families.push(mf.clone());
             FULL_CORROBORATION_WEIGHT
         }
     } else {
-        // #10830 (`STD2-NHI-P0-1`): unattested / absent model_family NEVER
-        // earns full cross-model weight — apply `same_model_family_discount`
-        // so monoculture callers cannot bypass the discount by omitting it.
-        discount
+        // CV-B1 / M-13 & #10830 (`STD2-NHI-P0-1`): missing model_family earns
+        // weight 0.0 everywhere.
+        0.0
     }
 }
 

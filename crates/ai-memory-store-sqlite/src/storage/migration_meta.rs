@@ -547,6 +547,13 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // immutability trigger. Additive `CREATE TABLE IF NOT EXISTS`, idempotent,
     // NoLoss. Postgres twin is `PostgresStore::migrate_v111`.
     meta(111, "A2A_DELIVERY_EVENTS", true, true, NoLoss, Sqlite),
+    // v112 (#10765, #10806, v1.1.0): CV-B2 payload metadata + 1:1
+    // `memory_payloads` BLOB sidecar + validation triggers (keeping
+    // `memories.content TEXT NOT NULL DEFAULT ''`), CV-B5 monotonic
+    // `sovereign_class` downgrade refusal trigger + `sovereign_clearance_grants`,
+    // CV-B6 `skills` rollback/protection columns + append-only `skill_outcomes`.
+    // Additive, idempotent, NoLoss. Postgres twin is `PostgresStore::migrate_v112`.
+    meta(112, "CV_B2_B5_B6_STORAGE", true, true, NoLoss, Sqlite),
 ];
 
 /// Look up the metadata for a target schema version.

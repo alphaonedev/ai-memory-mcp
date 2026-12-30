@@ -118,6 +118,7 @@ mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 bu
 mod merge_barrier_9147;
 // #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
 mod continuity_core_v110;
+pub mod cv_b2_b5_b6;
 mod pending_decision_sig_8542;
 // #10830 — ARCH-02/03/05 PG parity & offload helpers (own modules: qual_10 budget).
 mod arch_parity;
@@ -864,8 +865,12 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
 // v111 — #10813 (CV-A3 Option B): `a2a_delivery_events` (FORCE RLS) +
 //       `a2a_delivery_meta` (bounded-retention watermark for SSE replay).
 //       Doc twin: migrations/postgres/0067_v111_a2a_delivery_events.sql.
+// v112 — #10765/#10806: CV-B2 `memory_payloads` sidecar + additive metadata
+//       columns, CV-B5 `sovereign_clearance_grants` + monotonic trigger,
+//       CV-B6 parity `skills` rollback columns + append-only `skill_outcomes`.
+//       Doc twin: migrations/postgres/0068_v112_cv_b2_b5_b6_storage.sql.
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 111;
+const CURRENT_SCHEMA_VERSION: i32 = 112;
 
 /// Test-only accessor for [`CURRENT_SCHEMA_VERSION`] used by relocated schema
 /// parity integration tests (`tests/it_pg_pool_parity/postgres_cross_crate_parity_tests.rs`, #10749).

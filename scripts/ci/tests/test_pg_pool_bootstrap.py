@@ -220,7 +220,7 @@ class SetupAndTeardownFlowTests(unittest.TestCase):
                     cmd, 0, stdout="memories_metadata_is_object\nschema_version_bounded\n", stderr=""
                 )
             if "SELECT COALESCE(MAX(version), 0)" in (input or "") or "SELECT 0;" in (input or ""):
-                return subprocess.CompletedProcess(cmd, 0, stdout="111\n2\n1\n1\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="112\n2\n1\n1\n", stderr="")
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         gh_env = self.root / "github_env"
@@ -585,7 +585,7 @@ class CachedTemplateTests(unittest.TestCase):
         )
         self.assertNotEqual(
             d1,
-            boot.compute_migration_digest(self.root, schema_version=111, embedding_dim=384, migrated=False),
+            boot.compute_migration_digest(self.root, schema_version=112, embedding_dim=384, migrated=False),
         )
         self.assertNotEqual(
             d1,

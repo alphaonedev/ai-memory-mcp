@@ -32,6 +32,27 @@ pub async fn broadcast_store_quorum_with_embedding(
     mem: &Memory,
     shipped: Option<&crate::embedding::ShippedEmbedding>,
 ) -> Result<AckTracker, QuorumError> {
+    broadcast_store_quorum_with_sovereign_context(config, mem, shipped, None).await
+}
+
+/// v1.1.0 `CV-B5` (`W2-S3/C6`) — [`broadcast_store_quorum_with_embedding`]
+/// variant accepting caller-supplied [`crate::sovereign_gate_e1::E1ExportContext`]
+/// carrying persisted `memories.sovereign_class`, real local `origin_domain`,
+/// per-peer `target_domain`/`target_clearance`, and verified `D11` grants.
+///
+/// When `sovereign_ctx` is `Some`, E1 is enforced unconditionally on every peer
+/// even if `mem.metadata` omits `sovereign_class`.
+///
+/// # Errors
+///
+/// Returns `QuorumError::LocalWriteFailed` if the internal tracker Arc
+/// cannot be unwrapped.
+pub async fn broadcast_store_quorum_with_sovereign_context(
+    config: &FederationConfig,
+    mem: &Memory,
+    shipped: Option<&crate::embedding::ShippedEmbedding>,
+    sovereign_ctx: Option<&crate::sovereign_gate_e1::E1ExportContext<'_>>,
+) -> Result<AckTracker, QuorumError> {
     tracing::info!(target: crate::constants::SYNC_TRACE_TARGET, memory_id = %mem.id, namespace = %mem.namespace, peer_count = config.peers.len(), quorum_w = config.policy.w, "federation::broadcast: store {} -> {} peer(s) (quorum W={})", mem.id, config.peers.len(), config.policy.w);
     if crate::peer_reputation::skip_private_push_enabled()
         && crate::peer_reputation::is_private_scope(mem)
@@ -44,6 +65,84 @@ pub async fn broadcast_store_quorum_with_embedding(
         return Ok(tracker);
     }
 
+    // v1.1.0 CV-B5 (W2-S3/C6, #10765): enforce E1 per-peer using real
+    // persisted sovereign_class, origin_domain, target_domain/clearance, and
+    // verified D11 grant whenever `sovereign_ctx` is provided OR metadata
+    // explicitly carries classification/jurisdiction.
+    let e1_active = sovereign_ctx.is_some()
+        || crate::sovereign_gate_e1::has_explicit_sovereign_classification(mem);
+    let shadow_mode = if e1_active {
+        crate::sovereign_gate_e1::e1_shadow_mode_enabled()
+    } else {
+        false
+    };
+    let e1_origin_owned = if e1_active {
+        sovereign_ctx.map_or_else(
+            || crate::sovereign_gate_e1::classification_of_memory(mem).jurisdiction,
+            |ctx| ctx.origin_domain.to_string(),
+        )
+    } else {
+        String::new()
+    };
+    let e1_now_secs = sovereign_ctx.map_or_else(
+        || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        },
+        |ctx| ctx.now_epoch_secs,
+    );
+    let mut e1_denied_peers: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if e1_active {
+        let persisted_class = sovereign_ctx.map(|ctx| ctx.persisted_sovereign_class);
+        for peer in &config.peers {
+            let target = sovereign_ctx.map_or(
+                crate::sovereign_gate_e1::PeerSovereignTarget {
+                    peer_id: &peer.id,
+                    target_domain: &peer.id,
+                    target_clearance:
+                        ai_memory_core::models::sovereign_class::ClassificationLevel::Public,
+                    verified_d11_grant: None,
+                },
+                |ctx| ctx.target_for(&peer.id),
+            );
+            match crate::sovereign_gate_e1::evaluate_e1_memory_export_for_peer(
+                mem,
+                persisted_class,
+                &e1_origin_owned,
+                &target,
+                e1_now_secs,
+                shadow_mode,
+            ) {
+                Ok(permit) if permit.shadow_would_deny => {
+                    tracing::warn!(
+                        target: crate::constants::SYNC_TRACE_TARGET,
+                        memory_id = %mem.id,
+                        peer_id = %peer.id,
+                        "federation::broadcast: E1 sovereign export shadow mode would deny push (CV-B5)"
+                    );
+                }
+                Ok(_) => {}
+                Err(refusal) => {
+                    tracing::warn!(
+                        target: crate::constants::SYNC_TRACE_TARGET,
+                        memory_id = %mem.id,
+                        peer_id = %peer.id,
+                        reason = refusal.tag(),
+                        "federation::broadcast: E1 sovereign export refused outbound push (CV-B5)"
+                    );
+                    e1_denied_peers.insert(peer.id.clone());
+                }
+            }
+        }
+        if !config.peers.is_empty() && e1_denied_peers.len() == config.peers.len() {
+            let mut tracker = AckTracker::new(config.policy.clone(), Instant::now());
+            tracker.record_local();
+            return Ok(tracker);
+        }
+    }
+
     let mut body = serde_json::json!({
         (field_names::SENDER_AGENT_ID): config.sender_agent_id,
         "memories": [mem],
@@ -53,7 +152,8 @@ pub async fn broadcast_store_quorum_with_embedding(
         body[field_names::EMBEDDINGS] = serde_json::json!([se]);
     }
 
-    let plan = crate::outbound_scope::dispatch::DispatchPlan::new(config, &body, "store");
+    let mut plan = crate::outbound_scope::dispatch::DispatchPlan::new(config, &body, "store");
+    plan.strip_denied(&e1_denied_peers);
     let dlq_entries = single_key_dlq_entries(&plan, &mem.id);
     let tracker = execute_quorum_fanout(
         config,
