@@ -240,6 +240,25 @@ pub fn render_hardened_config(
     db_path: Option<&Path>,
     operator_pubkey_b64: &str,
 ) -> Result<String> {
+    render_hardened_config_for_agent(preset, db_path, operator_pubkey_b64, "ai:operator")
+}
+
+/// Build the hardened `config.toml` body for `preset` with an explicit
+/// `[admin].agent_ids` entry for `admin_agent_id` so `[corroboration]
+/// cap_non_operator_writes = true` never silently downgrades the bootstrapped
+/// operator's own `tier = "long"` writes (`#10836` Field Lesson #6 / `#10837`).
+///
+/// # Errors
+/// Fails if `admin_agent_id` fails validation or the generated TOML cannot be
+/// validated against `AppConfig`.
+pub fn render_hardened_config_for_agent(
+    preset: InitPreset,
+    db_path: Option<&Path>,
+    operator_pubkey_b64: &str,
+    admin_agent_id: &str,
+) -> Result<String> {
+    crate::validate::validate_agent_id(admin_agent_id)
+        .with_context(|| format!("init: invalid admin_agent_id '{admin_agent_id}'"))?;
     let shape = preset.deployment_shape();
     let db_line = db_path.map_or_else(
         || "# store_url configured via AI_MEMORY_STORE_URL_FILE (PostgreSQL 19)\n".to_string(),
@@ -252,9 +271,12 @@ pub fn render_hardened_config(
          # Recommended runtime env:\n\
          #   export AI_MEMORY_CONFIDENCE_DECAY=1\n\
          #   export AI_MEMORY_APPEND_ONLY=1\n\
+         #   export AI_MEMORY_ADMIN_AGENT_IDS={admin_agent_id}\n\
          {db_line}\n\
          [deployment]\n\
          shape = \"{shape}\"\n\n\
+         [admin]\n\
+         agent_ids = [\"{admin_agent_id}\"]\n\n\
          [governance]\n\
          require_operator_pubkey = true\n\n\
          [security]\n\
@@ -348,10 +370,16 @@ pub fn run(args: InitArgs, json: bool, out: &mut CliOutput<'_>) -> Result<()> {
         }
     }
 
-    // 3. Validated hardened config.toml.
+    // 3. Validated hardened config.toml (with `[admin].agent_ids` wired for
+    //    `args.agent_id` so `cap_non_operator_writes = true` never downgrades
+    //    the bootstrapped operator's `tier = "long"` writes).
     let config_path = root_dir.join("config.toml");
-    let rendered_cfg =
-        render_hardened_config(args.preset, db_path.as_deref(), &operator_key.pubkey_b64)?;
+    let rendered_cfg = render_hardened_config_for_agent(
+        args.preset,
+        db_path.as_deref(),
+        &operator_key.pubkey_b64,
+        &args.agent_id,
+    )?;
     if config_path.exists() && !args.force_config {
         // Validate existing config rather than clobbering user customizations.
         let existing = std::fs::read_to_string(&config_path)?;
@@ -379,6 +407,7 @@ pub fn run(args: InitArgs, json: bool, out: &mut CliOutput<'_>) -> Result<()> {
                 "args": mcp_args,
                 "env": {
                     "AI_MEMORY_KEY_DIR": keys_dir.display().to_string(),
+                    "AI_MEMORY_ADMIN_AGENT_IDS": args.agent_id,
                     "AI_MEMORY_CONFIDENCE_DECAY": "1",
                     "AI_MEMORY_APPEND_ONLY": "1"
                 }
@@ -386,7 +415,8 @@ pub fn run(args: InitArgs, json: bool, out: &mut CliOutput<'_>) -> Result<()> {
         }
     });
 
-    // Read-only verification checks (doctor sign-off).
+    // Step 4: read-only verification checks via real `ai-memory doctor`
+    // (never opens the freshly initialized SQLite DB read-write).
     let mut checks = Vec::new();
     let cfg_ok = std::fs::read_to_string(&config_path)
         .ok()
@@ -396,7 +426,59 @@ pub fn run(args: InitArgs, json: bool, out: &mut CliOutput<'_>) -> Result<()> {
     let op_pub_ok = operator_key.pub_path.is_file() && operator_key.key_path.is_file();
     checks.push(format!("operator_keypair_present={op_pub_ok}"));
     let db_ok = match &db_path {
-        Some(p) => p.is_file() && crate::db::open(p).is_ok(),
+        Some(p) => {
+            let mut doc_stdout = Vec::new();
+            let mut doc_stderr = Vec::new();
+            let mut doc_out = CliOutput::from_std(&mut doc_stdout, &mut doc_stderr);
+            let doc_args = crate::cli::doctor::DoctorArgs {
+                json: true,
+                fail_on_warn: false,
+                agent_id: Some(args.agent_id.clone()),
+                ..crate::cli::doctor::DoctorArgs::default()
+            };
+            match crate::cli::doctor::run(p, &doc_args, &mut doc_out) {
+                Ok(exit_code) => {
+                    let parsed_doc = serde_json::from_slice::<serde_json::Value>(&doc_stdout).ok();
+                    let overall = parsed_doc
+                        .as_ref()
+                        .and_then(|v| v.get("overall"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown");
+                    let critical_sections: Vec<String> = parsed_doc
+                        .as_ref()
+                        .and_then(|v| v.get("sections"))
+                        .and_then(serde_json::Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter(|s| {
+                                    s.get("severity").and_then(serde_json::Value::as_str)
+                                        == Some("critical")
+                                })
+                                .filter_map(|s| s.get("name").and_then(serde_json::Value::as_str))
+                                .map(ToString::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    checks.push(format!(
+                        "doctor_readonly_exit={exit_code},overall={overall},critical={}",
+                        critical_sections.join("|")
+                    ));
+                    // Storage section must not be Critical; host-wide sections
+                    // outside the freshly initialized root_dir (e.g. an unrelated
+                    // already-present host keystore or global config) must not
+                    // falsely fail an isolated `--dir` bootstrap, whereas
+                    // Storage/Housekeeping Critical findings always fail sign-off.
+                    let storage_critical = critical_sections
+                        .iter()
+                        .any(|n| n == "Storage" || n == "Housekeeping");
+                    p.is_file() && !storage_critical && parsed_doc.is_some()
+                }
+                Err(e) => {
+                    checks.push(format!("doctor_readonly_error={e}"));
+                    false
+                }
+            }
+        }
         None => pg_template_path.as_ref().is_some_and(|p| p.is_file()),
     };
     checks.push(format!("storage_ready={db_ok}"));
@@ -499,6 +581,26 @@ mod tests {
             assert!(td.path().join("keys/operator.key").is_file());
             assert!(td.path().join("keys/operator.key.pub").is_file());
             assert!(td.path().join("config.toml").is_file());
+            let cfg_text = std::fs::read_to_string(td.path().join("config.toml")).unwrap();
+            assert!(
+                cfg_text.contains("[admin]") && cfg_text.contains("agent_ids = [\"ai:operator\"]"),
+                "hardened config.toml must wire [admin].agent_ids for the bootstrapped operator \
+                 so cap_non_operator_writes never downgrades operator writes: {cfg_text}"
+            );
+            assert_eq!(
+                parsed["mcp_client_snippet"]["mcpServers"]["ai-memory"]["env"]["AI_MEMORY_ADMIN_AGENT_IDS"],
+                "ai:operator"
+            );
+            if matches!(preset, InitPreset::Workstation | InitPreset::Team) {
+                let checks_arr = parsed["checks"].as_array().expect("checks array");
+                assert!(
+                    checks_arr.iter().any(|c| {
+                        c.as_str()
+                            .is_some_and(|s| s.starts_with("doctor_readonly_exit="))
+                    }),
+                    "Step 4 must run read-only doctor on SQLite presets: {checks_arr:?}"
+                );
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;

@@ -343,6 +343,11 @@ impl PostgresStore {
         } else {
             cur_authority_origin
         };
+        let cur_falsifiers: Vec<ai_memory_core::models::Falsifier> = row
+            .try_get::<String, _>(ai_memory_core::models::field_names::FALSIFIERS)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let patch_falsifiers_json = patch
             .falsifiers
             .as_ref()
@@ -555,6 +560,11 @@ impl PostgresStore {
                 valid_from: cur_valid_from.as_deref().map(std::borrow::Cow::Borrowed),
                 valid_until: cur_valid_until.as_deref().map(std::borrow::Cow::Borrowed),
                 lifecycle_state: cur_lifecycle.as_str(),
+                authority_origin: cur_authority_origin.as_str(),
+                falsifiers_sha256:
+                    ai_memory_security::identity::attest::SignedEnvelopeFields::falsifiers_sha256_for(
+                        &cur_falsifiers,
+                    ),
             },
             ai_memory_security::identity::attest::SignedEnvelopeFields {
                 agent_id: leaf_agent_id.as_deref().unwrap_or(""),
@@ -581,6 +591,11 @@ impl PostgresStore {
                 valid_from: cur_valid_from.as_deref().map(std::borrow::Cow::Borrowed),
                 valid_until: after_valid_until.map(std::borrow::Cow::Borrowed),
                 lifecycle_state: after_lifecycle,
+                authority_origin: eff_authority_origin.as_str(),
+                falsifiers_sha256:
+                    ai_memory_security::identity::attest::SignedEnvelopeFields::falsifiers_sha256_for(
+                        patch.falsifiers.as_deref().unwrap_or(&cur_falsifiers),
+                    ),
             },
         );
         let attest_reconciled = ai_memory_security::identity::attest::apply_entitled_attestation(

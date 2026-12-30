@@ -10,14 +10,20 @@ use crate::{color, db};
 use anyhow::Result;
 
 /// Build the shared JSON/TOON envelope for CLI recall responses.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_recall_envelope(
     results: &[(models::Memory, f64)],
     mode: &str,
     outcome: &db::BudgetOutcome,
     budget_tokens: Option<usize>,
     telemetry: &models::RecallTelemetry,
+    annotations: &std::collections::HashMap<String, models::RecallAnnotations>,
+    effective_limit: usize,
+    fetched_visible: usize,
+    post_filter_dropped: usize,
+    hit_time_budget: bool,
 ) -> serde_json::Value {
-    let scored: Vec<serde_json::Value> = results
+    let mut scored: Vec<serde_json::Value> = results
         .iter()
         .map(|(m, s)| {
             let mut v = serde_json::to_value(m).unwrap_or_default();
@@ -26,15 +32,36 @@ pub(super) fn build_recall_envelope(
                     "score".to_string(),
                     serde_json::json!((s * 1000.0).round() / 1000.0),
                 );
+                if !m.falsifiers.is_empty() {
+                    let live_refs = models::resolve_live_source_refs(&m.falsifiers);
+                    models::attach_falsifier_signals(obj, &m.falsifiers, &live_refs);
+                }
             }
             v
         })
         .collect();
+    let (contradictions_attached, superseded_annotated) =
+        models::attach_correction_annotations(&mut scored, annotations);
+    let total_candidates = fetched_visible.saturating_add(outcome.memories_dropped);
+    let coverage = models::RecallCoverage::build(models::RecallCoverageInputs {
+        total_candidates,
+        returned: scored.len(),
+        effective_limit,
+        fetched_pre_filter: fetched_visible,
+        budget_dropped: outcome.memories_dropped,
+        post_filter_dropped,
+        budget_tokens,
+        contradictions_attached,
+        superseded_annotated,
+        hit_candidate_cap: false,
+        hit_time_budget,
+    });
     let mut body = serde_json::json!({
         "memories": scored,
         "count": results.len(),
         "mode": mode,
         (field_names::TOKENS_USED): outcome.tokens_used,
+        (field_names::RECALL_COVERAGE): coverage,
     });
     if let Some(b) = budget_tokens {
         body[field_names::BUDGET_TOKENS] = serde_json::json!(b);
@@ -91,6 +118,7 @@ pub(super) fn write_semantic_withheld_note(
 /// Render CLI recall results in the human-readable format.
 pub(super) fn render_human_results(
     results: &[(models::Memory, f64)],
+    annotations: &std::collections::HashMap<String, models::RecallAnnotations>,
     context: &str,
     mode: &str,
     out: &mut CliOutput<'_>,
@@ -121,6 +149,30 @@ pub(super) fn render_human_results(
             color::dim(&age),
             config
         )?;
+        if let Some(ann) = annotations.get(&mem.id) {
+            if !ann.superseded_by.is_empty() {
+                writeln!(
+                    out.stdout,
+                    "  [superseded_by: {}]",
+                    ann.superseded_by
+                        .iter()
+                        .map(|r| format!("{} ({})", r.title, id_short(&r.id)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )?;
+            }
+            if !ann.contradicted_by.is_empty() {
+                writeln!(
+                    out.stdout,
+                    "  [contradicted_by: {}]",
+                    ann.contradicted_by
+                        .iter()
+                        .map(|r| format!("{} ({})", r.title, id_short(&r.id)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )?;
+            }
+        }
         let preview: String = mem.content.chars().take(200).collect();
         writeln!(out.stdout, "  {}\n", color::dim(&preview))?;
     }

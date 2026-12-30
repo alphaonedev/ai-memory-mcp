@@ -361,6 +361,7 @@ fn purity_pure_default_all_sqlite_entry_paths() {
             format: "human".to_string(),
             session_id: None,
             min_score: None,
+            retracted_only: false,
         };
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();

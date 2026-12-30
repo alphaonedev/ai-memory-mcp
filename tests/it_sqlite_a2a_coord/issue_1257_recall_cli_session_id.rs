@@ -69,6 +69,7 @@ fn recall_args_carries_session_id_field() {
         format: "human".to_string(),
         session_id: Some("sess-7".to_string()),
         min_score: None,
+        retracted_only: false,
     };
     assert_eq!(args.session_id.as_deref(), Some("sess-7"));
 }
@@ -97,6 +98,7 @@ fn from_cli_args_round_trips_session_id_into_dto() {
         format: "human".to_string(),
         session_id: Some("sess-42".to_string()),
         min_score: None,
+        retracted_only: false,
     };
     let req = ai_memory::cli::recall_request_from_cli_args(&args);
     assert_eq!(
@@ -131,6 +133,7 @@ fn from_cli_args_session_id_none_when_omitted() {
         format: "human".to_string(),
         session_id: None,
         min_score: None,
+        retracted_only: false,
     };
     let req = ai_memory::cli::recall_request_from_cli_args(&args);
     assert!(

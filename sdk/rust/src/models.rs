@@ -44,6 +44,12 @@ pub struct Memory {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub metadata: Option<Value>,
+    /// v1.1.0 (`#10838`): first-class authority origin & sticky taint level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_origin: Option<String>,
+    /// v1.1.0 (`#10835`): structured falsifiers attached to the memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub falsifiers: Vec<Value>,
 }
 
 /// Request payload for `POST /api/v1/memories`.
@@ -81,6 +87,12 @@ pub struct StoreRequest {
     /// Canonical RFC 3339 UTC (`+00:00`, microsecond-truncated) timestamp signed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    /// v1.1.0 (`#10838`): optional explicit authority origin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authority_origin: Option<String>,
+    /// v1.1.0 (`#10835`): optional structured falsifier list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub falsifiers: Vec<Value>,
 }
 
 /// Write receipt returned by `POST /api/v1/memories`.
@@ -145,6 +157,9 @@ pub struct RecallRequest {
     pub include_archived: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verbose_provenance: Option<bool>,
+    /// v1.1.0 (`#10839`): return only retracted or superseded claims.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retracted_only: Option<bool>,
 }
 
 /// One memory item returned inside [`RecallResponse::memories`].
@@ -167,6 +182,9 @@ pub struct RecallResponse {
     pub format: Option<String>,
     #[serde(default)]
     pub truncated: Option<bool>,
+    /// v1.1.0 (`#10839`): blind-spot recall coverage envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recall_coverage: Option<Value>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

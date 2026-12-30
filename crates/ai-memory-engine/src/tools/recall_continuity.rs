@@ -133,6 +133,8 @@ pub(super) fn finalize_corrections_and_coverage(
         budget_tokens,
         contradictions_attached,
         superseded_annotated,
+        hit_candidate_cap: false,
+        hit_time_budget: false,
     })
 }
 

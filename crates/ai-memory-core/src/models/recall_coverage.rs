@@ -114,6 +114,12 @@ pub struct RecallCoverageInputs {
     pub contradictions_attached: usize,
     /// Count of returned rows annotated with one or more `superseded_by` refs.
     pub superseded_annotated: usize,
+    /// `#10839` — true when the storage/candidate pool hit an internal
+    /// candidate ceiling before ranking completed.
+    pub hit_candidate_cap: bool,
+    /// `#10839` — true when a wall-clock query/embed/rerank time budget
+    /// truncated scoring or degraded recall.
+    pub hit_time_budget: bool,
 }
 
 impl RecallCoverage {
@@ -130,7 +136,11 @@ impl RecallCoverage {
                 .is_some_and(|b| b == 0 && total_candidates > 0);
         let hit_post_filter = inputs.post_filter_dropped > 0;
 
-        let cutoff_reason = if hit_post_filter {
+        let cutoff_reason = if inputs.hit_time_budget {
+            Some(CutoffReason::TimeBudget)
+        } else if inputs.hit_candidate_cap {
+            Some(CutoffReason::CandidateCap)
+        } else if hit_post_filter {
             Some(CutoffReason::PostFilter)
         } else if hit_budget || hit_page_limit || omitted > 0 {
             Some(CutoffReason::PageLimit)
@@ -263,6 +273,37 @@ mod tests {
             post_filtered_empty.cutoff_reason,
             Some(CutoffReason::PostFilter)
         );
+
+        let candidate_cap = RecallCoverage::build(RecallCoverageInputs {
+            total_candidates: 100,
+            returned: 10,
+            effective_limit: 10,
+            fetched_pre_filter: 10,
+            hit_candidate_cap: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            candidate_cap.scan_completeness,
+            ScanCompleteness::ScopePartial
+        );
+        assert_eq!(
+            candidate_cap.cutoff_reason,
+            Some(CutoffReason::CandidateCap)
+        );
+
+        let time_budget = RecallCoverage::build(RecallCoverageInputs {
+            total_candidates: 10,
+            returned: 5,
+            effective_limit: 10,
+            fetched_pre_filter: 5,
+            hit_time_budget: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            time_budget.scan_completeness,
+            ScanCompleteness::ScopePartial
+        );
+        assert_eq!(time_budget.cutoff_reason, Some(CutoffReason::TimeBudget));
         assert_eq!(post_filtered_empty.omitted, 5);
         assert_eq!(
             post_filtered_empty

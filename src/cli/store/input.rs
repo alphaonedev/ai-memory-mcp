@@ -182,6 +182,32 @@ pub(super) fn prepare_store(
             Some(s.to_string())
         }
     };
+    let authority_origin = match args.authority_origin.as_deref() {
+        None => crate::models::AuthorityOrigin::default(),
+        Some(raw) => {
+            let parsed =
+                crate::models::AuthorityOrigin::parse_str(raw.trim()).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "invalid --authority-origin '{raw}': expected one of operator_directive, \
+                     verified_evidence, agent_inference, peer_agent, external_untrusted"
+                    )
+                })?;
+            let is_operator = crate::identity::is_admin_agent(&agent_id);
+            crate::models::validate_authority_origin_write(parsed, is_operator)
+                .map_err(anyhow::Error::msg)?;
+            parsed
+        }
+    };
+    let falsifiers: Vec<crate::models::Falsifier> = match args.falsifiers.as_deref() {
+        None => Vec::new(),
+        Some(raw) => {
+            let parsed: Vec<crate::models::Falsifier> = serde_json::from_str(raw)
+                .map_err(|e| anyhow::anyhow!("invalid --falsifiers JSON: {e}"))?;
+            validate::validate_falsifiers(&parsed)
+                .map_err(|e| anyhow::anyhow!("invalid --falsifiers: {e}"))?;
+            parsed
+        }
+    };
 
     let mem = models::Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
@@ -220,8 +246,8 @@ pub(super) fn prepare_store(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
-        authority_origin: crate::models::AuthorityOrigin::default(),
-        falsifiers: Vec::new(),
+        authority_origin,
+        falsifiers,
     };
 
     Ok(PreparedStore {

@@ -353,6 +353,11 @@ pub(super) fn update_with_expected_version_gated(
                     .map(std::borrow::Cow::Borrowed),
                 valid_until: after_valid_until.map(std::borrow::Cow::Borrowed),
                 lifecycle_state: after_lifecycle,
+                authority_origin: screened.authority_origin.as_str(),
+                falsifiers_sha256:
+                    crate::identity::attest::SignedEnvelopeFields::falsifiers_sha256_for(
+                        &screened.falsifiers,
+                    ),
             },
         );
         let attest_reconciled =

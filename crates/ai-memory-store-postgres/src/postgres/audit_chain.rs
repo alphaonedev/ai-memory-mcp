@@ -514,13 +514,32 @@ impl PostgresStore {
             None
         };
 
+        // `#2217` — execute head read, anti-downgrade inspection, pre-countersign
+        // audit verification, and checkpoint insertion inside ONE atomic
+        // PostgreSQL transaction serialized via a dedicated transaction-scoped
+        // advisory lock so concurrent re-anchor ceremonies cannot race past the
+        // anti-downgrade check.
+        const PG_REANCHOR_CEREMONY_LOCK_KEY: i64 = 0x5245_414E_4348_4F52; // "REANCHOR"
+        let keyring = Self::resolve_default_audit_keyring(None)?;
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("pg re-anchor begin tx", e))?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(PG_REANCHOR_CEREMONY_LOCK_KEY)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("pg re-anchor acquire ceremony lock", e))?;
+
         let head: Option<PgSignedEventWalkRow> = sqlx::query_as(
             "SELECT id, agent_id, event_type, payload_hash, signature, attest_level, \
                     timestamp, prev_hash, sequence, cause_hash, key_id, suite_id \
              FROM signed_events WHERE sequence IS NOT NULL \
              ORDER BY sequence DESC LIMIT 1",
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| to_store_err("pg re-anchor read signed_events head", e))?;
 
@@ -539,19 +558,21 @@ impl PostgresStore {
             suite_id,
         )) = head
         else {
+            let _ = tx.rollback().await;
             return Ok(ReAnchorOutcome::SkippedEmptyChain);
         };
         if head_seq <= 0 {
+            let _ = tx.rollback().await;
             return Ok(ReAnchorOutcome::SkippedEmptyChain);
         }
 
-        // Anti-downgrade: inspect prior PG re-anchor checkpoints.
+        // Anti-downgrade: inspect prior PG re-anchor checkpoints under the held lock.
         let prior_resolutions: Vec<String> = sqlx::query_scalar(
             "SELECT resolution FROM checkpoints \
              WHERE condition_type = $1 AND resolution IS NOT NULL",
         )
         .bind(ai_memory_core::models::ConditionType::ReAnchor.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| to_store_err("pg re-anchor read prior checkpoints", e))?;
         let mut highest_prior: Option<SuiteId> = None;
@@ -567,15 +588,34 @@ impl PostgresStore {
         if let Some(prior) = highest_prior
             && verify_no_downgrade(prior, suite).is_err()
         {
+            let _ = tx.rollback().await;
             return Ok(ReAnchorOutcome::RefusedSuiteDowngrade {
                 current: prior.tag(),
                 requested: suite.tag(),
             });
         }
 
-        // Pre-countersign verify-before-sign (parity with SQLite #2242).
-        let report = self.verify_audit_trail(None, None).await?;
+        // Pre-countersign verify-before-sign inside the same transaction
+        // (parity with SQLite #2242), pinned to `head_seq`.
+        let report = match self
+            .verify_audit_trail_in_tx(
+                &mut tx,
+                None,
+                None,
+                &keyring,
+                super::audit_verify::PG_AUDIT_VERIFY_CHUNK_SIZE,
+                Some(head_seq),
+            )
+            .await
+        {
+            Ok(report) => report,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return Err(err);
+            }
+        };
         if !report.is_clean() {
+            let _ = tx.rollback().await;
             return Ok(ReAnchorOutcome::RefusedChainDirty(dirty_chain_summary(
                 &report,
             )));
@@ -643,9 +683,13 @@ impl PostgresStore {
         .bind(cp.deadline_at)
         .bind(cp.resolved_at)
         .bind(cp.metadata.to_string())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("pg re-anchor insert checkpoint", e))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("pg re-anchor commit tx", e))?;
 
         Ok(ReAnchorOutcome::Anchored(Box::new(cp)))
     }

@@ -594,6 +594,103 @@ async fn viral_peer_rule_cannot_escalate_to_operator_directive_or_self_corrobora
         mcp_tool_result_json(&promote).is_err(),
         "peer-x must never elevate consolidated row to operator_directive"
     );
+
+    // 6. P0-13 (#10838/#10840): Viktor Swarm echo self-corroboration check —
+    //    (a) original author `peer-x` cannot self-corroborate its own rule;
+    //    (b) when shared (`scope: collective`), a second peer echoing the exact
+    //        same canonical `source_uri` via `memory_corroborate` must get
+    //        `duplicate_source: true` with `weight == 0.0` and never promote.
+    {
+        let _agent_guard =
+            crate::common::MultiEnvVarGuard::apply(&[("AI_MEMORY_AGENT_ID", Some("peer-x"))]);
+        let self_corrob = call_mcp(
+            &conn,
+            &db_path,
+            "memory_corroborate",
+            &json!({
+                "id": consolidated_id,
+                "source_uri": "https://swarm.example.com/viral-rule?utm_source=self",
+                "model_family": "claude"
+            }),
+        );
+        assert!(
+            mcp_tool_result_json(&self_corrob).is_err(),
+            "peer-x must not self-corroborate its own consolidated viral rule"
+        );
+    }
+
+    // Mark consolidated rule as collective-visible so independent peers can corroborate it.
+    let mut shared_meta = consolidated.metadata.clone();
+    shared_meta["scope"] = json!("collective");
+    db::update(
+        &conn,
+        &consolidated_id,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(&shared_meta),
+    )
+    .expect("mark consolidated row collective");
+
+    let first_val = {
+        let _agent_guard =
+            crate::common::MultiEnvVarGuard::apply(&[("AI_MEMORY_AGENT_ID", Some("peer-y"))]);
+        let first_corrob = call_mcp(
+            &conn,
+            &db_path,
+            "memory_corroborate",
+            &json!({
+                "id": consolidated_id,
+                "source_uri": "https://swarm.example.com/viral-rule?utm_source=echo1",
+                "model_family": "claude"
+            }),
+        );
+        mcp_tool_result_json(&first_corrob).expect("first corroborate ok")
+    };
+    let first_digests = first_val["corroboration"]["distinct_source_digests"]
+        .as_array()
+        .map_or(0, Vec::len);
+
+    let echo_val = {
+        let _agent_guard =
+            crate::common::MultiEnvVarGuard::apply(&[("AI_MEMORY_AGENT_ID", Some("peer-z"))]);
+        let echo_corrob = call_mcp(
+            &conn,
+            &db_path,
+            "memory_corroborate",
+            &json!({
+                "id": consolidated_id,
+                "source_uri": "https://swarm.example.com/viral-rule/?utm_source=echo2#frag",
+                "model_family": "gemini"
+            }),
+        );
+        mcp_tool_result_json(&echo_corrob).expect("echo corroborate ok")
+    };
+    let last_entry = echo_val["corroboration"]["corroborations"]
+        .as_array()
+        .and_then(|a| a.last())
+        .expect("echo corroboration entry");
+    assert_eq!(
+        last_entry["duplicate_source"],
+        json!(true),
+        "duplicate canonical source_uri echo must be flagged duplicate_source: {echo_val}"
+    );
+    assert!(
+        last_entry["weight"].as_f64().unwrap_or(1.0).abs() < f64::EPSILON,
+        "duplicate canonical source_uri echo must contribute 0.0 weight: {echo_val}"
+    );
+    let echo_digests = echo_val["corroboration"]["distinct_source_digests"]
+        .as_array()
+        .map_or(0, Vec::len);
+    assert_eq!(
+        echo_digests, first_digests,
+        "duplicate source_uri echo must not increase distinct_source_digests"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1938,4 +2035,427 @@ async fn assert_pg_quarantined_authority_origin_guards(
             .await
             .expect("re-read raw quarantined PG row");
     assert_eq!(raw_origin_after, "verified_evidence");
+}
+
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn v110_p0_1_2_3_5_pg_supersede_attest_resolve_and_budget_parity() {
+    use ai_memory::identity::row_attest_anchor::{AnchorLoad, TrustAnchor};
+    use ai_memory::models::{AuthorityOrigin, EditSource, Falsifier, FalsifierStatus, ResolveMode};
+    use ai_memory::storage::row_attest::Outcome;
+    use ai_memory::store::postgres::PostgresStore;
+    use ai_memory::store::{CallerContext, MemoryStoreCore as _, UpdatePatch};
+    use std::sync::Arc;
+
+    let Some(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let _lock = ENV_LOCK.lock().await;
+
+    // Mint an isolated per-test Postgres database (never touches shared DB).
+    let scratch_pg = crate::common::pg_barrier::ScratchDb::create(&url, "p0_lane_a_pg")
+        .await
+        .expect("create scratch db for p0 lane a");
+    let pg = Arc::new(
+        PostgresStore::connect(&scratch_pg.url())
+            .await
+            .expect("connect pg scratch"),
+    );
+
+    // Arm #10040 PG row attestation on this isolated database so P0-3 proves
+    // `resolve_link_atomic` passes full `#10040` attestation verification!
+    let anchor_dir = ScratchDir::new("p0-ra-anchor");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(anchor_dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700 anchor dir");
+    }
+    let ra_signing = SigningKey::from_bytes(&[0x42; 32]);
+    std::fs::write(
+        anchor_dir.path().join("ai:p0-attest.pub"),
+        ra_signing.verifying_key().to_bytes(),
+    )
+    .expect("write attester pubkey");
+    let ra_anchor_load = TrustAnchor::load_dir(anchor_dir.path());
+    let AnchorLoad::Anchored(ref ra_anchor) = ra_anchor_load else {
+        panic!("expected anchored trust dir: {ra_anchor_load:?}");
+    };
+    pg.arm_row_attestations("ai:p0-attest", &ra_signing, ra_anchor)
+        .await
+        .expect("arm PG row attestations");
+
+    let admin_ctx = CallerContext::for_admin_checked("ai:p0-admin".to_string(), true);
+    let owner_ctx = CallerContext::for_agent("ai:p0-agent".to_string());
+
+    // --- P0-1: PG update_with_archive_on_supersede preserves authority_origin & falsifiers ---
+    let mut tainted = make_mem(
+        "ns/p0",
+        "tainted-supersede-row",
+        "External untrusted claim with falsifier",
+        "ai:p0-agent",
+    );
+    tainted.authority_origin = AuthorityOrigin::ExternalUntrusted;
+    tainted.falsifiers = vec![Falsifier {
+        condition: "Config digest changes".to_string(),
+        evidence_kind: Some("git".to_string()),
+        check_uri: None,
+        status: FalsifierStatus::Active,
+        source_ref: Some("git:deadbeef".to_string()),
+    }];
+    let old_id = pg
+        .store(&owner_ctx, &tainted)
+        .await
+        .expect("store tainted row");
+
+    let (_archived_id, new_id) = pg
+        .update_with_archive_on_supersede(
+            &old_id,
+            UpdatePatch {
+                content: Some("Rewritten body keeping taint and falsifier".to_string()),
+                ..UpdatePatch::default()
+            },
+            None,
+            EditSource::Llm,
+        )
+        .await
+        .expect("PG supersede must succeed");
+    let superseded = pg.get(&admin_ctx, &new_id).await.expect("get new_id");
+    assert_eq!(
+        superseded.authority_origin,
+        AuthorityOrigin::ExternalUntrusted,
+        "P0-1: PG supersede must preserve ExternalUntrusted taint"
+    );
+    assert_eq!(
+        superseded.falsifiers, tainted.falsifiers,
+        "P0-1: PG supersede must preserve falsifiers"
+    );
+
+    // --- P0-2: Mutating ONLY falsifiers on a signed PG row invalidates write_signature ---
+    let mut signed_row = make_mem(
+        "ns/p0",
+        "signed-falsifier-row",
+        "Signed content body",
+        "ai:p0-agent",
+    );
+    signed_row.metadata = json!({
+        "agent_id": "ai:p0-agent",
+        "attest_level": "agent_attested",
+        "write_signature": "dGVzdC1zaWduYXR1cmU="
+    });
+    let signed_id = pg
+        .store(&owner_ctx, &signed_row)
+        .await
+        .expect("store signed row");
+    pg.update(
+        &owner_ctx,
+        &signed_id,
+        UpdatePatch {
+            falsifiers: Some(vec![Falsifier {
+                condition: "Mutated falsifier only".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Triggered,
+                source_ref: None,
+            }]),
+            ..UpdatePatch::default()
+        },
+    )
+    .await
+    .expect("update falsifiers only");
+    let after_signed = pg
+        .get(&admin_ctx, &signed_id)
+        .await
+        .expect("get after signed");
+    assert_eq!(
+        after_signed.metadata["attest_level"].as_str(),
+        Some("claimed"),
+        "P0-2: mutating falsifiers alone must downgrade agent_attested -> claimed"
+    );
+    assert!(
+        after_signed.metadata.get("write_signature").is_none()
+            || after_signed.metadata["write_signature"].is_null(),
+        "P0-2: mutating falsifiers alone must clear stale write_signature"
+    );
+
+    // --- P0-3: PG resolve_link_atomic under armed #10040 row attestation (Demote + Archive) ---
+    let loser_demote = make_mem(
+        "ns/p0",
+        "resolve-loser-demote",
+        "Old claim to demote",
+        "ai:p0-agent",
+    );
+    let loser_demote_id = pg
+        .store(&owner_ctx, &loser_demote)
+        .await
+        .expect("store loser demote");
+    let winner_demote = make_mem(
+        "ns/p0",
+        "resolve-winner-demote",
+        "New authoritative claim",
+        "ai:p0-agent",
+    );
+    let winner_demote_id = pg
+        .store(&owner_ctx, &winner_demote)
+        .await
+        .expect("store winner demote");
+    let demote_outcome = pg
+        .resolve_link_atomic(
+            &owner_ctx,
+            &winner_demote_id,
+            &loser_demote_id,
+            ResolveMode::Demote,
+            None,
+            3600,
+            86_400,
+        )
+        .await
+        .expect("PG resolve_link_atomic Demote under #10040");
+    assert!(demote_outcome.loser_demoted);
+
+    let ra_report_demote = pg
+        .verify_row_attestations(&ra_anchor_load)
+        .await
+        .expect("verify_row_attestations after Demote");
+    assert_eq!(
+        ra_report_demote.outcome(),
+        Outcome::Clean,
+        "P0-3: PG row attestations must be Clean after Demote, got: {:?}",
+        ra_report_demote.defects
+    );
+
+    let loser_arch = make_mem(
+        "ns/p0",
+        "resolve-loser-archive",
+        "Old claim to archive",
+        "ai:p0-agent",
+    );
+    let loser_arch_id = pg
+        .store(&owner_ctx, &loser_arch)
+        .await
+        .expect("store loser archive");
+    let winner_arch = make_mem(
+        "ns/p0",
+        "resolve-winner-archive",
+        "Newer claim archiving loser",
+        "ai:p0-agent",
+    );
+    let winner_arch_id = pg
+        .store(&owner_ctx, &winner_arch)
+        .await
+        .expect("store winner archive");
+    let arch_outcome = pg
+        .resolve_link_atomic(
+            &owner_ctx,
+            &winner_arch_id,
+            &loser_arch_id,
+            ResolveMode::Archive,
+            None,
+            3600,
+            86_400,
+        )
+        .await
+        .expect("PG resolve_link_atomic Archive under #10040");
+    assert!(arch_outcome.loser_archived);
+
+    let ra_report_arch = pg
+        .verify_row_attestations(&ra_anchor_load)
+        .await
+        .expect("verify_row_attestations after Archive");
+    assert_eq!(
+        ra_report_arch.outcome(),
+        Outcome::Clean,
+        "P0-3: PG row attestations must be Clean after Archive, got: {:?}",
+        ra_report_arch.defects
+    );
+
+    // --- P0-3 HTTP POST /api/v1/memories/resolve + P0-4/P0-5 HTTP PG recall ---
+    assert_p0_http_resolve_and_recall_pg(&pg, &owner_ctx, &new_id, &signed_id).await;
+
+    pg.pool().close().await;
+    drop(pg);
+}
+
+async fn assert_p0_http_resolve_and_recall_pg(
+    pg: &std::sync::Arc<ai_memory::store::postgres::PostgresStore>,
+    owner_ctx: &ai_memory::store::CallerContext,
+    new_id: &str,
+    signed_id: &str,
+) {
+    use ai_memory::store::MemoryStoreCore as _;
+    use std::sync::Arc;
+
+    let scratch_sqlite = db::open(Path::new(":memory:")).expect("scratch sqlite");
+    let db_arc: ai_memory::handlers::Db = Arc::new(tokio::sync::Mutex::new((
+        scratch_sqlite,
+        PathBuf::from(":memory:"),
+        ai_memory::config::ResolvedTtl::default(),
+        true,
+    )));
+    let store_dyn: Arc<dyn ai_memory::store::MemoryStore> =
+        Arc::clone(pg) as Arc<dyn ai_memory::store::MemoryStore>;
+    let agent_key = "p0-agent-http-key-0123456789abcdef";
+    let enrolled = Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::default());
+    enrolled.mutate(|m| {
+        *m = std::collections::HashMap::from([(
+            ai_memory::handlers::identity_binding::api_key_sha256_hex(agent_key),
+            "ai:p0-agent".to_string(),
+        )]);
+    });
+    ai_memory::handlers::admin_role::mark_request_authn_configured(true);
+    let app_state = ai_memory::handlers::AppState {
+        db: db_arc,
+        resolved_ttl: Arc::new(ai_memory::config::ResolvedTtl::default()),
+        embedder: Arc::new(None),
+        vector_index: Arc::new(tokio::sync::RwLock::new(None)),
+        federation: Arc::new(None),
+        tier_config: Arc::new(ai_memory::config::FeatureTier::Keyword.config()),
+        scoring: Arc::new(ai_memory::config::ResolvedScoring::default()),
+        profile: Arc::new(ai_memory::profile::Profile::full()),
+        mcp_config: Arc::new(None),
+        active_keypair: Arc::new(None),
+        family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
+        storage_backend: ai_memory::handlers::StorageBackend::Postgres,
+        store: store_dyn,
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
+        auto_tag_model: Arc::new(None),
+        llm_call_timeout: std::time::Duration::from_secs(30),
+        replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
+        verify_require_nonce: false,
+        federation_nonce_cache: Arc::new(
+            ai_memory::identity::replay::FederationNonceCache::default(),
+        ),
+        autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
+        recall_obs_queue: None,
+        recall_scope: Arc::new(None),
+        deferred_audit_queue: Arc::new(None),
+        admin_agent_ids: Arc::new(vec!["ai:p0-admin".to_string()]),
+        rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
+        runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
+        max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: Arc::clone(&enrolled),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::Enforce,
+    };
+    let api_key_state = ai_memory::handlers::ApiKeyState {
+        key: Some("p0-shared-key-0123456789abcdef".to_string()),
+        mtls_enforced: false,
+        enrolled_agent_keys: enrolled,
+        identity_mode: ai_memory::config::HttpIdentityMode::Enforce,
+        ..Default::default()
+    };
+    let router = ai_memory::build_router(api_key_state, app_state);
+
+    // HTTP POST /api/v1/memories/resolve on PG
+    let http_loser = pg
+        .store(
+            owner_ctx,
+            &make_mem("ns/p0", "http-resolve-loser", "HTTP loser", "ai:p0-agent"),
+        )
+        .await
+        .expect("store http loser");
+    let http_winner = pg
+        .store(
+            owner_ctx,
+            &make_mem("ns/p0", "http-resolve-winner", "HTTP winner", "ai:p0-agent"),
+        )
+        .await
+        .expect("store http winner");
+    let (res_st, res_body) = send_http_json(
+        &router,
+        axum::http::Method::POST,
+        "/api/v1/memories/resolve",
+        agent_key,
+        Some("ai:p0-agent"),
+        json!({
+            "winner_id": http_winner,
+            "loser_id": http_loser,
+            "mode": "demote"
+        }),
+    )
+    .await;
+    assert_eq!(
+        res_st,
+        axum::http::StatusCode::OK,
+        "P0-3: POST /api/v1/memories/resolve on PG must succeed: {res_body}"
+    );
+    assert_eq!(res_body["loser_demoted"], json!(true));
+
+    // P0-5 + P0-4: HTTP POST /api/v1/recall on PG enforces budget_tokens ->
+    // real `budget_dropped` + `tokens_used` + `meta`, and surfaces `falsifiers_triggered`
+    // / `needs_recheck` even in non-verbose HTTP recall!
+    let _src_ref_guard = crate::common::MultiEnvVarGuard::apply(&[(
+        ai_memory::models::ACTIVE_SOURCE_REFS_ENV,
+        Some("git:9999999"),
+    )]);
+    let (rec_st, rec_body) = send_http_json(
+        &router,
+        axum::http::Method::POST,
+        "/api/v1/recall",
+        agent_key,
+        Some("ai:p0-agent"),
+        json!({
+            "context": "claim falsifier",
+            "namespace": "ns/p0",
+            "limit": 10
+        }),
+    )
+    .await;
+    assert_eq!(
+        rec_st,
+        axum::http::StatusCode::OK,
+        "PG recall ok: {rec_body}"
+    );
+    let rec_mems = rec_body["memories"].as_array().expect("PG memories");
+    assert!(
+        rec_mems
+            .iter()
+            .any(|m| m["id"].as_str() == Some(new_id) && m["needs_recheck"] == json!(true)),
+        "P0-4: PG non-verbose HTTP recall must surface needs_recheck on stale source_ref: {rec_body}"
+    );
+    assert!(
+        rec_mems
+            .iter()
+            .any(|m| m["id"].as_str() == Some(signed_id) && m["falsifiers_triggered"] == json!(1)),
+        "P0-4: PG non-verbose HTTP recall must surface falsifiers_triggered: {rec_body}"
+    );
+
+    // Budget truncation (`budget_tokens = 1`) must actually drop rows and report
+    // real `meta.memories_dropped > 0` and `recall_coverage.omitted > 0`.
+    let (bud_st, bud_body) = send_http_json(
+        &router,
+        axum::http::Method::POST,
+        "/api/v1/recall",
+        agent_key,
+        Some("ai:p0-agent"),
+        json!({
+            "context": "claim falsifier",
+            "namespace": "ns/p0",
+            "limit": 10,
+            "budget_tokens": 1
+        }),
+    )
+    .await;
+    assert_eq!(
+        bud_st,
+        axum::http::StatusCode::OK,
+        "PG budget recall ok: {bud_body}"
+    );
+    assert!(
+        bud_body["meta"]["memories_dropped"].as_u64().unwrap_or(0) > 0,
+        "P0-5: PG HTTP recall with budget_tokens=1 must report real memories_dropped > 0: {bud_body}"
+    );
+    assert!(
+        bud_body["recall_coverage"]["omitted"].as_u64().unwrap_or(0) > 0,
+        "P0-5: PG HTTP recall_coverage.omitted must reflect budget_dropped: {bud_body}"
+    );
+
+    drop(router);
 }
