@@ -109,6 +109,58 @@ class TestGenerateCbom(unittest.TestCase):
         self.assertIn("ed25519-dalek", libs)
         self.assertIn("sha2", libs)
 
+    def test_real_cargo_lock_has_zero_untracked_crypto_crates(self) -> None:
+        resolved = generate_cbom.parse_cargo_lock_versions(generate_cbom.DEFAULT_CARGO_LOCK)
+        untracked = generate_cbom.find_untracked_crypto_crates(resolved)
+        self.assertEqual(untracked, [], f"unexpected untracked crypto crates: {untracked}")
+
+    def test_mutated_cargo_lock_untracked_crypto_crate_fails_closed(self) -> None:
+        SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
+        mutated_lock = SCRATCH_DIR / "Cargo.lock"
+        out_file = SCRATCH_DIR / "should-not-exist.cbom.json"
+        base_lock = generate_cbom.DEFAULT_CARGO_LOCK.read_text(encoding="utf-8")
+        injected = (
+            '\n[[package]]\nname = "sodiumoxide"\nversion = "0.2.7"\n'
+            '\n[[package]]\nname = "pqcrypto-kyber"\nversion = "0.8.1"\n'
+        )
+        mutated_lock.write_text(base_lock + injected, encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(SCRIPT_PATH),
+                "--cargo-lock",
+                str(mutated_lock),
+                "--verify-required",
+                "--output",
+                str(out_file),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0, "untracked crypto crate must fail closed")
+        self.assertIn("sodiumoxide", proc.stderr)
+        self.assertIn("pqcrypto-kyber", proc.stderr)
+        self.assertFalse(out_file.exists(), "must not emit CBOM when fail-closed gate trips")
+
+    def test_rejects_tmpfs_output_path(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(SCRIPT_PATH),
+                "--output",
+                "/tmp/cbom-forbidden-10521.json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0, "/tmp output path must be refused fail-closed")
+        self.assertIn("forbidden tmpfs/tmp root", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
