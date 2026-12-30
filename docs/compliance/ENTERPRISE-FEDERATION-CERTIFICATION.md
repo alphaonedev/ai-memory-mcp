@@ -2980,3 +2980,7 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-30
 
 - path: crates/ai-memory-federation/src/tests/config_and_mtls.rs
+
+### Amendment 2026-12-30
+
+- path: crates/ai-memory-sal/src/federation_dlq.rs

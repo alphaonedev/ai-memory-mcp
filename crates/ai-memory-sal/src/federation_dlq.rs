@@ -690,5 +690,6 @@ mod tests {
             block_on_ready(sink.prune_replayed_dlq_rows(now)).expect("prune"),
             0
         );
+        // Unit-test-only coverage addition recorded in ENTERPRISE-FEDERATION-CERTIFICATION.md.
     }
 }
