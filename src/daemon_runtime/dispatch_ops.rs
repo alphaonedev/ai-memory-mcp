@@ -272,6 +272,26 @@ pub(super) async fn dispatch_ops_command(
                 code => std::process::exit(code),
             }
         }
+        Command::Witness(a) => {
+            let stdout = std::io::stdout();
+            let stderr = std::io::stderr();
+            let mut so = stdout;
+            let mut se = stderr;
+            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
+            let r = cli::witness::dispatch(
+                &db_path,
+                &a,
+                cli_agent_id.as_deref(),
+                j,
+                app_config,
+                audit_pubkey,
+                &mut out,
+            );
+            match r.await? {
+                0 => Ok(()),
+                code => std::process::exit(code),
+            }
+        }
         Command::VerifyAuditTrail(a) => {
             // v1.0.0 pg-parity PR-B — routes to the postgres twin when
             // `--store-url` (or the #1927 non-argv channel) resolves to a

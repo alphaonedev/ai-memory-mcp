@@ -37,6 +37,7 @@ use crate::cli::verify_signed_events::VerifySignedEventsChainArgs;
 use crate::cli::wake_hub::WakeHubArgs;
 use crate::cli::wake_listen::WakeListenArgs;
 use crate::cli::watch::WatchArgs;
+use crate::cli::witness::WitnessArgs;
 use crate::cli::wrap::WrapArgs;
 
 #[cfg(feature = "bench-cli")]
@@ -693,4 +694,7 @@ pub enum Command {
     /// v1.1.0 (#10837) — Operator Identity Bootstrap & 1-command hardened preset
     /// initialization (`ai-memory init --preset workstation|team|enterprise-fed`).
     Init(crate::cli::init::InitArgs),
+    /// v1.1.0 #10841 — off-box scheduled witness push & verification
+    /// (`witness push` / `witness verify`) for Tier 1 / Tier 2 workstations.
+    Witness(WitnessArgs),
 }

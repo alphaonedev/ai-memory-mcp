@@ -1077,6 +1077,45 @@ impl ai_memory_sal::MemoryStoreCoordination for PostgresStore {
             .await
     }
 
+    async fn compaction_anchor_create(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+        title: &str,
+        input: &ai_memory_core::models::compaction_anchor::CompactionSnapshotInput,
+        keypair: Option<&ai_memory_security::identity::keypair::AgentKeypair>,
+    ) -> StoreResult<ai_memory_core::models::compaction_anchor::CompactionAnchorCreated> {
+        self.compaction_anchor_create_inner(ctx, namespace, title, input, keypair)
+            .await
+    }
+
+    async fn compaction_anchor_verify(
+        &self,
+        ctx: &CallerContext,
+        anchor_id: &str,
+        caller: Option<&str>,
+        expected_pubkey: Option<&[u8; 32]>,
+        require_offbox_witness: bool,
+    ) -> StoreResult<ai_memory_core::models::compaction_anchor::ContinuityVerificationReport> {
+        self.compaction_anchor_verify_inner(
+            ctx,
+            anchor_id,
+            caller,
+            expected_pubkey,
+            require_offbox_witness,
+        )
+        .await
+    }
+
+    async fn read_witness_db_snapshot(
+        &self,
+        anchored_seq: Option<i64>,
+        audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+    ) -> StoreResult<ai_memory_security::signed_events::witness_push::WitnessDbSnapshot> {
+        self.read_witness_db_snapshot_inner(anchored_seq, audit_pubkey)
+            .await
+    }
+
     async fn routine_create(
         &self,
         _ctx: &CallerContext,

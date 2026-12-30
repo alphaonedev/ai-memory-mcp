@@ -77,6 +77,7 @@ mod pubkey_history;
 // it rolled the whole transaction back for, and must never grow a `23505`
 // arm. The two funnels answer different questions and stay separate.
 mod chain_append;
+mod compaction_anchor;
 mod legacy_cutoff_10074; // #10074 pg cutoff resolver + mint (qual_10 budget)
 // v1.0.0 #3520 — the shared bounded-retry funnel for a transaction PostgreSQL
 // aborted as a concurrency victim (40P01 / 40001). Own module for the same

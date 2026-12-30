@@ -708,4 +708,49 @@ pub trait MemoryStoreCoordination: Send + Sync {
             capability: "SUBSCRIPTION_DLQ".to_string(),
         })
     }
+
+    /// `#10842` — create a signed, immediately-resolved lossless chat-compaction
+    /// snapshot anchor in the `checkpoints` table (zero schema migration),
+    /// fingerprinting referenced memories and the current `signed_events` head.
+    async fn compaction_anchor_create(
+        &self,
+        _ctx: &CallerContext,
+        _namespace: &str,
+        _title: &str,
+        _input: &crate::models::compaction_anchor::CompactionSnapshotInput,
+        _keypair: Option<&ai_memory_security::identity::keypair::AgentKeypair>,
+    ) -> StoreResult<crate::models::compaction_anchor::CompactionAnchorCreated> {
+        Err(StoreError::UnsupportedCapability {
+            capability: CAP_CHECKPOINTS.to_string(),
+        })
+    }
+
+    /// `#10842` — deterministically verify a compaction snapshot anchor against
+    /// live substrate state (`memories`, `memory_links`, `forget_tombstones`,
+    /// `signed_events`), returning the formal 4-way continuity verdict.
+    async fn compaction_anchor_verify(
+        &self,
+        _ctx: &CallerContext,
+        _anchor_id: &str,
+        _caller: Option<&str>,
+        _expected_pubkey: Option<&[u8; 32]>,
+        _require_offbox_witness: bool,
+    ) -> StoreResult<crate::models::compaction_anchor::ContinuityVerificationReport> {
+        Err(StoreError::UnsupportedCapability {
+            capability: CAP_CHECKPOINTS.to_string(),
+        })
+    }
+
+    /// `#10841` — read live `signed_events` head, genesis `db_id`, chain
+    /// verification status, and optional historical row hash at `anchored_seq`
+    /// for off-box witness push & verification.
+    async fn read_witness_db_snapshot(
+        &self,
+        _anchored_seq: Option<i64>,
+        _audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+    ) -> StoreResult<ai_memory_security::signed_events::witness_push::WitnessDbSnapshot> {
+        Err(StoreError::UnsupportedCapability {
+            capability: CAP_CHECKPOINTS.to_string(),
+        })
+    }
 }

@@ -200,6 +200,7 @@ mod key_ring;
 mod row_signature;
 mod verdicts;
 mod witness_emit;
+pub mod witness_push;
 
 pub use audit_trail::{
     AuditTrailReport, SignatureCheck, compute_signature_verdict, verify_audit_trail,
@@ -209,7 +210,8 @@ pub use canonical::{
     canonical_chain_bytes, canonical_chain_bytes_v2, chain_digest_with_alg,
     chain_hash_tagged_with_alg, chain_hash_v2_enabled, compute_cause_hash,
     daemon_row_signing_input, daemon_row_signing_input_v2, db_id_from_genesis_parts, genesis_db_id,
-    parse_chain_hash_tagged, payload_hash, with_daemon_signature,
+    parse_chain_hash_tagged, payload_hash, read_chain_head, recompute_signed_row_hashes_at,
+    with_daemon_signature,
 };
 pub use canonical::{SIGNED_EVENTS_TRACE_TARGET, hex_lower, signing_input_bytes};
 pub use chain_verify::{
@@ -246,7 +248,7 @@ pub use verdicts::{
 };
 pub use witness_emit::{force_emit_audit_head_witness, try_force_emit_audit_head_witness};
 
-use canonical::{read_chain_head, row_to_event};
+use canonical::row_to_event;
 use witness_emit::maybe_emit_audit_head_witness;
 
 /// v0.9.0 G13 (#1828) + v1.0.0 #1949 — the `identity.lineage.*` witness

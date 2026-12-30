@@ -621,6 +621,7 @@ const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
         | Command::ReflectionOrigin(_)
         | Command::QuotaStatus(_)
         | Command::Cost(_)
+        | Command::Witness(_)
         | Command::Features => false,
         #[cfg(feature = "sal")]
         Command::Migrate(_) | Command::SchemaInit(_) => false,
@@ -668,6 +669,10 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         Command::Cost(a) => a.store_url.as_deref(),
         Command::VerifyAuditTrail(a) => a.store_url.as_deref(),
         Command::VerifySignedEventsChain(a) => a.store_url.as_deref(),
+        Command::Witness(a) => match &a.action {
+            crate::cli::witness::WitnessAction::Push(p) => p.store_url.as_deref(),
+            crate::cli::witness::WitnessAction::Verify(v) => v.store_url.as_deref(),
+        },
         Command::Audit(a) => match &a.action {
             crate::cli::audit::AuditAction::VerifyRows(v) => v.store_url.as_deref(),
             crate::cli::audit::AuditAction::BootstrapNode(b) => b.store_url.as_deref(),

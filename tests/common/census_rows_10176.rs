@@ -153,7 +153,7 @@ pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[
     ("src/daemon_runtime/boot_env.rs", 36, R_TOK_NAME),
     ("src/daemon_runtime/cli_command.rs", 7, R_TOK_NAME),
     ("src/daemon_runtime/dispatch_core.rs", 103, R_TOK_NAME),
-    ("src/daemon_runtime/dispatch_ops.rs", 127, R_TOK_NAME),
+    ("src/daemon_runtime/dispatch_ops.rs", 128, R_TOK_NAME),
     ("src/daemon_runtime/security_posture_tests.rs", 8, R_TOK_NAME),
     ("src/daemon_runtime/store_binding.rs", 2, R_TOK_NAME),
     ("src/daemon_runtime_10292_tests.rs", 1, R_TOK_LIBC),

@@ -837,7 +837,10 @@ fn boot_key_setup(cmd: &daemon_runtime::Command) -> BootKeySetup {
     {
         return BootKeySetup::Skip;
     }
-    if is_key_provisioning_verb(cmd) || is_anchor_reading_verb(cmd) {
+    if is_key_provisioning_verb(cmd)
+        || is_anchor_reading_verb(cmd)
+        || matches!(cmd, daemon_runtime::Command::Witness(_))
+    {
         BootKeySetup::LoadOnly
     } else {
         BootKeySetup::Ensure
@@ -910,6 +913,7 @@ fn ledger_writer(cmd: &daemon_runtime::Command) -> bool {
                 | daemon_runtime::Command::VerifySignedEventsChain(_)
                 | daemon_runtime::Command::VerifyAuditTrail(_)
                 | daemon_runtime::Command::VerifyForensicBundle(_)
+                | daemon_runtime::Command::Witness(_)
         ))
 }
 
@@ -1315,6 +1319,7 @@ mod tests {
         ("reflection-origin", false),
         ("quota-status", false),
         ("features", false),
+        ("witness", false),
     ];
 
     /// Verbs that exist only behind the `sal` feature.
@@ -1372,6 +1377,7 @@ mod tests {
                 "sqlite:///y.db",
             ],
         ),
+        ("witness", &["witness", "push", "--sink-file", "x.jsonl"]),
     ];
 
     fn parse_verb(sub: &clap::Command) -> Option<daemon_runtime::Command> {

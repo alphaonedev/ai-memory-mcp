@@ -58,7 +58,7 @@ pub use ack_barrier::{
 
 mod chain;
 mod constants;
-mod forensic_io;
+pub(crate) mod forensic_io;
 mod integrity;
 mod keys;
 mod payload;
@@ -97,6 +97,16 @@ pub use self::constants::{
 pub(crate) use self::forensic_io::align_to_line_end;
 pub use self::forensic_io::env_flag_enabled;
 use self::forensic_io::{list_forensic_files, open_forensic_file_for_read};
+
+/// Open `path` read-only with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, refusing
+/// symlinks, non-regular files, and multi-hardlink files.
+///
+/// # Errors
+/// Returns an `io::Error` if `path` cannot be opened, is a symlink/FIFO/directory,
+/// or has more than one hard link.
+pub fn open_regular_file_nofollow_read(path: &Path) -> std::io::Result<std::fs::File> {
+    open_forensic_file_for_read(path)
+}
 pub use self::integrity::{
     IntegrityRow, LEGACY_CUTOFF_ANCHOR_KIND, LegacyCutoffAnchor, LegacyCutoffAnchorDefect,
     legacy_cutoff_anchor,

@@ -21,6 +21,7 @@ use crate::identity::keypair::AgentKeypair;
 use crate::models::{Checkpoint, CheckpointState, ConditionType};
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub mod compaction;
 pub mod reserved_kind;
 
 /// Canonical checkpoint-resolution attestation helpers (re-exported from L1

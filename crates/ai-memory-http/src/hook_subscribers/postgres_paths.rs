@@ -659,6 +659,7 @@ pub(super) async fn session_start_pg(
     namespace: Option<&str>,
     limit: Option<u64>,
     body_agent_id: Option<&str>,
+    restore_anchor_id: Option<&str>,
     caller: &str,
     bind_ctx: &crate::store::CallerContext,
 ) -> axum::response::Response {
@@ -857,6 +858,26 @@ pub(super) async fn session_start_pg(
                 && !checkpoints.is_empty()
             {
                 v["open_checkpoints"] = json!(checkpoints);
+            }
+            if let Some(raw_anchor_id) = restore_anchor_id {
+                let anchor_id = raw_anchor_id.trim();
+                if anchor_id.is_empty() {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": "restore_anchor_id must not be empty"})),
+                    )
+                        .into_response();
+                }
+                match app
+                    .store
+                    .compaction_anchor_verify(&ctx, anchor_id, Some(caller), None, false)
+                    .await
+                {
+                    Ok(report) => {
+                        v["compaction_restore"] = json!(report);
+                    }
+                    Err(e) => return store_err_to_response(e),
+                }
             }
             (StatusCode::OK, Json(v)).into_response()
         }

@@ -887,22 +887,12 @@ pub async fn session_start(
     if let Some(l) = body.limit {
         params["limit"] = json!(l);
     }
+    if let Some(ref anchor_id) = body.restore_anchor_id {
+        params[crate::mcp::param_names::RESTORE_ANCHOR_ID] = json!(anchor_id);
+    }
     // PR 9390 H1 — under Enforce the acting principal is the funnel's.
     let caller = funnel_caller.unwrap_or(caller);
 
-    // FBL-09 (v1.0.0 pre-ship 3x7) — serve session_start context from the
-    // CONFIGURED store on a postgres-backed daemon. Pre-fix this handler
-    // locked the LOCAL sqlite `app.db` and ran `mcp::handle_session_start`
-    // against it on EVERY backend, so a postgres-fleet agent booting via
-    // HTTP got recent-memory context from the (empty/unrelated) local
-    // sqlite file — silently hiding the fleet's real corpus. Route the
-    // recent-memory list + the `scope=private` visibility post-filter
-    // through the SAL trait (`app.store.list`), matching the postgres
-    // `list_memories` precedent. (The sqlite decorator enrichment +
-    // namespace-standard injection are rusqlite-conn-bound; their absence
-    // on postgres is consistent with the existing postgres `list_memories`
-    // path, which likewise serves plain rows — tracked as the follow-up
-    // parity item, not a wrong-backend data defect.)
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         let bind_ctx = http_internal_standard_lookup_ctx();
@@ -911,6 +901,7 @@ pub async fn session_start(
             body.namespace.as_deref(),
             body.limit,
             body.agent_id.as_deref(),
+            body.restore_anchor_id.as_deref(),
             &caller,
             &bind_ctx,
         )

@@ -536,7 +536,7 @@ pub fn daemon_row_signing_input_v2(event: &SignedEvent) -> Vec<u8> {
 /// function returns a clear error and emits `tracing::error!` so an
 /// operator can run `ai-memory migrate` (or invoke
 /// `migrate_v34_backfill_chain` directly) to repair the chain.
-pub(super) fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
+pub fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
     // COR-9 diagnostic: hard-fail on NULL-sequence rows so a
     // partially-migrated DB never silently produces a duplicate
     // sequence. The v34 backfill is idempotent — operators recovering
@@ -626,7 +626,7 @@ pub(super) fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
 /// (`SHA-256(canonical_chain_bytes_v2(row))`) and legacy v1 hash
 /// (`SHA-256(canonical_chain_bytes(row))`) as lowercase hex for the surviving
 /// `signed_events` row at `sequence`, or `None` when absent.
-pub(super) fn recompute_signed_row_hashes_at(
+pub fn recompute_signed_row_hashes_at(
     conn: &Connection,
     sequence: i64,
 ) -> Result<Option<(String, String)>> {

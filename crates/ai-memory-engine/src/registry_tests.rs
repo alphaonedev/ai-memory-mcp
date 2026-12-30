@@ -463,6 +463,7 @@ mod d1_6_987_tests {
         ("memory_archive_purge", &["agent_id", "as_admin"]),
         ("memory_atomise", &["agent_id"]),
         ("memory_check_agent_action", &["kind_inner"]),
+        ("memory_checkpoint_create", &["compaction_snapshot"]),
         ("memory_checkpoint_resolve", &["resolved_at", "signature"]),
         ("memory_delete", &["agent_id"]),
         ("memory_deref", &["agent_id"]),
@@ -493,7 +494,7 @@ mod d1_6_987_tests {
         ("memory_routine_run", &["id"]),
         ("memory_routine_status", &["id"]),
         ("memory_search", &["source_uri"]),
-        ("memory_session_start", &["agent_id"]),
+        ("memory_session_start", &["agent_id", "restore_anchor_id"]),
         ("memory_skill_get", &["agent_id"]),
         ("memory_skill_promote_from_reflection", &["agent_id"]),
         ("memory_skill_register", &["agent_id"]),
@@ -599,6 +600,8 @@ mod d1_6_987_tests {
         // #3382: restore preserves original_expires_at; it never cleared expiry.
         "memory_archive_restore",
         "memory_calibrate_confidence",
+        // #10842: docs now name the optional compaction_snapshot lossless anchor path.
+        "memory_checkpoint_create",
         // 2026-09-09 (#3380): tombstoned sources retain derived_from links;
         // the former metadata-only provenance claim was false.
         "memory_consolidate",

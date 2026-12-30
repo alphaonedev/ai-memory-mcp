@@ -10,7 +10,7 @@ fbe2f5e766c42769e75aa182c50e982b89dd006a06a5d0dcf56b9d8b5b116b8a  ## Reproducing
 73f07ba1cdc43d94b36e3ee4141913e178feaf80a622f2927be825a3708373e1  ## Architecture
 c419aae191039769c384766c9c6f2c9513eeff7faf5d01f6ecd339ac11bae5f5  ## Adding New Functionality
 9b92321c53d0efe15cb34cdb952ec476058a881b6bdbd1b55582edf60a3892df  ## Code Style
-b72c53710e84bc09f9befeaeb4d410aae3f6640fa849f1dbe2c7c1781f95e014  ## Prime directive (operator-set, 2026-05-17)
+295c7b08d7c07b2bc5eb4203e02fd4b5c6f3a8a077b62d958015dc32332a3e14  ## Prime directive (operator-set, 2026-05-17)
 2ee348fe4f938fcc4c596dc247a62b7f1e65a0d54af96c473c7fb5fc02e9169f  ## Crossroads decision protocol — 1x3 adversarial vote with a threshold (operator-set 2026-06-18, slimmed 2026-10-10)
 b96fb1a5548a92acc32d77668f33884ecdb636e6e2bbfa0af7c0040924704cb8  ## v0.7.0 release gate (operator-set 2026-05-17 pm-v5)
 76d73d2153d0ad4235f4067a56d9e1aea9f37c173dc220c06271f101a1584477  ## Sole-authority operator + no-external-code-injection (operator-set 2026-05-25)

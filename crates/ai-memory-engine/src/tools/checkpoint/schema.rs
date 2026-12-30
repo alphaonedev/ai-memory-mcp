@@ -38,6 +38,13 @@ pub struct CheckpointCreateRequest {
     /// Arbitrary JSON metadata. Defaults to `{}`.
     #[serde(default)]
     pub metadata: Value,
+
+    /// Optional lossless chat-compaction snapshot payload (`#10842`). When set,
+    /// creates an immediately-resolved, Ed25519-signed compaction snapshot
+    /// anchor (`anchor_id`) capturing `session_id`, `exact_ids`, `paths`,
+    /// `decisions`, `approvals`, `active_limits`, and `open_obligations`.
+    #[serde(default)]
+    pub compaction_snapshot: Option<Value>,
 }
 
 /// v0.8.0 Pillar 1 (#1709) — request body for `memory_checkpoint_resolve`.
@@ -115,7 +122,7 @@ impl McpTool for CheckpointCreateTool {
         "Create a pending attested-checkpoint coordination gate (#1709)."
     }
     fn docs() -> &'static str {
-        "Pillar 1 (#1709): create a checkpoint in the pending state, gated on an external condition."
+        "Pillar 1 (#1709): create a checkpoint in the pending state, gated on an external condition. When compaction_snapshot (#10842) is supplied, creates an immediately-resolved, signed lossless chat-compaction anchor (anchor_id) with fingerprinted memory digests and signed_events head."
     }
     fn input_schema() -> Value {
         crate::tool_schema::input_schema_for::<CheckpointCreateRequest>()
