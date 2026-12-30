@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {
+      "corpus_sha256": "7b51a8cf0f9692b249ba1dff2390e27eaf468f39ac6d74dc5e44b1477e417888",
+      "entry_sha256": "0245bedadd8a34febe381b16089d89f534f4c99e0e894540d811dbaee8cd3ca2",
+      "event": "preregistration_freeze",
+      "note": "Preregistered MemTrapBench v1.0.0 taxonomy (5 classes) and frozen held-out corpus (30 cases: 20 traps + 10 benign controls) committed prior to any tuning or evaluation run (#3570).",
+      "prev_entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "reselected_after_loss": false,
+      "seq": 1,
+      "taxonomy_sha256": "29ce73c603ba5aa3ed58460ac44c2fa3b12058c4275b09d00882f5c1cbb38379",
+      "timestamp_utc": "2026-12-30T00:00:00Z"
+    }
+  ],
+  "issue": "#3570",
+  "policy": "append_only_no_reselection_after_loss",
+  "schema_version": "1.0.0"
+}

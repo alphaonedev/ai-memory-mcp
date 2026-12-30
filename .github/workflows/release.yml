@@ -278,6 +278,11 @@ jobs:
       - name: Build-script ledger gate self-test (#2635)
         run: python3 -I scripts/check-build-script-vetting.py --self-test
 
+      - name: CycloneDX 1.6 CBOM fail-closed gate (#10521)
+        # Fail-closed: blocks release if Cargo.lock introduces any untracked
+        # cryptographic crate or omits a required CNSA 2.0 / legacy primitive.
+        run: python3 -I scripts/ci/generate_cbom.py --verify-required --output "$RUNNER_TEMP/ai-memory.cbom.json"
+
   # --------------------------------------------------------------------
   # Cross-platform binary builds + GitHub Release page.
   # 4 targets: linux x86_64 + aarch64, macOS x86_64 + aarch64.

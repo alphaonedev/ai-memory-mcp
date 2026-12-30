@@ -925,12 +925,12 @@ footer.site-foot a { color: var(--text-muted); }
      ============================================================= -->
 <div class="stats-strip">
   <div class="container" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:1.5rem;">
-    <div class="stat-item"><span class="stat-num">106</span><span class="stat-label">MCP tools (--profile full)</span></div>
+    <div class="stat-item"><span class="stat-num">107</span><span class="stat-label">MCP tools (--profile full; 8 at core)</span></div>
     <div class="stat-item"><span class="stat-num">118</span><span class="stat-label">HTTP routes (104 unique paths)</span></div>
-    <div class="stat-item"><span class="stat-num">99 / 101</span><span class="stat-label">CLI commands (default / sal)</span></div>
+    <div class="stat-item"><span class="stat-num">102 / 104</span><span class="stat-label">CLI commands (default / sal)</span></div>
     <div class="stat-item"><span class="stat-num">5</span><span class="stat-label">Platforms (macOS·Linux·Windows·iOS·Android)</span></div>
     <div class="stat-item"><span class="stat-num">15+</span><span class="stat-label">LLM vendors (Ollama + cloud)</span></div>
-    <div class="stat-item"><span class="stat-num">v112</span><span class="stat-label">Schema version (v1.0.5)</span></div>
+    <div class="stat-item"><span class="stat-num">v112</span><span class="stat-label">Schema version (v1.1.0)</span></div>
     <div class="stat-item"><span class="stat-num">9/10</span><span class="stat-label"><a href="compliance/nsa-csi-mcp.html">NSA CSI MCP concerns</a> structurally addressed (concern (a) is posture-conditional &mdash; H1)</span></div>
   </div>
 </div>
@@ -1304,7 +1304,7 @@ footer.site-foot a { color: var(--text-muted); }
 <section id="quality">
   <div class="container">
     <span class="eyebrow">Test Quality</span>
-    <h2>1,809 tests. Every module above 79%.</h2>
+    <h2>Continuous coverage gate: &ge;90.0% global floor.</h2>
     <p class="lede">
       The v0.6.3 coverage campaign took ai-memory from 56.7% line coverage to 93.08% across 9 waves of parallel agent work. 26 closers shipped ~1,200 net new tests over the ~30K-line Rust codebase. Full report: <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v0.6.3/audits/v063-coverage-80pct/CAMPAIGN-FINAL-METRICS.md" style="color:var(--pillar-1)">CAMPAIGN-FINAL-METRICS.md</a>
     </p>
@@ -1591,9 +1591,9 @@ footer.site-foot a { color: var(--text-muted); }
 <section id="roadmap">
   <div class="container">
     <span class="eyebrow">Roadmap</span>
-    <h2>v1.0.5 is the current release.</h2>
+    <h2>v1.1.0 is the active release train (schema v112).</h2>
     <p class="lede">
-      Public release sequence. v1.0.2 is what ships today (zero-migration drop-in Patch 2 over v1.0.1 &amp; v1.0.0 GA, schema v109). Remaining federation-maturity items (blind-replica ciphertext relay, mDNS, MVCC) are still ahead &mdash; federation replicates plaintext today (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1968">#1968</a>). No version skipping. No quiet feature drift. <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/ROADMAP.md" style="color:var(--pillar-1)">Public ROADMAP.md →</a>
+      Public release sequence. v1.1.0 advances lockstep SQLite + PostgreSQL 19.0 from schema v109 to v112 — adding PQC Phases 1&ndash;4 (ML-KEM-1024, ML-DSA-87, CNSA 2.0 TLS, CBOM), Native A2A 1.0 SSE push &amp; JCS+JWS AgentCard, Continuity Core (#10835&ndash;#10843, #10816, #10817), and BLOB/Arrow/Evolution with M-13 anti-echo quorum (#10765/#10806). Remaining federation-maturity items (blind-replica ciphertext relay, mDNS, MVCC) remain tracked explicitly (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/1968">#1968</a>). No version skipping. No quiet feature drift. <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/ROADMAP.md" style="color:var(--pillar-1)">Public ROADMAP.md →</a>
     </p>
 
     <div class="roadmap">
@@ -2001,7 +2001,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="card p2" style="height:100%;display:flex;flex-direction:column">
           <div class="card-eyebrow" style="color:var(--pillar-2)">▸ COMPLETE SURFACE AREA</div>
           <div class="card-title">Feature Matrix</div>
-          <p class="card-body">Every MCP tool, every HTTP route, every CLI command — categorized, cross-referenced. <strong> 107 MCP tools + 118 HTTP routes (104 unique paths) + 99 CLI subcommands (101 with <code>sal</code>)</strong>. The SME's full reference.</p>
+          <p class="card-body">Every MCP tool, every HTTP route, every CLI command — categorized, cross-referenced. <strong> 107 MCP tools + 118 HTTP routes (104 unique paths) + 102 CLI subcommands (104 with <code>sal</code>)</strong>. The SME's full reference.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">feature-matrix.html →</div>
         </div>
       </a>

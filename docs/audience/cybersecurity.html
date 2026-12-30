@@ -12,7 +12,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <title>ai-memory for cybersecurity &mdash; control surface, data integrity, honest threat model</title>
-<meta name="description" content="Full-spectrum security and data-integrity brief for cybersecurity experts: attestation, pure recall, three crypto legs, federation, multi-tenant reality, NSA CSI / OWASP mapping (non-endorsed), hardened posture. Cross-family audited. Not a certification claim.">
+<meta name="description" content="Full-spectrum security and data-integrity brief for cybersecurity experts on ai-memory v1.1.0: PQC Phases 1-4 (ML-KEM-1024, ML-DSA-87, CNSA 2.0 TLS, CBOM), M-13 anti-echo/Sybil quorum, JCS+JWS AgentCard, 41 asi-hard knobs, attestation, pure recall, three crypto legs, federation, NSA CSI / OWASP mapping (non-endorsed).">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/audience/cybersecurity.html">
 <meta name="theme-color" content="#0c0b08">
 <style>
@@ -254,13 +254,13 @@ footer a{color:var(--muted)}
     <div class="leg">
       <div class="n">LEG 1</div>
       <h4>Client ↔ daemon</h4>
-      <p>TLS-only daemon HTTPS everywhere at v1.0.0 (<code>#3705</code>; plaintext HTTP listeners refused unconditionally, loopback included), optional mTLS allowlist, API-key auth (keyless non-loopback refused), and default-required HTTP write attestation (<code>#1985</code>).</p>
-      <span class="st yes">YES · TLS-ONLY DEFAULT</span>
+      <p>TLS-only daemon HTTPS everywhere (<code>#3705</code>; plaintext HTTP listeners refused unconditionally, loopback included), v1.1.0 PQ TLS profiles (<code>aws-lc-rs</code>, <code>[tls].profile = "cnsa2"</code>, SHA-384 pins), optional mTLS allowlist, API-key auth (keyless non-loopback refused), default-required HTTP write attestation (<code>#1985</code>), and <code>[security].require_agent_attestation</code> (<code>#10836</code>).</p>
+      <span class="st yes">YES · TLS-ONLY + PQC CNSA 2.0</span>
     </div>
     <div class="leg l2">
       <div class="n">LEG 2</div>
       <h4>Federation peer ↔ peer</h4>
-      <p>Envelope signature, nonce anti-replay, peer enrollment, write/signal/transition/checkpoint attestation. Strict defaults on v1.0.0-line.</p>
+      <p>Envelope signature (Ed25519 + v1.1.0 ML-DSA-87 PQC), Envelope v3 (ML-KEM-1024 + AES-256-GCM), nonce anti-replay, peer enrollment, M-13 anti-echo/Sybil quorum, JCS+JWS AgentCard verification, and <strong>41/41 <code>asi-hard</code></strong> pinned knobs.</p>
       <span class="st yes">YES · STRONG DEFAULTS</span>
     </div>
     <div class="leg l3">

@@ -11,14 +11,14 @@ layout: doc
 2. **CLI tool** -- direct SQLite operations for store, recall, search, list, etc. (completely AI-agnostic)
 3. **HTTP daemon** -- an Axum web server exposing the same operations as a REST API with 118 route registrations / 104 unique URL paths (completely AI-agnostic)
 
-**Key architectural features:** No memory content in context until recall (the MCP tool schemas still cost a fixed per-request `tools/list` budget), TOON compact default response format (79% smaller than JSON), MCP prompts capability (`recall-first` behavioral rules + `memory-workflow` reference card), 4 feature tiers with optional local LLMs via Ollama, true dedup on title+namespace, 6-factor recall scoring with score field in responses.
+**Key architectural features:** No memory content in context until recall (the MCP tool schemas still cost a fixed per-request `tools/list` budget), TOON compact default response format (pipe-delimited output; mechanically held `< 65%` of JSON bytes on the pinned 5-memory fixture in `crates/ai-memory-core/src/toon/tests.rs`), MCP prompts capability (`recall-first` behavioral rules + `memory-workflow` reference card), 4 feature tiers with optional provider-agnostic `[llm]` backends (OpenRouter, OpenAI-compatible, Anthropic, Gemini, xAI, Ollama; subject to `AI_MEMORY_INFERENCE_EGRESS`), PQC Phases 1–4 (`ML-KEM-1024`, `ML-DSA-87`, `cnsa2` TLS), Native A2A 1.0 SSE push & JCS+JWS AgentCard, M-13 anti-echo/Sybil quorum, true dedup on title+namespace, 6-factor recall scoring with score field in responses.
 
 All three interfaces share the same storage layer (`src/storage/`, exposed as the `db` alias) and validation layer (`validate.rs`). The daemon adds automatic garbage collection (every 30 minutes) and graceful shutdown with WAL checkpointing.
 
 ```
-main.rs            -- Thin CLI shim (W6 refactor); top-level Command enum now lives in daemon_runtime.rs (102 subcommands with --features sal, 102 in the default build)
+main.rs            -- Thin CLI shim (W6 refactor); top-level Command enum now lives in daemon_runtime.rs (104 subcommands with --features sal, 102 in the default build)
 daemon_runtime.rs  -- HTTP daemon `serve` bootstrap, MCP `mcp` dispatch, top-level clap Command enum
-models/            -- Data structures: Memory (30 fields at v1.0.0), MemoryLink (9 relations at v0.8.0), MemoryKind (Batman Form-6 + Goal/Plan/Step), LifecycleState (v0.8.0 Pillar-2 state machine), Citation/SourceSpan (Form-4), query types, constants
+models/            -- Data structures: Memory (32 fields at v1.1.0: +falsifiers #10835, +authority_origin #10838), MemoryLink (9 relations at v0.8.0), MemoryKind (Batman Form-6 + Goal/Plan/Step), LifecycleState (v0.8.0 Pillar-2 state machine), Citation/SourceSpan (Form-4), VerifierKind (M-13), query types, constants
 handlers/          -- HTTP request handlers split per domain (http.rs, federation_receive.rs, hook_subscribers.rs, transport.rs, plus per-surface modules: recall.rs, memories.rs, admin.rs, kg.rs, …); Axum extractors + JSON responses; error sanitization. Route-path SSOT in handlers/routes.rs (#1558 batch 4 — one const per production route path; lib.rs registers them, the postgres gate / federation receiver / doctor match on them)
 storage/           -- sqlite SQL primitives; CRUD, FTS5, recall scoring, GC, migration (CURRENT_SCHEMA_VERSION = 112)
 store/             -- SAL `MemoryStore` trait + adapter implementations (sqlite + postgres + AGE feature gates); new DB operations land here FIRST (post-#961)

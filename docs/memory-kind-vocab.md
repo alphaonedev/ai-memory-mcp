@@ -146,7 +146,7 @@ ai-memory recall "policy on token rotation" --kind claim,decision
 ## Auto-classify pre-store hook
 
 The substrate ships a namespace-policy-gated pre-store hook
-([`auto_classify_kind`](../src/hooks/pre_store/auto_classify_kind.rs))
+([`auto_classify_kind`](../crates/ai-memory-engine/src/hooks/pre_store/auto_classify_kind.rs))
 that may rewrite a stored memory's `memory_kind` from the default
 `Observation` to a more specific Batman-taxonomy variant. Three
 policy modes, set on the namespace standard's `metadata.governance`

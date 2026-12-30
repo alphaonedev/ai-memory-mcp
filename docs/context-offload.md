@@ -42,7 +42,7 @@ canonical_cbor` (the H2 link signer).
 ### MCP tools
 
 The engine is reachable over MCP via two `Family::Power` tools
-(v0.7.0 #986 D1.5, [`src/mcp/tools/offload.rs`](../src/mcp/tools/offload.rs)):
+(v0.7.0 #986 D1.5, [`src/mcp/tools/offload.rs`](../crates/ai-memory-engine/src/tools/offload.rs)):
 
 - `memory_offload(content, namespace?, ttl_seconds?)` — stores
   verbatim content and returns `{ ref_id, content_sha256, stored_at }`.

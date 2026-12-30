@@ -88,7 +88,7 @@ material, #3709, uses `rcgen`/`x509-parser` in `src/tls_bootstrap.rs`, a
 separate concern that never issues or trusts peer identity). The full design rationale is recorded in
 ADR-001 ("Federation identity at scale" — a design-cycle artifact;
 the shipped decisions are mirrored in the module docs under
-[`src/federation/identity/`](../src/federation/identity/)).
+[`src/federation/identity/`](../crates/ai-memory-federation/src/identity/)).
 
 ---
 
@@ -108,7 +108,7 @@ the shipped decisions are mirrored in the module docs under
 
 All public types live under `ai_memory::federation::identity::*` and are
 exercised end-to-end through the public crate API by
-[`tests/federation_identity_e2e.rs`](../tests/federation_identity_e2e.rs).
+[`tests/federation_identity_e2e.rs`](../tests/it_sqlite_federation/federation_identity_e2e.rs).
 
 ---
 
@@ -525,7 +525,7 @@ every renewal tick):
 
 Credential renewals are also recorded on the existing
 `signed_events` audit chain as `federation.credential_renewed` rows
-([`src/federation/identity/renewal.rs`](../src/federation/identity/renewal.rs);
+([`src/federation/identity/renewal.rs`](../crates/ai-memory-federation/src/identity/renewal.rs);
 issuance happens issuer-side and revocation is "stop renewing", so
 the renewal event is the in-tree lifecycle record). Verify with
 `ai-memory verify-signed-events-chain`; see
@@ -536,7 +536,7 @@ the renewal event is the in-tree lifecycle record). Verify with
 ## 8. Negative paths (what gets rejected, and why)
 
 These are the load-bearing checks, each pinned end-to-end in
-[`tests/federation_identity_e2e.rs`](../tests/federation_identity_e2e.rs):
+[`tests/federation_identity_e2e.rs`](../tests/it_sqlite_federation/federation_identity_e2e.rs):
 
 | Rejection | Error | Cause |
 |---|---|---|
@@ -665,10 +665,10 @@ mechanism) differs, and each has a supported path above.
 
 ## 11. Cross-references
 
-- ADR-001 — Federation identity at scale (design-cycle artifact; the shipped decisions are mirrored in the [`src/federation/identity/`](../src/federation/identity/) module docs).
+- ADR-001 — Federation identity at scale (design-cycle artifact; the shipped decisions are mirrored in the [`src/federation/identity/`](../crates/ai-memory-federation/src/identity/) module docs).
 - [Federation hardening (mTLS + X-API-Key + peer attestation)](federation.html) — the transport/identity layer beneath this one.
 - [Signed-events V-4 audit chain](signed-events-v4.html) — records issue/renew/revoke + verification outcomes.
-- [`tests/federation_identity_e2e.rs`](../tests/federation_identity_e2e.rs) — the public-API capstone exercising every path above.
-- Source: [`src/federation/identity/`](../src/federation/identity/) —
+- [`tests/federation_identity_e2e.rs`](../tests/it_sqlite_federation/federation_identity_e2e.rs) — the public-API capstone exercising every path above.
+- Source: [`src/federation/identity/`](../crates/ai-memory-federation/src/identity/) —
   `resolver.rs`, `credential.rs`, `issuer.rs`, `trust_bundle.rs`,
   `chain.rs`, `inventory.rs`, `renewal.rs`, `outbound.rs`, `reconcile.rs`.

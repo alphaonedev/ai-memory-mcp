@@ -161,6 +161,10 @@ THIRD_PARTY_ALLOW: dict[tuple[str, str], tuple[int, str, int]] = {
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/generate_cbom.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/check_tls_posture.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/mcp_sandbox_sweep.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/regen_a2a_proto.py", NONLITERAL % "exec"): (
         1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
     ("scripts/ci/layering_lint.py", NONLITERAL % "exec"): (

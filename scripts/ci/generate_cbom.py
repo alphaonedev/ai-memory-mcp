@@ -146,7 +146,7 @@ CYCLONEDX_SPEC_VERSION = "1.6"
 PRODUCT_NAME = "ai-memory"
 PRODUCT_VENDOR = "AlphaOne LLC"
 
-# Known crypto-bearing crates tracked from Cargo.lock.
+# Known primary crypto-bearing crates tracked as CycloneDX library components from Cargo.lock.
 TRACKED_CRYPTO_CRATES: tuple[str, ...] = (
     "aws-lc-rs",
     "aws-lc-sys",
@@ -162,6 +162,65 @@ TRACKED_CRYPTO_CRATES: tuple[str, ...] = (
     "subtle",
     "x25519-dalek",
     "zeroize",
+)
+
+# Audited transitive / supporting crypto crates currently resolved in Cargo.lock.
+# Adding ANY new crypto-bearing crate to Cargo.lock without registering it here
+# (or in TRACKED_CRYPTO_CRATES) trips the fail-closed CBOM gate (#10521).
+AUDITED_SUPPORTING_CRYPTO_CRATES: tuple[str, ...] = (
+    "aead",
+    "chacha20",
+    "cipher",
+    "crypto-common",
+    "curve25519-dalek",
+    "curve25519-dalek-derive",
+    "digest",
+    "ed25519",
+    "fiat-crypto",
+    "hyper-rustls",
+    "md-5",
+    "openssl-src",
+    "openssl-sys",
+    "pkcs1",
+    "pkcs8",
+    "poly1305",
+    "rand_chacha",
+    "rsa",
+    "rustls-pki-types",
+    "rustls-webpki",
+    "sha1",
+    "signature",
+    "spki",
+    "tokio-rustls",
+    "universal-hash",
+    "webpki-roots",
+    "x509-parser",
+    "zeroize_derive",
+)
+
+KNOWN_CRYPTO_CRATES: frozenset[str] = frozenset(TRACKED_CRYPTO_CRATES) | frozenset(
+    AUDITED_SUPPORTING_CRYPTO_CRATES
+)
+
+# Fail-closed pattern matching cryptographic crate families in Cargo.lock (#10521).
+CRYPTO_CRATE_RE = re.compile(
+    r"(?:^|[-_])(aead|aes|argon2|aws-lc|bcrypt|blake2|blake3|blowfish|boring|botan|bssl|"
+    r"camellia|cbc|chacha|cipher|crypto|cryptoki|curve25519|des|digest|dilithium|dsa|ecdh|"
+    r"ecdsa|ed25519|elliptic|falcon|gcm|gnutls|hkdf|hmac|hpke|k256|keccak|kem|kyber|"
+    r"libsodium|libssl|mbedtls|md-?5|ml-?dsa|ml-?kem|nacl|native-tls|openssl|orion|p256|"
+    r"p384|p521|pbkdf2|pkcs|poly1305|pqcrypto|rand_chacha|rand_core|rc4|ring|ripemd|rsa|"
+    r"rustcrypto|rustls|salsa20|schnorr|scrypt|secp256|sha[0-9]|signature|slh-?dsa|sodium|"
+    r"sodiumoxide|sphincs|spki|subtle|tls|twofish|universal-hash|webpki|wolfssl|x25519|"
+    r"x509|zeroize)(?:$|[-_0-9])",
+    re.IGNORECASE,
+)
+
+FORBIDDEN_TMP_PREFIXES: tuple[str, ...] = (
+    "/tmp",
+    "/var/tmp",
+    "/private/tmp",
+    "/dev/shm",
+    "/run",
 )
 
 # Verified cryptographic asset catalog mapped to actual compiled primitives.
@@ -615,6 +674,28 @@ def parse_cargo_lock_versions(lock_path: pathlib.Path) -> dict[str, list[str]]:
     return versions
 
 
+def find_untracked_crypto_crates(resolved: dict[str, list[str]]) -> list[str]:
+    """Return sorted crypto-bearing crate names in Cargo.lock absent from the audited CBOM catalog."""
+    untracked: list[str] = []
+    for crate_name in sorted(resolved):
+        if crate_name in KNOWN_CRYPTO_CRATES:
+            continue
+        if CRYPTO_CRATE_RE.search(crate_name):
+            untracked.append(crate_name)
+    return untracked
+
+
+def _reject_tmp_output(path: pathlib.Path) -> str | None:
+    """Return an error reason if output path targets /tmp or tmpfs, else None."""
+    raw = str(path)
+    resolved = str(path.resolve(strict=False))
+    for candidate in (raw, resolved):
+        for prefix in FORBIDDEN_TMP_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                return f"refused: output path under forbidden tmpfs/tmp root ({prefix}): {path}"
+    return None
+
+
 def parse_product_version(cargo_toml_path: pathlib.Path) -> str:
     """Extract workspace/root package version from Cargo.toml."""
     text = cargo_toml_path.read_text(encoding="utf-8")
@@ -754,6 +835,21 @@ def main(argv: list[str] | None = None) -> int:
         help="Verify all required CNSA 2.0 & legacy primitives are present and resolved.",
     )
     args = parser.parse_args(argv)
+
+    if args.output is not None:
+        tmp_err = _reject_tmp_output(args.output)
+        if tmp_err is not None:
+            wa.err(f"CBOM generation FAILED: {tmp_err}")
+            return 1
+
+    resolved = parse_cargo_lock_versions(args.cargo_lock)
+    untracked = find_untracked_crypto_crates(resolved)
+    if untracked:
+        wa.err(
+            "CBOM fail-closed gate FAILED (#10521): untracked crypto crate(s) in "
+            f"{args.cargo_lock}: {', '.join(untracked)}"
+        )
+        return 1
 
     cbom = build_cbom(lock_path=args.cargo_lock, cargo_toml_path=args.cargo_toml)
     if args.verify_required:

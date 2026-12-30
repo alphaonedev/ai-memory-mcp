@@ -106,8 +106,20 @@ cargo run --manifest-path tools/post-ship-converge/Cargo.toml --release -- \
 ```
 
 Skips the install + spawn steps and emits the JSON envelope with
-`dry_run: true`. Used by `tests/e2_post_ship_dry_run.rs` to keep
+`dry_run: true`. Used by `tests/it_sqlite_core/e2_post_ship_dry_run.rs` to keep
 the binary's output structure under CI guard.
+
+#### CI Prebuild Environment Variable (`AI_MEMORY_POST_SHIP_CONVERGE_BIN`, `#2500`)
+
+In CI (`.github/workflows/ci.yml`, step `Prebuild post-ship-converge (#2500)`),
+`tools/post-ship-converge` is prebuilt once outside the integration-test
+watchdog window and its absolute binary path is exported via
+`AI_MEMORY_POST_SHIP_CONVERGE_BIN`. Setting `AI_MEMORY_POST_SHIP_CONVERGE_BIN`
+to a prebuilt `ai-memory-post-ship-converge` executable lets
+`e2_post_ship_dry_run` reuse that binary instead of running a nested
+`cargo build --release` inside the test process; when unset, local runs fall
+back to building the crate in `.local-runs/e2-post-ship-dry-run/`. Never read
+by production code.
 
 ---
 

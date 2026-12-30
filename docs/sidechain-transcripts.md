@@ -10,9 +10,9 @@ auto-extraction and the L2-4 `memory_replay` union — operators get
 full per-memory reconstruction without paying token costs on every
 recall.
 
-- **Code paths:** [`src/transcripts/mod.rs`](../src/transcripts/mod.rs),
-  [`src/transcripts/replay.rs`](../src/transcripts/replay.rs),
-  [`src/transcripts/storage.rs`](../src/transcripts/storage.rs).
+- **Code paths:** [`src/transcripts/mod.rs`](../crates/ai-memory-engine/src/transcripts/mod.rs),
+  [`src/transcripts/replay.rs`](../crates/ai-memory-engine/src/transcripts/replay.rs),
+  [`src/transcripts/storage.rs`](../crates/ai-memory-engine/src/transcripts/storage.rs).
 - **Schema:**
   - [`migrations/sqlite/0016_v07_transcripts.sql`](../migrations/sqlite/0016_v07_transcripts.sql)
     — base `memory_transcripts` table (schema v21).
@@ -48,13 +48,13 @@ default_ttl_secs    = 3600            # 1 hour
 archive_grace_secs  = 300             # 5 minutes
 ```
 
-Schema: [`TranscriptsConfig`](../src/config/ttl_scoring.rs) and
-[`TranscriptNamespaceConfig`](../src/config/ttl_scoring.rs), both in
-[`src/config/ttl_scoring.rs`](../src/config/ttl_scoring.rs) (re-exported from
+Schema: [`TranscriptsConfig`](../crates/ai-memory-security/src/config/ttl_scoring.rs) and
+[`TranscriptNamespaceConfig`](../crates/ai-memory-security/src/config/ttl_scoring.rs), both in
+[`src/config/ttl_scoring.rs`](../crates/ai-memory-security/src/config/ttl_scoring.rs) (re-exported from
 [`src/config.rs`](../src/config.rs)).
 
 **Precedence** (resolved by
-[`src/config/ttl_scoring.rs::TranscriptsConfig::resolve`](../src/config/ttl_scoring.rs)):
+[`src/config/ttl_scoring.rs::TranscriptsConfig::resolve`](../crates/ai-memory-security/src/config/ttl_scoring.rs)):
 
 1. Exact match in `namespaces` (e.g. `"team/audit"`).
 2. Longest matching prefix pattern ending in `/*` (e.g. `"team/*"`
@@ -120,7 +120,7 @@ operator-tunable via the daemon config):
    CASCADE`.
 
 Implementation:
-[`sweep_transcript_lifecycle`](../src/transcripts/storage.rs).
+[`sweep_transcript_lifecycle`](../crates/ai-memory-engine/src/transcripts/storage.rs).
 The supporting partial index
 `idx_memory_transcripts_archived_at WHERE archived_at IS NOT NULL`
 keeps the prune-phase scan O(archived rows) rather than O(total
@@ -131,19 +131,19 @@ transcripts).
 `memory_replay(memory_id, depth=N)` returns the **union** of
 transcripts reachable by walking `reflects_on` edges from the target
 memory up to `depth` levels
-([`replay_transcript_union`](../src/storage/sqlite_transcripts.rs)).
+([`replay_transcript_union`](../crates/ai-memory-store-sqlite/src/storage/sqlite_transcripts.rs)).
 `depth=0` reproduces the pre-L2-4 shape (the memory's own links only);
 `depth` omitted or null walks the full chain, and a visited set stops
 cycles. Only a reflection is walked; for any other kind `depth` is ignored. The cap is the `depth` argument; the walk does not consult
 `max_reflection_depth`.
 
 Each returned entry is a
-[`ReplayEntry`](../src/storage/sqlite_transcripts.rs) with three fields:
+[`ReplayEntry`](../crates/ai-memory-store-sqlite/src/storage/sqlite_transcripts.rs) with three fields:
 `memory_id` (the memory the link was found through), `link` (the I2 link
 row, including the optional `span_start`/`span_end`) and `meta` (the
 transcript metadata: id, namespace, sizes, `created_at`). It does not
 carry the content: the blob is not loaded by the walk. The `memory_replay`
-handler ([`handle_replay`](../src/mcp/tools/replay.rs)) decompresses it
+handler ([`handle_replay`](../crates/ai-memory-engine/src/tools/replay.rs)) decompresses it
 on demand, and omits it (setting `truncated`) for transcripts over
 `REPLAY_VERBOSE_THRESHOLD_BYTES` (100 KiB) unless `verbose=true`.
 
@@ -152,7 +152,7 @@ on demand, and omits it (setting `truncated`) for transcripts over
 The v0.7.0 release/v0.7.0 branch landed
 **`TranscriptsConfig.max_decompressed_bytes`** as a config-driven
 cap (commit `26fab06`) with a default of `MAX_DECOMPRESSED_BYTES =
-16 * 1024 * 1024` (16 MiB, [`MAX_DECOMPRESSED_BYTES`](../src/models/subsystem_consts.rs)).
+16 * 1024 * 1024` (16 MiB, [`MAX_DECOMPRESSED_BYTES`](../crates/ai-memory-core/src/models/subsystem_consts.rs)).
 Prior to I1, a malicious peer could push a 1 KiB zstd payload that
 decompressed to hundreds of MiB and exhaust the daemon's memory. The
 cap is checked on every `fetch`; payloads above the cap are refused
@@ -165,19 +165,19 @@ N × `max_decompressed_bytes` of transient memory. Operators with
 legitimately larger transcripts raise the cap explicitly via the
 `[transcripts] max_decompressed_bytes` config field.
 
-Pinned by [`tests/i1_zstd_bomb.rs`](../tests/i1_zstd_bomb.rs).
+Pinned by [`tests/i1_zstd_bomb.rs`](../tests/it_pg_pool_core/i1_zstd_bomb.rs).
 
 ## Test coverage
 
-- [`tests/transcripts.rs`](../tests/transcripts.rs) — base
+- [`tests/transcripts.rs`](../tests/it_sqlite_kg_engine/transcripts.rs) — base
   read/write round-trip.
-- [`tests/transcripts/replay_test.rs`](../tests/transcripts/replay_test.rs)
+- [`tests/transcripts/replay_test.rs`](../tests/it_sqlite_kg_engine/transcripts/replay_test.rs)
   — `memory_replay` walk.
-- [`tests/transcript_extractor.rs`](../tests/transcript_extractor.rs)
+- [`tests/transcript_extractor.rs`](../tests/it_sqlite_kg_engine/transcript_extractor.rs)
   — R5 reference hook end-to-end.
-- [`tests/i4_memory_replay_authz.rs`](../tests/i4_memory_replay_authz.rs)
+- [`tests/i4_memory_replay_authz.rs`](../tests/it_sqlite_auth_identity/i4_memory_replay_authz.rs)
   — auth path for `memory_replay`.
-- [`tests/i1_zstd_bomb.rs`](../tests/i1_zstd_bomb.rs) — decompression-cap
+- [`tests/i1_zstd_bomb.rs`](../tests/it_pg_pool_core/i1_zstd_bomb.rs) — decompression-cap
   enforcement.
 
 ## Operator workflow

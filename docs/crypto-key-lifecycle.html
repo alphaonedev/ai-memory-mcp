@@ -8,8 +8,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>ai-memory &middot; Zero-Touch Crypto Key Lifecycle Management (v1.0.5 Patch 5)</title>
-<meta name="description" content="Crystal-clear, zero-touch, long-term cryptographic key lifecycle management for ai-memory v1.0.0 GA: Part A Data-at-Rest (SQLCipher, 0x03/0x05 ChaCha20-Poly1305 envelopes, mode-0700 key directory, recovery escrow, fail-closed absent-key behavior, sealed backup/restore) and Part B Data-in-Transit (zero-plaintext TLS, mTLS allowlists &amp; peer pins, PG verify-full + ECDSA P-256, Ed25519 subkey certs, dual-allowlist zero-downtime rotation).">
+<title>ai-memory &middot; Zero-Touch Crypto Key Lifecycle Management (v1.1.0 &middot; PQC Phases 1&ndash;4)</title>
+<meta name="description" content="Zero-touch cryptographic key lifecycle management for ai-memory v1.1.0 (schema v112): Part A Data-at-Rest (SQLCipher, Envelope v3 ML-KEM-1024 + AES-256-GCM, 0x03/0x05 ChaCha20-Poly1305 envelopes, [security].require_agent_attestation, off-box witness push #10841) and Part B Data-in-Transit (zero-plaintext TLS + [tls].profile cnsa2, mTLS allowlists, PG verify-full + ECDSA P-256, Ed25519/ML-DSA-87 signing, CBOM, 41 asi-hard knobs).">
 <meta name="theme-color" content="#0c0b08">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/crypto-key-lifecycle.html">
 <meta name="color-scheme" content="light dark">

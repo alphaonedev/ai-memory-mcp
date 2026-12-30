@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Cross-agent entry point for autonomous AI agents (Antigravity, Codex CLI, Claude Code, Cursor, Gemini CLI, OpenCode, and MCP clients) installing, operating, or contributing to `ai-memory` (`v1.0.2`, schema `v109`, Apache-2.0).
+Cross-agent entry point for autonomous AI agents (Antigravity, Codex CLI, Claude Code, Cursor, Gemini CLI, OpenCode, and MCP clients) installing, operating, or contributing to `ai-memory` (`v1.1.0`, schema `v112`, Apache-2.0).
 
 ## 1. Installing & Operating `ai-memory` (For Autonomous Agents)
 
@@ -8,15 +8,18 @@ Read the machine-readable playbooks first:
 
 - Quick index: [`llms.txt`](llms.txt) ([hosted](https://alphaonedev.github.io/ai-memory-mcp/llms.txt))
 - Complete single-fetch playbook: [`docs/llms-full.txt`](docs/llms-full.txt) ([hosted](https://alphaonedev.github.io/ai-memory-mcp/llms-full.txt))
+- X Grok Bot 1-minute preset playbook: [`docs/integrations/grok-bot-llms.txt`](docs/integrations/grok-bot-llms.txt) & [`docs/integrations/grok-bot.md`](docs/integrations/grok-bot.md) (`#10836`, `#10783`)
 - Agent-first setup guide: [`docs/guides/agent-first-setup.md`](docs/guides/agent-first-setup.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/agent-first-setup.html))
 - AI Agent user guide: [`docs/guides/ai-agent-user-guide.md`](docs/guides/ai-agent-user-guide.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/ai-agent-user-guide.html))
+- Epoch continuity architecture: [`docs/guides/unbounded-continuity.md`](docs/guides/unbounded-continuity.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/unbounded-continuity.html)) (`#10819`)
+- Multi-agent production case study: [`docs/case-studies/fleet-dogfood.md`](docs/case-studies/fleet-dogfood.md) (`#7253`)
 - Full-spectrum Docker guide: [`docs/guides/docker-deployment.md`](docs/guides/docker-deployment.md) ([HTML](https://alphaonedev.github.io/ai-memory-mcp/docker-deployment.html))
-- MCP registry & directory manifests: [`server.json`](server.json), [`glama.json`](glama.json)
+- MCP registry & directory manifests: [`server.json`](server.json), [`glama.json`](glama.json), [`docs/integrations/mcp-directories.md`](docs/integrations/mcp-directories.md) (`#10740`)
 
 Choose your topology:
 
-- **Track 1 — Singleton MCP (SQLite, single agent/node):** Run `ai-memory mcp --tier autonomous --profile core` (`8` advertised tools: `7` core tools + `memory_capabilities` schema discovery) or `--profile full` (`106` tools) with optional Batman-Active Mode (Forms 1–7).
-- **Track 2 — Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (clusters, swarms, hives):** Pair native PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0 (`sslmode=verify-full`, `SCRAM-SHA-256-PLUS`, `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`32/32` pinned knobs), `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`, mTLS + Ed25519 PoP attestation, Google A2A 1.0). Confirm `ai-memory doctor --posture enterprise-federation --json` exits `0` (`25/25 PASS`).
+- **Track 1 — Singleton MCP (SQLite, single agent/node):** Run `ai-memory mcp --tier autonomous --profile core` (`8` advertised entries: `7` core tools + `memory_capabilities` schema discovery) or `--profile full` (`107` advertised entries: `106` callable + `memory_capabilities`) with `[security].require_agent_attestation = true` and optional Batman-Active Mode (Forms 1–7). For `>= 2` bots on one host, use a single `ai-memory serve` HTTPS daemon.
+- **Track 2 — Enterprise Federation Full Profile + Full Security (`asi-hard`) + Batman-Active Mode (clusters, swarms, hives):** Pair native PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0 (`sslmode=verify-full`, `SCRAM-SHA-256-PLUS`, `AI_MEMORY_SECURITY_PROFILE=asi-hard` (`41/41` pinned knobs), PQC Phases 1–4 `[tls].profile = "cnsa2"` + Envelope v3 `ML-KEM-1024` + `ML-DSA-87` + CBOM, `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1`, mTLS + Ed25519 PoP attestation, Native Google A2A 1.0 SSE push `GET /api/v1/a2a/stream` + JCS+JWS AgentCard, M-13 anti-echo/Sybil quorum). Confirm `ai-memory doctor --posture enterprise-federation --json` exits `0` (`25/25 PASS`, `29` doctor sections).
 
 ### Runtime Discipline
 
