@@ -272,7 +272,7 @@ fn config_build_rejects_missing_client_cert_path() {
     };
     let msg = format!("{err}");
     assert!(
-        msg.contains("read --client-cert"),
+        msg.contains("read client cert"),
         "expected client-cert read error, got {msg:?}"
     );
 }
@@ -395,7 +395,7 @@ fn test_build_config_mtls_with_missing_files_returns_error() {
     };
     let msg = format!("{err}");
     assert!(
-        msg.contains("read --client-key"),
+        msg.contains("read client key"),
         "expected client-key read error, got {msg:?}"
     );
 }
