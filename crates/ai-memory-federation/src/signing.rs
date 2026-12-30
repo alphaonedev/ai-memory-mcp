@@ -137,6 +137,70 @@ fn body_with_nonce_bytes(body: &[u8], nonce: &str) -> Vec<u8> {
     input
 }
 
+/// `#10521` Phase 3 — sign `body || 0x00 || nonce` honoring the active
+/// `AI_MEMORY_SIGNATURE_SUITE` runtime knob:
+/// - `Ed25519Sha256` (default): classical `ed25519=<b64>` (byte-identical).
+/// - `HybridEd25519MlDsa87`: multi-value `ed25519=<b64>, mldsa87=<b64>` when
+///   `agent_id`'s ML-DSA-87 keypair is provisioned in `AI_MEMORY_KEY_DIR`.
+/// - `MlDsa87`: `mldsa87=<b64>` when `agent_id`'s ML-DSA-87 keypair is
+///   provisioned in `AI_MEMORY_KEY_DIR`.
+///
+/// Falls back to classical `ed25519=<b64>` with a WARN if a PQ suite is
+/// selected but the local agent has no persisted ML-DSA-87 private key yet.
+#[must_use]
+pub fn sign_body_with_nonce_for_active_suite(
+    ed_key: &SigningKey,
+    agent_id: Option<&str>,
+    body: &[u8],
+    nonce: &str,
+) -> String {
+    use ai_memory_security::identity::mldsa87;
+    use ai_memory_security::identity::suite::{SuiteId, active_signature_suite};
+
+    let suite = active_signature_suite();
+    if suite == SuiteId::Ed25519Sha256 {
+        return sign_body_with_nonce_header(ed_key, body, nonce);
+    }
+    let Some(aid) = agent_id.filter(|s| !s.is_empty()) else {
+        return sign_body_with_nonce_header(ed_key, body, nonce);
+    };
+    let pq_kp = crate::identity::keypair::default_key_dir()
+        .ok()
+        .and_then(|dir| mldsa87::load(aid, &dir).ok())
+        .filter(mldsa87::MlDsa87Keypair::can_sign);
+    let Some(pq_kp) = pq_kp else {
+        tracing::warn!(
+            target: crate::constants::SIGNING_TRACE_TARGET,
+            agent_id = %aid,
+            suite = %suite.as_str(),
+            "active signature suite requests ML-DSA-87 but local keypair is absent; signing ed25519-only"
+        );
+        return sign_body_with_nonce_header(ed_key, body, nonce);
+    };
+    match suite {
+        SuiteId::MlDsa87 => sign_body_with_nonce_header_mldsa87(&pq_kp, body, nonce)
+            .unwrap_or_else(|e| {
+                tracing::warn!(
+                    target: crate::constants::SIGNING_TRACE_TARGET,
+                    error = %e,
+                    "ML-DSA-87 federation sign failed; falling back to ed25519"
+                );
+                sign_body_with_nonce_header(ed_key, body, nonce)
+            }),
+        SuiteId::HybridEd25519MlDsa87 => {
+            sign_body_with_nonce_header_dual(ed_key, &pq_kp, body, nonce).unwrap_or_else(|e| {
+                tracing::warn!(
+                    target: crate::constants::SIGNING_TRACE_TARGET,
+                    error = %e,
+                    "Hybrid ML-DSA-87 federation sign failed; falling back to ed25519"
+                );
+                sign_body_with_nonce_header(ed_key, body, nonce)
+            })
+        }
+        _ => sign_body_with_nonce_header(ed_key, body, nonce),
+    }
+}
+
 /// v0.7.0 #1031 / v1.0.0 #2290 — canonical byte stream a federation GET
 /// request is signed over: `method || '\n' || path || '\n' || query`.
 ///

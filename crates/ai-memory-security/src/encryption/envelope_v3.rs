@@ -37,10 +37,7 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 use super::envelope::{ENVELOPE_VERSION, Envelope, decrypt_bytes};
 use super::keypair::load_keypair_in;
-use super::mlkem_keypair::{
-    MLKEM1024_CT_LEN, MlKemPublicKey, MlKemSecretKey, get_or_create_mlkem_keypair_in,
-    load_mlkem_keypair, load_mlkem_keypair_in, mlkem_key_paths,
-};
+use super::mlkem_keypair::{MLKEM1024_CT_LEN, MlKemPublicKey, MlKemSecretKey, mlkem_key_paths};
 use super::{ERASED_ENVELOPE_VERSION, RECORD_ENVELOPE_VERSION};
 
 /// Wire version byte for Envelope v3 (`0x06`, matching the `#10521` operator
@@ -452,19 +449,39 @@ pub fn open_content_v3(
     decrypt_v3(&env, recipient_sk, binding)
 }
 
-/// Open an Envelope v3 (`0x06`) using `agent_id`'s persisted ML-KEM-1024 key
-/// from `AI_MEMORY_KEY_DIR` (read-never-mints: returns [`super::KeyAbsent`] if
-/// missing).
+/// Seal `content` to Envelope v3 (`0x06`) using an arbitrary [`super::keystore::KemKeyStore`]
+/// boundary (e.g., [`super::keystore::FileKemKeyStore`] or an external HSM/KMS
+/// implementation).
 ///
 /// # Errors
-/// Returns [`super::KeyAbsent`] if the ML-KEM-1024 private key is absent, or
-/// [`EnvelopeV3Error`] on parse / authentication failure.
-pub fn open_content_v3_from_disk(
+/// Propagates keystore or AEAD sealing failures.
+pub fn seal_content_v3_with_store(
+    content: &str,
+    agent_id: &str,
+    memory_id: &str,
+    store: &dyn super::keystore::KemKeyStore,
+) -> Result<Vec<u8>> {
+    let kp = store.get_or_create_keypair(agent_id)?;
+    seal_content_v3(
+        content,
+        &kp.public,
+        EnvelopeV3Binding::new(agent_id, memory_id),
+    )
+}
+
+/// Open an Envelope v3 (`0x06`) using an arbitrary [`super::keystore::KemKeyStore`]
+/// boundary (read-never-mints: returns [`super::KeyAbsent`] if missing).
+///
+/// # Errors
+/// Returns [`super::KeyAbsent`] if the ML-KEM-1024 private key is absent in
+/// `store`, or [`EnvelopeV3Error`] on parse / authentication failure.
+pub fn open_content_v3_with_store(
     envelope_bytes: &[u8],
     agent_id: &str,
     memory_id: &str,
+    store: &dyn super::keystore::KemKeyStore,
 ) -> Result<String> {
-    let kp = load_mlkem_keypair(agent_id)?.ok_or_else(|| {
+    let kp = store.load_keypair(agent_id)?.ok_or_else(|| {
         let dir = super::keypair::keypair_persist_dir().unwrap_or_default();
         let (_, expected_path) = mlkem_key_paths(agent_id, &dir);
         anyhow::Error::new(super::KeyAbsent {
@@ -477,6 +494,23 @@ pub fn open_content_v3_from_disk(
         &kp.secret,
         EnvelopeV3Binding::new(agent_id, memory_id),
     )
+}
+
+/// Open an Envelope v3 (`0x06`) using `agent_id`'s persisted ML-KEM-1024 key
+/// from `AI_MEMORY_KEY_DIR` via [`super::keystore::FileKemKeyStore`]
+/// (read-never-mints: returns [`super::KeyAbsent`] if missing).
+///
+/// # Errors
+/// Returns [`super::KeyAbsent`] if the ML-KEM-1024 private key is absent, or
+/// [`EnvelopeV3Error`] on parse / authentication failure.
+pub fn open_content_v3_from_disk(
+    envelope_bytes: &[u8],
+    agent_id: &str,
+    memory_id: &str,
+) -> Result<String> {
+    let dir = super::keypair::keypair_persist_dir()?;
+    let store = super::keystore::FileKemKeyStore::new(dir);
+    open_content_v3_with_store(envelope_bytes, agent_id, memory_id, &store)
 }
 
 /// Decrypt a classical Envelope v2 (`0x02`) or classical per-record (`0x03`)
@@ -530,9 +564,39 @@ pub fn reseal_v2_to_v3(
     resealed
 }
 
-/// Disk-backed convenience re-seal helper: loads `agent_id`'s X25519 secret
-/// key (read-only) and loads-or-mints `agent_id`'s ML-KEM-1024 keypair in
-/// `key_dir`, then upgrades a `0x02` or `0x03` envelope to Envelope v3 (`0x06`).
+/// Re-seal helper backed by an explicit [`super::keystore::KemKeyStore`]
+/// boundary: loads `agent_id`'s classical X25519 secret key from `key_dir`
+/// (read-only) and obtains `agent_id`'s ML-KEM-1024 public key from `store`,
+/// upgrading a `0x02` or `0x03` envelope to Envelope v3 (`0x06`).
+///
+/// # Errors
+/// Returns [`super::KeyAbsent`] if the X25519 key is absent, or propagates
+/// decryption / re-seal / keystore errors.
+pub fn reseal_agent_envelope_to_v3_with_store(
+    classical_envelope_bytes: &[u8],
+    agent_id: &str,
+    memory_id: &str,
+    key_dir: &Path,
+    store: &dyn super::keystore::KemKeyStore,
+) -> Result<Vec<u8>> {
+    let x25519_kp = load_keypair_in(agent_id, key_dir)?.ok_or_else(|| {
+        let (_, expected_path) = super::x25519_key_paths(agent_id, key_dir);
+        anyhow::Error::new(super::KeyAbsent {
+            agent_id: agent_id.to_string(),
+            expected_path,
+        })
+    })?;
+    let mlkem_kp = store.get_or_create_keypair(agent_id)?;
+    reseal_v2_to_v3(
+        classical_envelope_bytes,
+        &x25519_kp.secret,
+        &mlkem_kp.public,
+        EnvelopeV3Binding::new(agent_id, memory_id),
+    )
+}
+
+/// Disk-backed convenience re-seal helper: delegates to
+/// [`reseal_agent_envelope_to_v3_with_store`] over [`super::keystore::FileKemKeyStore`].
 ///
 /// # Errors
 /// Returns [`super::KeyAbsent`] if the X25519 key is absent, or propagates
@@ -543,24 +607,19 @@ pub fn reseal_agent_envelope_to_v3_in(
     memory_id: &str,
     key_dir: &Path,
 ) -> Result<Vec<u8>> {
-    let x25519_kp = load_keypair_in(agent_id, key_dir)?.ok_or_else(|| {
-        let (_, expected_path) = super::x25519_key_paths(agent_id, key_dir);
-        anyhow::Error::new(super::KeyAbsent {
-            agent_id: agent_id.to_string(),
-            expected_path,
-        })
-    })?;
-    let mlkem_kp = get_or_create_mlkem_keypair_in(agent_id, key_dir)?;
-    reseal_v2_to_v3(
+    let store = super::keystore::FileKemKeyStore::new(key_dir);
+    reseal_agent_envelope_to_v3_with_store(
         classical_envelope_bytes,
-        &x25519_kp.secret,
-        &mlkem_kp.public,
-        EnvelopeV3Binding::new(agent_id, memory_id),
+        agent_id,
+        memory_id,
+        key_dir,
+        &store,
     )
 }
 
-/// Open an Envelope v3 (`0x06`) from an explicit `key_dir` (for tests and
-/// non-default key-directory callers).
+/// Open an Envelope v3 (`0x06`) from an explicit `key_dir` via
+/// [`super::keystore::FileKemKeyStore`] (for tests and non-default key-directory
+/// callers).
 ///
 /// # Errors
 /// Returns [`super::KeyAbsent`] if the ML-KEM-1024 key is absent, or propagates
@@ -571,18 +630,8 @@ pub fn open_content_v3_in(
     memory_id: &str,
     key_dir: &Path,
 ) -> Result<String> {
-    let kp = load_mlkem_keypair_in(agent_id, key_dir)?.ok_or_else(|| {
-        let (_, expected_path) = mlkem_key_paths(agent_id, key_dir);
-        anyhow::Error::new(super::KeyAbsent {
-            agent_id: agent_id.to_string(),
-            expected_path,
-        })
-    })?;
-    open_content_v3(
-        envelope_bytes,
-        &kp.secret,
-        EnvelopeV3Binding::new(agent_id, memory_id),
-    )
+    let store = super::keystore::FileKemKeyStore::new(key_dir);
+    open_content_v3_with_store(envelope_bytes, agent_id, memory_id, &store)
 }
 
 /// Helper to decrypt a `0x03` classical per-record envelope given an explicit

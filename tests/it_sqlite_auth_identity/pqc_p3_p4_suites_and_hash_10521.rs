@@ -325,3 +325,386 @@ fn capabilities_v2_and_v3_advertise_crypto_posture() {
     );
     assert_eq!(v3.crypto_posture.as_ref(), Some(posture));
 }
+
+/// `#10521` (P0-9a & P0-9c) — live SQLite at-rest Envelope v3 (`0x06`) runtime
+/// path + `FileKemKeyStore` + `ai-memory re-seal` CLI (`--dry-run` and apply).
+#[test]
+fn v110_p0_9_sqlite_envelope_v3_and_cli_reseal_roundtrip() {
+    use ai_memory::cli::CliOutput;
+    use ai_memory::cli::reseal::{ReSealArgs, run as run_reseal};
+    use ai_memory::encryption::{
+        ENV_ENCRYPT_AT_REST, ENV_ENVELOPE_VERSION, ENVELOPE_V3_VERSION, RECORD_ENVELOPE_VERSION,
+    };
+    use ai_memory::models::Memory;
+
+    let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".local-runs/v110-p0-9-sqlite-reseal");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let dir = tempfile::tempdir_in(&scratch).expect("tempdir");
+    let key_dir = dir.path().join("keys");
+    std::fs::create_dir_all(&key_dir).expect("key dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+    }
+    let db_path = dir.path().join("reseal.db");
+    let key_dir_str = key_dir.to_str().expect("utf8 key dir");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+
+    // Step 1: Write a classical encrypted row (v2 / 0x03) with AI_MEMORY_ENCRYPT_AT_REST=1.
+    let now = chrono::Utc::now().to_rfc3339();
+    let mem_v2 = Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        title: "classical-v2".to_string(),
+        content: "classical secret for reseal".to_string(),
+        namespace: "default".to_string(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+        metadata: serde_json::json!({ "agent_id": "ai:reseal-alice" }),
+        ..Memory::default()
+    };
+    let id_v2 = mem_v2.id.clone();
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+            (ENV_ENCRYPT_AT_REST, Some("1")),
+            (ENV_ENVELOPE_VERSION, None),
+        ]);
+        let conn = ai_memory::db::open(&db_path).expect("open db");
+        ai_memory::db::insert(&conn, &mem_v2).expect("insert classical encrypted row");
+        let raw_ver: u8 = conn
+            .query_row(
+                "SELECT CAST(substr(encrypted_envelope, 1, 1) AS BLOB) FROM memories WHERE id = ?1",
+                [&id_v2],
+                |r| {
+                    let b: Vec<u8> = r.get(0)?;
+                    Ok(b[0])
+                },
+            )
+            .expect("read v2 version byte");
+        assert_eq!(raw_ver, RECORD_ENVELOPE_VERSION);
+    }
+
+    // Step 2: `re-seal --dry-run` reports 1 eligible row and leaves DB at 0x03.
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+            (ENV_ENCRYPT_AT_REST, Some("1")),
+        ]);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let args = ReSealArgs {
+            target_version: "v3".to_string(),
+            agent_id: None,
+            key_dir: Some(key_dir.clone()),
+            store_url: None,
+            dry_run: true,
+            json: true,
+        };
+        let rc = rt
+            .block_on(run_reseal(&db_path, &args, false, &mut out))
+            .expect("dry-run reseal");
+        assert_eq!(rc, 0);
+        let report: serde_json::Value = serde_json::from_slice(&stdout).expect("json report");
+        assert_eq!(report["dry_run"], true);
+        assert_eq!(report["resealed"], 1);
+        assert_eq!(report["already_v3"], 0);
+    }
+
+    // Step 3: Live `re-seal` upgrades 0x03 -> 0x06 (ML-KEM-1024 + AES-256-GCM)
+    // via `FileKemKeyStore`, and `db::get` recovers exact plaintext via `open_content_bound`.
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+            (ENV_ENCRYPT_AT_REST, Some("1")),
+        ]);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let args = ReSealArgs {
+            target_version: "v3".to_string(),
+            agent_id: None,
+            key_dir: Some(key_dir.clone()),
+            store_url: None,
+            dry_run: false,
+            json: true,
+        };
+        let rc = rt
+            .block_on(run_reseal(&db_path, &args, false, &mut out))
+            .expect("apply reseal");
+        assert_eq!(rc, 0);
+        let report: serde_json::Value = serde_json::from_slice(&stdout).expect("json report");
+        assert_eq!(report["dry_run"], false);
+        assert_eq!(report["resealed"], 1);
+
+        let conn = ai_memory::db::open(&db_path).expect("reopen db");
+        let env_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT encrypted_envelope FROM memories WHERE id = ?1",
+                [&id_v2],
+                |r| r.get(0),
+            )
+            .expect("read v3 envelope");
+        assert_eq!(
+            env_blob[0], ENVELOPE_V3_VERSION,
+            "re-sealed row must carry 0x06 Envelope v3 version byte"
+        );
+        let got = ai_memory::db::get(&conn, &id_v2)
+            .expect("get v3 row")
+            .expect("row exists");
+        assert_eq!(got.content, "classical secret for reseal");
+    }
+
+    // Step 4: Direct live write with `AI_MEMORY_ENVELOPE_VERSION=v3` seals
+    // directly into 0x06 and reads back cleanly.
+    let mem_v3 = Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        title: "direct-v3".to_string(),
+        content: "direct v3 pq secret".to_string(),
+        namespace: "default".to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+        metadata: serde_json::json!({ "agent_id": "ai:reseal-alice" }),
+        ..Memory::default()
+    };
+    let id_v3 = mem_v3.id.clone();
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+            (ENV_ENCRYPT_AT_REST, Some("1")),
+            (ENV_ENVELOPE_VERSION, Some("v3")),
+        ]);
+        let conn = ai_memory::db::open(&db_path).expect("open db for v3 insert");
+        ai_memory::db::insert(&conn, &mem_v3).expect("insert v3 encrypted row");
+        let env_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT encrypted_envelope FROM memories WHERE id = ?1",
+                [&id_v3],
+                |r| r.get(0),
+            )
+            .expect("read direct v3 envelope");
+        assert_eq!(env_blob[0], ENVELOPE_V3_VERSION);
+        let got = ai_memory::db::get(&conn, &id_v3)
+            .expect("get direct v3")
+            .expect("row exists");
+        assert_eq!(got.content, "direct v3 pq secret");
+    }
+}
+
+/// `#10521` (P0-9a & P0-9b) — honest `CapabilityCryptoPosture` reflects live
+/// runtime state (never hardcoded `true` for inactive knobs) and
+/// `AI_MEMORY_HASH_ALGORITHM=sha384` drives CLI capability mint/verify.
+#[test]
+fn v110_p0_9_honest_crypto_posture_and_live_hash_algorithm_enforcement() {
+    use ai_memory::cli::CliOutput;
+    use ai_memory::cli::capability::{
+        CapabilityAction, CapabilityArgs, CaveatFlags, run as run_cap,
+    };
+    use ai_memory::config::CapabilityCryptoPosture;
+    use ai_memory::encryption::{ENV_ENCRYPT_AT_REST, ENV_ENVELOPE_VERSION};
+    use ai_memory::identity::hash_alg::HASH_ALGORITHM_ENV;
+    use ai_memory::identity::suite::ACTIVE_SIGNATURE_SUITE_ENV;
+
+    // 1. Default runtime posture: PQC primitives compiled, but opt-in
+    // envelope_v3_active and federation_multi_sig_active MUST report `false`!
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            (ENV_ENCRYPT_AT_REST, None),
+            (ENV_ENVELOPE_VERSION, None),
+            (ACTIVE_SIGNATURE_SUITE_ENV, None),
+            (HASH_ALGORITHM_ENV, None),
+        ]);
+        let posture = CapabilityCryptoPosture::current();
+        assert!(posture.pqc_signatures_available);
+        assert!(posture.federation_multi_sig_supported);
+        assert!(posture.pqc_tls_compiled);
+        assert!(
+            !posture.envelope_v3_active,
+            "envelope_v3_active must be false when AI_MEMORY_ENVELOPE_VERSION is unset"
+        );
+        assert!(
+            !posture.federation_multi_sig_active,
+            "federation_multi_sig_active must be false under default ed25519 suite"
+        );
+        assert!(
+            posture
+                .hash_algorithm_enforced_surfaces
+                .iter()
+                .any(|s| s == "capabilities")
+        );
+    }
+
+    // 1b. Setting AI_MEMORY_ENVELOPE_VERSION=v3 WITHOUT at-rest encryption
+    // enabled MUST still honestly report envelope_v3_active == false!
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            (ENV_ENCRYPT_AT_REST, None),
+            (ENV_ENVELOPE_VERSION, Some("v3")),
+        ]);
+        let posture = CapabilityCryptoPosture::current();
+        assert!(
+            !posture.envelope_v3_active,
+            "envelope_v3_active must remain false when encryption-at-rest is off"
+        );
+    }
+
+    // 2. When runtime env enables at-rest encryption + Envelope v3 + Hybrid
+    // suite + SHA-384, posture flips honestly to true.
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            (ENV_ENCRYPT_AT_REST, Some("1")),
+            (ENV_ENVELOPE_VERSION, Some("v3")),
+            (ACTIVE_SIGNATURE_SUITE_ENV, Some("hybrid-ed25519-mldsa87")),
+            (HASH_ALGORITHM_ENV, Some("sha384")),
+        ]);
+        let posture = CapabilityCryptoPosture::current();
+        assert!(posture.envelope_v3_active);
+        assert!(posture.federation_multi_sig_active);
+        assert_eq!(posture.active_hash_algorithm, "sha384");
+    }
+
+    // 3. `ai-memory capability mint` & `verify` honor `AI_MEMORY_HASH_ALGORITHM=sha384`:
+    // minted token carries `mac_alg = sha384`, and `verify` rejects a sha256 token!
+    let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".local-runs/v110-p0-9-cli-cap-hash");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let dir = tempfile::tempdir_in(&scratch).expect("tempdir");
+    let key_dir = dir.path().join("keys");
+    std::fs::create_dir_all(&key_dir).expect("key dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+    }
+    let key_dir_str = key_dir.to_str().expect("utf8 key dir");
+    let cfg = ai_memory::config::AppConfig::default();
+
+    // Init owner custody.
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[("AI_MEMORY_KEY_DIR", Some(key_dir_str))]);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        run_cap(
+            CapabilityArgs {
+                key_dir: Some(key_dir.clone()),
+                action: CapabilityAction::Init,
+            },
+            false,
+            &cfg,
+            &mut out,
+        )
+        .expect("cap init");
+    }
+
+    // Mint a SHA-256 token under default env.
+    let tok_256 = {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+            (HASH_ALGORITHM_ENV, Some("sha256")),
+        ]);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        run_cap(
+            CapabilityArgs {
+                key_dir: Some(key_dir.clone()),
+                action: CapabilityAction::Mint {
+                    issuer: "owner".to_string(),
+                    caveats: CaveatFlags {
+                        expires_in_secs: Some(3600),
+                        ..CaveatFlags::default()
+                    },
+                },
+            },
+            false,
+            &cfg,
+            &mut out,
+        )
+        .expect("mint sha256");
+        String::from_utf8(stdout).expect("utf8").trim().to_string()
+    };
+
+    // Mint a SHA-384 token under AI_MEMORY_HASH_ALGORITHM=sha384 and verify both!
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+            (HASH_ALGORITHM_ENV, Some("sha384")),
+        ]);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        run_cap(
+            CapabilityArgs {
+                key_dir: Some(key_dir.clone()),
+                action: CapabilityAction::Mint {
+                    issuer: "owner".to_string(),
+                    caveats: CaveatFlags {
+                        expires_in_secs: Some(3600),
+                        ..CaveatFlags::default()
+                    },
+                },
+            },
+            false,
+            &cfg,
+            &mut out,
+        )
+        .expect("mint sha384");
+        let tok_384 = String::from_utf8(stdout).expect("utf8").trim().to_string();
+        let parsed = ai_memory::governance::capability::CapabilityToken::from_wire(&tok_384)
+            .expect("parse sha384 token");
+        assert_eq!(parsed.mac_alg.as_deref(), Some("sha384"));
+
+        // Verify SHA-384 token succeeds.
+        let mut out_ok_s = Vec::new();
+        let mut out_ok_e = Vec::new();
+        let mut out_ok = CliOutput::from_std(&mut out_ok_s, &mut out_ok_e);
+        run_cap(
+            CapabilityArgs {
+                key_dir: Some(key_dir.clone()),
+                action: CapabilityAction::Verify {
+                    token: tok_384,
+                    action: "Store".to_string(),
+                    namespace: "default".to_string(),
+                    agent: "ai:alice".to_string(),
+                    now: None,
+                },
+            },
+            false,
+            &cfg,
+            &mut out_ok,
+        )
+        .expect("verify sha384");
+
+        // Verify weaker SHA-256 token is REFUSED under AI_MEMORY_HASH_ALGORITHM=sha384!
+        let mut out_bad_s = Vec::new();
+        let mut out_bad_e = Vec::new();
+        let mut out_bad = CliOutput::from_std(&mut out_bad_s, &mut out_bad_e);
+        let bad_res = run_cap(
+            CapabilityArgs {
+                key_dir: Some(key_dir.clone()),
+                action: CapabilityAction::Verify {
+                    token: tok_256,
+                    action: "Store".to_string(),
+                    namespace: "default".to_string(),
+                    agent: "ai:alice".to_string(),
+                    now: None,
+                },
+            },
+            false,
+            &cfg,
+            &mut out_bad,
+        );
+        assert!(
+            bad_res.is_err(),
+            "sha256 capability token must be refused when AI_MEMORY_HASH_ALGORITHM=sha384"
+        );
+    }
+}

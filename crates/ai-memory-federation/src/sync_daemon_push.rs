@@ -323,7 +323,12 @@ pub async fn push_window(
         .flatten();
     if let Some(sk) = push_signing_key.as_ref() {
         let nonce = uuid::Uuid::new_v4().to_string();
-        let sig_header = super::signing::sign_body_with_nonce_header(sk, &body_bytes, &nonce);
+        let sig_header = super::signing::sign_body_with_nonce_for_active_suite(
+            sk,
+            Some(local_agent_id),
+            &body_bytes,
+            &nonce,
+        );
         req = req
             .header(super::signing::SIGNATURE_HEADER, sig_header)
             .header(super::signing::NONCE_HEADER, nonce);

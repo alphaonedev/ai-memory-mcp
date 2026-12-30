@@ -30,13 +30,13 @@ mod fed_p2d_credential_resolution_tests;
 mod sal_boundary_961_tests;
 
 pub(crate) use nonce::NonceAuthority;
-pub(super) use verify::GetSignatureOutcome;
 #[cfg(test)]
 pub(super) use verify::canonical_get_bytes;
 pub use verify::{
     ALLOW_UNENROLLED_PEERS_ENV, REQUIRE_PEER_ENROLLMENT_ENV, allow_unenrolled_peers_enabled,
     require_peer_enrollment_enabled,
 };
+pub(super) use verify::{GetSignatureOutcome, ResolvedPeerKey};
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
@@ -80,6 +80,7 @@ use serde_json::json;
 
 use crate::federation::identity::chain::{CHAIN_HEADER, CertChain, DEFAULT_MAX_CHAIN_DEPTH};
 use crate::federation::identity::credential::{CREDENTIAL_HEADER, SignedCredential};
+use crate::federation::identity::suite_credential::{CREDENTIAL_PREFIX_V2, SignedSuiteCredential};
 use crate::federation::signing as fed_signing;
 #[cfg(feature = "sal")]
 use crate::models::field_names;
@@ -386,13 +387,105 @@ fn cached_trust_bundle() -> std::sync::Arc<TrustBundle> {
 /// The enforcement matrix in the caller still decides the outcome from
 /// the `(sig_header, resolved_key)` pair — this function only swaps the
 /// key *source*, leaving the four-arm policy untouched.
-fn resolve_peer_verifying_key(
+fn load_disk_peer_key(peer_id: Option<&str>) -> Option<ResolvedPeerKey> {
+    let pid = peer_id?;
+    let ed_vk = crate::governance::audit::load_daemon_verifying_key(pid)
+        .ok()
+        .flatten();
+    let pq_pk = crate::identity::keypair::default_key_dir()
+        .ok()
+        .and_then(|dir| crate::identity::mldsa87::load_public(pid, &dir).ok());
+    match (ed_vk, pq_pk) {
+        (Some(ed25519), Some(mldsa87)) => Some(ResolvedPeerKey::Hybrid { ed25519, mldsa87 }),
+        (None, Some(mldsa87)) => Some(ResolvedPeerKey::MlDsa87(mldsa87)),
+        (Some(ed25519), None) => Some(ResolvedPeerKey::Ed25519(ed25519)),
+        (None, None) => None,
+    }
+}
+
+fn verify_v2_suite_credential_key(
+    cred_value: &str,
+    peer_id: Option<&str>,
+    bundle: &TrustBundle,
+    now_unix: i64,
+) -> Option<ResolvedPeerKey> {
+    use ai_memory_security::identity::suite::SuiteId;
+
+    let signed = match SignedSuiteCredential::from_header_value(cred_value) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(
+                target: crate::federation::SIGNING_TRACE_TARGET,
+                tag = e.tag(),
+                peer_id = %peer_id.unwrap_or(""),
+                "sync: v2 X-Memory-Cred malformed"
+            );
+            return None;
+        }
+    };
+    let cred = match bundle.verify_suite_credential_for_enrolled(&signed, now_unix) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(
+                target: crate::federation::SIGNING_TRACE_TARGET,
+                tag = e.tag(),
+                peer_id = %peer_id.unwrap_or(""),
+                "sync: v2 X-Memory-Cred failed enrolled trust-bundle verification"
+            );
+            return None;
+        }
+    };
+    if peer_id != Some(cred.subject_agent_id.as_str()) {
+        tracing::warn!(
+            target: crate::federation::SIGNING_TRACE_TARGET,
+            peer_id = %peer_id.unwrap_or(""),
+            cred_subject = %cred.subject_agent_id,
+            "sync: v2 X-Memory-Cred subject does not match X-Peer-Id"
+        );
+        return None;
+    }
+    match cred.subject_suite {
+        SuiteId::Ed25519Sha256 => {
+            let arr: [u8; ed25519_dalek::PUBLIC_KEY_LENGTH] =
+                cred.subject_pubkey.as_slice().try_into().ok()?;
+            VerifyingKey::from_bytes(&arr)
+                .ok()
+                .map(ResolvedPeerKey::Ed25519)
+        }
+        SuiteId::MlDsa87 => Some(ResolvedPeerKey::MlDsa87(cred.subject_pubkey)),
+        SuiteId::HybridEd25519MlDsa87 => {
+            if cred.subject_pubkey.len() != crate::identity::mldsa87::HYBRID_PUBLIC_KEY_LEN {
+                return None;
+            }
+            let ed_arr: [u8; ed25519_dalek::PUBLIC_KEY_LENGTH] = cred.subject_pubkey
+                [..ed25519_dalek::PUBLIC_KEY_LENGTH]
+                .try_into()
+                .ok()?;
+            let ed25519 = VerifyingKey::from_bytes(&ed_arr).ok()?;
+            let mldsa87 = cred.subject_pubkey[ed25519_dalek::PUBLIC_KEY_LENGTH..].to_vec();
+            Some(ResolvedPeerKey::Hybrid { ed25519, mldsa87 })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn resolve_peer_verifying_key(
     headers: &HeaderMap,
     peer_id: Option<&str>,
     bundle: &TrustBundle,
     now_unix: i64,
 ) -> Option<VerifyingKey> {
-    resolve_peer_verifying_key_with_posture(
+    resolve_peer_key(headers, peer_id, bundle, now_unix).and_then(|k| k.ed25519_key())
+}
+
+fn resolve_peer_key(
+    headers: &HeaderMap,
+    peer_id: Option<&str>,
+    bundle: &TrustBundle,
+    now_unix: i64,
+) -> Option<ResolvedPeerKey> {
+    resolve_peer_key_with_posture(
         headers,
         peer_id,
         bundle,
@@ -401,21 +494,17 @@ fn resolve_peer_verifying_key(
     )
 }
 
-/// Posture-parameterized core of [`resolve_peer_verifying_key`] (`#10830`
-/// `STD5-P1-6`): under `asi-hard`, a presented `X-Memory-Cred` that fails
-/// verification (`WrongTrustDomain` / `Expired` / `BadSignature` / malformed /
-/// subject mismatch) fails closed (`None`) instead of falling back to the
-/// legacy `.pub` key.
-pub fn resolve_peer_verifying_key_with_posture(
+/// `#10521` Phase 3 — posture-parameterized suite-aware peer key resolver.
+/// Supports `v2=` [`SignedSuiteCredential`] (`Ed25519` / `MlDsa87` / `Hybrid`),
+/// legacy `v1` [`SignedCredential`], and per-peer `.pub` / `.mldsa87.pub`
+/// enrollment files on disk.
+pub fn resolve_peer_key_with_posture(
     headers: &HeaderMap,
     peer_id: Option<&str>,
     bundle: &TrustBundle,
     now_unix: i64,
     asi_hard: bool,
-) -> Option<VerifyingKey> {
-    // FED-P4-e (§8) — signed-vs-unsigned-ratio SLO: bucket every inbound
-    // identity resolution by whether the peer presented a credential at
-    // all, independent of trust-bundle state or verify outcome.
+) -> Option<ResolvedPeerKey> {
     let cred_presented = headers.contains_key(CREDENTIAL_HEADER);
     crate::metrics::record_federation_inbound_cred(cred_presented);
 
@@ -435,21 +524,19 @@ pub fn resolve_peer_verifying_key_with_posture(
                 tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), "{M_CRED_NONUTF8}");
                 return None;
             }
-            return peer_id.and_then(|pid| {
-                crate::governance::audit::load_daemon_verifying_key(pid)
-                    .ok()
-                    .flatten()
-            });
+            return load_disk_peer_key(peer_id);
         };
-        // FED-P4 — a hierarchical peer additionally carries its
-        // intermediate CA cert(s) in CHAIN_HEADER; absent ⇒ single-level
-        // (P2/P3) verify, byte-identical to pre-P4.
-        let chain_value = headers.get(CHAIN_HEADER).and_then(|v| v.to_str().ok());
-        match verify_credential_pubkey(cred_value, chain_value, peer_id, bundle, now_unix) {
-            Some(vk) => {
-                // FED-P4-e (§8) — verify-failure-rate SLO.
+        let resolved = if cred_value.starts_with(CREDENTIAL_PREFIX_V2) {
+            verify_v2_suite_credential_key(cred_value, peer_id, bundle, now_unix)
+        } else {
+            let chain_value = headers.get(CHAIN_HEADER).and_then(|v| v.to_str().ok());
+            verify_credential_pubkey(cred_value, chain_value, peer_id, bundle, now_unix)
+                .map(ResolvedPeerKey::Ed25519)
+        };
+        match resolved {
+            Some(key) => {
                 crate::metrics::record_federation_cred_verify(true);
-                return Some(vk);
+                return Some(key);
             }
             None => {
                 crate::metrics::record_federation_cred_verify(false);
@@ -461,11 +548,23 @@ pub fn resolve_peer_verifying_key_with_posture(
             }
         }
     }
-    peer_id.and_then(|pid| {
-        crate::governance::audit::load_daemon_verifying_key(pid)
-            .ok()
-            .flatten()
-    })
+    load_disk_peer_key(peer_id)
+}
+
+/// Posture-parameterized core of `resolve_peer_verifying_key` (`#10830`
+/// `STD5-P1-6`): under `asi-hard`, a presented `X-Memory-Cred` that fails
+/// verification (`WrongTrustDomain` / `Expired` / `BadSignature` / malformed /
+/// subject mismatch) fails closed (`None`) instead of falling back to the
+/// legacy `.pub` key.
+pub fn resolve_peer_verifying_key_with_posture(
+    headers: &HeaderMap,
+    peer_id: Option<&str>,
+    bundle: &TrustBundle,
+    now_unix: i64,
+    asi_hard: bool,
+) -> Option<VerifyingKey> {
+    resolve_peer_key_with_posture(headers, peer_id, bundle, now_unix, asi_hard)
+        .and_then(|k| k.ed25519_key())
 }
 
 /// v0.7.0 FED-P2d / FED-P4 — verify a wire `X-Memory-Cred` (+ optional
@@ -579,7 +678,7 @@ pub(super) async fn verify_push_signature_or_reject(
     if let Some(refusal) = nonce::nonce_oversize_refusal(ROUTE, nonce_header, peer_id) {
         return Err(refusal);
     }
-    let pubkey = resolve_peer_verifying_key(
+    let pubkey = resolve_peer_key(
         headers,
         peer_id,
         cached_trust_bundle().as_ref(),
@@ -635,7 +734,7 @@ pub(super) async fn verify_get_signature_or_reject(
     if let Some(refusal) = nonce::nonce_oversize_refusal(ROUTE, nonce_header, peer_id) {
         return Err(refusal);
     }
-    let pubkey = resolve_peer_verifying_key(
+    let pubkey = resolve_peer_key(
         headers,
         peer_id,
         cached_trust_bundle().as_ref(),

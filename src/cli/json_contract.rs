@@ -169,6 +169,7 @@ pub fn json_support(command: &Command) -> JsonSupport {
         | Command::Links(..)
         | Command::Cost(..)
         | Command::A2a(..)
+        | Command::ReSeal(..)
         | Command::QuotaStatus(..) => JsonSupport::Local,
 
         // `sal`-gated twins of the Local arm above. An or-pattern cannot

@@ -24,6 +24,7 @@
 mod store_ops;
 #[path = "a2a/stream.rs"]
 pub mod stream;
+pub(crate) use store_ops::record_and_publish_delivery_event;
 pub use stream::{a2a_stream_sse, publish_delivery_event, subscribe_delivery_events};
 #[cfg(feature = "a2a-grpc")]
 #[path = "a2a/grpc/mod.rs"]
@@ -573,6 +574,9 @@ async fn send_message(
     attestation: Option<&A2aAttestationOutcome>,
 ) -> A2aResult<Value> {
     let input = a2a::parse_send_message(params)?;
+    let recipient = input.recipient.as_deref().unwrap_or(agent);
+    crate::validate::validate_notify_target(recipient)
+        .map_err(|_| A2aError::invalid_params("message recipient is invalid"))?;
     crate::validate::validate_content(&input.text)
         .map_err(|_| A2aError::invalid_params("message text is invalid or too large"))?;
     let opened = open_task(app, agent, &input).await?;
@@ -596,6 +600,9 @@ async fn send_message(
         start_lost(app, agent, &task_id).await?;
     }
     let mut stamp = a2a::system_stamp(agent, &input.role);
+    if recipient != agent {
+        stamp.insert("recipient_agent_id".to_string(), json!(recipient));
+    }
     if let Some(outcome) = attestation {
         stamp.insert(
             a2a::META_A2A_ATTESTATION.to_string(),
@@ -609,7 +616,8 @@ async fn send_message(
             stamp.insert(a2a::META_A2A_ATTEST_KID.to_string(), json!(kid));
         }
     }
-    let (memory_id, pending) = match store_message(app, agent, &input.text, &stamp).await {
+    let (memory_id, pending) = match store_message(app, agent, recipient, &input.text, &stamp).await
+    {
         Ok(stored) => stored,
         Err(e) => {
             let failed = A2aTaskUpdate {
@@ -657,23 +665,16 @@ async fn send_message(
     };
     a2a_complete_message(app, agent, &task_id, entry).await?;
     // #10813 (v1.1.0, CV-A3 Option B): append content-free delivery event and
-    // wake live SSE subscribers on `/api/v1/a2a/stream`.
+    // wake live SSE subscribers on `/api/v1/a2a/stream` for `recipient`.
     let delivery = a2a::NewA2aDeliveryEvent {
         message_id: input.message.message_id.clone(),
         task_id: task_id.clone(),
-        recipient_agent_id: agent.to_string(),
-        namespace: crate::inbox_namespace(agent),
+        recipient_agent_id: recipient.to_string(),
+        namespace: crate::inbox_namespace(recipient),
         event_kind: a2a::A2aDeliveryEventKind::MessageDelivered,
         created_at: a2a::now_timestamp(),
     };
-    match store_ops::store_delivery_append(app, &delivery).await {
-        Ok(evt) => publish_delivery_event(&evt),
-        Err(e) => tracing::warn!(
-            target: "a2a",
-            "a2a task {task_id}: delivery event append failed (SSE push skipped): {}",
-            e.message
-        ),
-    }
+    record_and_publish_delivery_event(app, &delivery).await;
     current_task(app, agent, &task_id, pending).await
 }
 

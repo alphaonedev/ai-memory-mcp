@@ -98,6 +98,17 @@ pub(super) async fn notify(
             NotifySqliteOutcome::Conflict { original_id }
         }
         Ok(v) => {
+            if let Some(id) = v.get("id").and_then(serde_json::Value::as_str) {
+                let evt = crate::a2a::NewA2aDeliveryEvent {
+                    message_id: id.to_string(),
+                    task_id: format!("notify:{id}"),
+                    recipient_agent_id: delivery.recipient.clone(),
+                    namespace: crate::inbox_namespace(&delivery.recipient),
+                    event_kind: crate::a2a::A2aDeliveryEventKind::MessageDelivered,
+                    created_at: crate::a2a::now_timestamp(),
+                };
+                crate::a2a_http::record_and_publish_delivery_event(app, &evt).await;
+            }
             if let Some(mem) = fanout_mem
                 && let Some(resp) = fanout_or_pending(app, &mem).await
             {

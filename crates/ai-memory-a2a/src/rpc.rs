@@ -181,6 +181,10 @@ pub struct SendInput {
     pub role: String,
     /// Text parts concatenated in order, `data` parts as JSON text.
     pub text: String,
+    /// Optional explicit cross-agent recipient (`message.metadata.recipient`
+    /// or `message.metadata.recipient_hint`). When `None`, delivery defaults
+    /// to the authenticated caller's own inbox.
+    pub recipient: Option<String>,
 }
 
 /// Validate `SendMessage` params and flatten the message to text.
@@ -242,6 +246,28 @@ pub fn parse_send_message(params: &Value) -> Result<SendInput, A2aError> {
             }
         }
     }
+    let raw_recipient = params
+        .get("message")
+        .and_then(|m| m.get("metadata"))
+        .and_then(Value::as_object)
+        .and_then(|meta| {
+            meta.get("recipient")
+                .or_else(|| meta.get("recipient_hint"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let recipient = match raw_recipient {
+        Some(target) => {
+            if !valid_label(target, MAX_ID_LEN) {
+                return Err(A2aError::invalid_params(
+                    "message.metadata.recipient is invalid",
+                ));
+            }
+            Some(target.to_string())
+        }
+        None => None,
+    };
     let Ok(Value::String(role)) = serde_json::to_value(&message.role) else {
         return Err(A2aError::invalid_params("message.role is invalid"));
     };
@@ -249,5 +275,6 @@ pub fn parse_send_message(params: &Value) -> Result<SendInput, A2aError> {
         message,
         role,
         text: chunks.concat(),
+        recipient,
     })
 }

@@ -66,6 +66,8 @@ mod governance_hooks;
 mod maintenance_tick_10009;
 mod security_gates;
 mod serve;
+#[cfg(feature = "a2a-grpc")]
+pub use serve::spawn_a2a_grpc_listener;
 pub use serve::{TlsReloadTarget, reload_tls_config_target};
 mod serve_entry;
 mod store_binding;
@@ -622,6 +624,7 @@ const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
         | Command::QuotaStatus(_)
         | Command::Cost(_)
         | Command::Witness(_)
+        | Command::ReSeal(_)
         | Command::A2a(_)
         | Command::Features => false,
         #[cfg(feature = "sal")]
@@ -668,6 +671,7 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         Command::Restore(a) => a.store_url.as_deref(),
         Command::Keys(a) => a.store_url.as_deref(),
         Command::Cost(a) => a.store_url.as_deref(),
+        Command::ReSeal(a) => a.store_url.as_deref(),
         Command::VerifyAuditTrail(a) => a.store_url.as_deref(),
         Command::VerifySignedEventsChain(a) => a.store_url.as_deref(),
         Command::Witness(a) => match &a.action {

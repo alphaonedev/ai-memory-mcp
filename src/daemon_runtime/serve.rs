@@ -442,6 +442,101 @@ pub(super) async fn prepare_tls_listener(
     })
 }
 
+/// `#10813` — bind and spawn the optional Tier 2 A2A gRPC mTLS server
+/// (`A2aGrpcServer` + `serve_grpc_mtls`) using the active PQ-capable
+/// `TlsProfile` (`cnsa2` / `interop` / `classical`) when `[a2a].grpc_bind` or
+/// `AI_MEMORY_A2A_GRPC_BIND` is configured.
+///
+/// Returns `Ok(Some((bound_addr, handle)))` when enabled or `Ok(None)` when
+/// `grpc_bind` is unset.
+///
+/// # Errors
+///
+/// Fails closed if `grpc_bind` is invalid, TLS cert/key/CA material cannot be
+/// loaded, `build_mtls_server_config` rejects the active `TlsProfile`, or the
+/// TCP listener fails to bind.
+#[cfg(feature = "a2a-grpc")]
+pub async fn spawn_a2a_grpc_listener(
+    app_state: crate::handlers::AppState,
+    tls_cert_path: &Path,
+    tls_key_path: &Path,
+    grpc_bind: Option<&str>,
+    grpc_client_ca: Option<&Path>,
+    shutdown: crate::runtime_context::CancellationToken,
+) -> Result<Option<(std::net::SocketAddr, JoinHandle<()>)>> {
+    use anyhow::Context as _;
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let Some(bind_raw) = grpc_bind.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let bind_addr: std::net::SocketAddr = bind_raw
+        .parse()
+        .with_context(|| format!("invalid [a2a].grpc_bind socket address '{bind_raw}'"))?;
+    let server_certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(tls_cert_path)
+        .with_context(|| format!("open A2A gRPC server cert {}", tls_cert_path.display()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .with_context(|| format!("parse A2A gRPC server cert {}", tls_cert_path.display()))?;
+    if server_certs.is_empty() {
+        anyhow::bail!(
+            "A2A gRPC server cert {} contains zero PEM certificates",
+            tls_cert_path.display()
+        );
+    }
+    let server_key = PrivateKeyDer::from_pem_file(tls_key_path)
+        .with_context(|| format!("read A2A gRPC server key {}", tls_key_path.display()))?;
+
+    let ca_path = grpc_client_ca.unwrap_or(tls_cert_path);
+    let mut client_ca_roots = rustls::RootCertStore::empty();
+    let ca_certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(ca_path)
+        .with_context(|| format!("open A2A gRPC client CA {}", ca_path.display()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .with_context(|| format!("parse A2A gRPC client CA {}", ca_path.display()))?;
+    for cert in ca_certs {
+        client_ca_roots
+            .add(cert)
+            .context("add A2A gRPC client CA certificate to root store")?;
+    }
+    if client_ca_roots.is_empty() {
+        anyhow::bail!(
+            "A2A gRPC client CA {} contains zero valid certificates",
+            ca_path.display()
+        );
+    }
+
+    let mtls_cfg = crate::handlers::a2a::grpc::build_mtls_server_config(
+        server_certs,
+        server_key,
+        Arc::new(client_ca_roots),
+    )
+    .context("build A2A gRPC mTLS server config")?;
+    let listener = tokio::net::TcpListener::bind(bind_addr)
+        .await
+        .with_context(|| format!("bind A2A gRPC mTLS listener on {bind_addr}"))?;
+    let local_addr = listener.local_addr()?;
+    let advertised = format!("https://{local_addr}");
+    let service = crate::handlers::a2a::grpc::A2aGrpcServer::new(app_state, true, advertised);
+    tracing::info!(
+        target: "a2a_grpc",
+        addr = %local_addr,
+        "A2A gRPC mTLS listener bound (PQ TLS profile active, #10813)"
+    );
+    let handle = tokio::spawn(async move {
+        if let Err(e) = crate::handlers::a2a::grpc::serve_grpc_mtls(
+            listener,
+            Arc::new(mtls_cfg),
+            service,
+            async move { shutdown.cancelled().await },
+        )
+        .await
+        {
+            tracing::warn!(target: "a2a_grpc", error = %e, "A2A gRPC mTLS server exited with error");
+        }
+    });
+    Ok(Some((local_addr, handle)))
+}
+
 /// Cancel background fanouts/embeds, cooperatively drain periodic tasks before
 /// aborting stragglers, drain `TaskTracker`-tracked background tasks
 /// (post-quorum fanouts, `deliver_batch` drivers, deferred embeddings), join

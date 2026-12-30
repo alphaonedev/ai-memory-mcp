@@ -63,6 +63,7 @@ pub fn is_write_command(cmd: &Command) -> bool {
             | Command::Unsubscribe(_)
             | Command::Notify(_)
             | Command::A2a(_)
+            | Command::ReSeal(_)
             // v1.0.0 #3587 U4 — `capture-turn` writes `memories` +
             // `transcript_line_dedup` + `signed_events`, so it trips the
             // post-run WAL checkpoint.

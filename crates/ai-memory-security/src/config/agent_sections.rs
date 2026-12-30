@@ -393,12 +393,15 @@ const fn default_public_agent_card() -> bool {
 /// v1.1.0 #10813 (CV-A4 Option B) — `[a2a]` config block.
 ///
 /// Controls whether the signed, leak-free public
-/// `GET /.well-known/agent-card.json` endpoint is advertised.
+/// `GET /.well-known/agent-card.json` endpoint is advertised and optional
+/// Tier 2 gRPC mTLS listener settings (`--features a2a-grpc`).
 ///
 /// Wire format:
 /// ```toml
 /// [a2a]
 /// public_agent_card = true   # default true; set false to opt out
+/// grpc_bind = "127.0.0.1:50051" # optional; unset disables gRPC listener
+/// grpc_client_ca = "/path/to/ca.crt" # optional CA bundle for mTLS clients
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct A2aConfig {
@@ -406,12 +409,24 @@ pub struct A2aConfig {
     /// endpoint. Defaults to `true`; set `false` to opt out.
     #[serde(default = "default_public_agent_card")]
     pub public_agent_card: bool,
+    /// Optional `host:port` bind address for the Tier 2 A2A gRPC mTLS server
+    /// (`#10813`, requires `--features a2a-grpc`). Overridden by
+    /// `AI_MEMORY_A2A_GRPC_BIND`. Unset keeps the gRPC listener disabled.
+    #[serde(default)]
+    pub grpc_bind: Option<String>,
+    /// Optional PEM CA certificate bundle used to verify gRPC mTLS client
+    /// certificates. Overridden by `AI_MEMORY_A2A_GRPC_CLIENT_CA`. When unset,
+    /// falls back to the daemon's own TLS certificate chain as the trust root.
+    #[serde(default)]
+    pub grpc_client_ca: Option<std::path::PathBuf>,
 }
 
 impl Default for A2aConfig {
     fn default() -> Self {
         Self {
             public_agent_card: default_public_agent_card(),
+            grpc_bind: None,
+            grpc_client_ca: None,
         }
     }
 }

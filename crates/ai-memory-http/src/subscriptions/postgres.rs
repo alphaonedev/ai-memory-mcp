@@ -90,6 +90,17 @@ pub(super) async fn notify_fanout_and_receipt(
         },
     )
     .await;
+    // #10795 / #10813 — bridge live `POST /api/v1/notify` into
+    // `a2a_delivery_events` and the live `/api/v1/a2a/stream` SSE wake bus.
+    let a2a_evt = crate::a2a::NewA2aDeliveryEvent {
+        message_id: delivery.id.to_string(),
+        task_id: format!("notify:{}", delivery.id),
+        recipient_agent_id: delivery.recipient.to_string(),
+        namespace: namespace.clone(),
+        event_kind: crate::a2a::A2aDeliveryEventKind::MessageDelivered,
+        created_at: crate::a2a::now_timestamp(),
+    };
+    crate::a2a_http::record_and_publish_delivery_event(app, &a2a_evt).await;
     // Re-fetch the just-written inbox memory so we can hand the full
     // wire-shape (id + metadata + namespace + ts) to the peers via
     // `broadcast_store_quorum`. The trait `notify()` returns only

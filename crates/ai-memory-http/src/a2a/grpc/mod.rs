@@ -57,8 +57,8 @@ use tonic::{Request, Response, Status};
 
 use super::super::AppState;
 use super::{
-    a2a_complete_message, lookup_attestation_key, publish_delivery_event,
-    resolve_runtime_attestation_policy, store_ops, subscribe_delivery_events,
+    a2a_complete_message, lookup_attestation_key, resolve_runtime_attestation_policy, store_ops,
+    subscribe_delivery_events,
 };
 use crate::a2a::{self, state};
 use crate::storage::a2a_tasks::{A2aHistoryEntry, A2aTaskRow, A2aTaskUpdate};
@@ -204,6 +204,24 @@ impl A2aService for A2aGrpcServer {
         let text = flatten_pb_parts(&msg.parts)?;
         crate::validate::validate_content(&text)
             .map_err(|_| Status::invalid_argument("message text is invalid or too large"))?;
+        let recipient_owned: Option<String> = msg
+            .metadata
+            .as_ref()
+            .and_then(|s| {
+                s.fields
+                    .get("recipient")
+                    .or_else(|| s.fields.get("recipient_hint"))
+            })
+            .and_then(|v| match &v.kind {
+                Some(prost_types::value::Kind::StringValue(s)) => {
+                    let t = s.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                }
+                _ => None,
+            });
+        let recipient = recipient_owned.as_deref().unwrap_or(&agent);
+        crate::validate::validate_notify_target(recipient)
+            .map_err(|_| Status::invalid_argument("message recipient is invalid"))?;
 
         let role = role_wire_string(msg.role);
         let att_payload = canonical_grpc_attest_payload(
@@ -295,6 +313,9 @@ impl A2aService for A2aGrpcServer {
         }
 
         let mut stamp = a2a::system_stamp(&agent, role);
+        if recipient != agent {
+            stamp.insert("recipient_agent_id".to_string(), json!(recipient));
+        }
         stamp.insert(
             a2a::META_A2A_ATTESTATION.to_string(),
             json!(outcome.label()),
@@ -307,8 +328,10 @@ impl A2aService for A2aGrpcServer {
             stamp.insert(a2a::META_A2A_ATTEST_KID.to_string(), json!(kid));
         }
 
-        let (memory_id, _pending) = match store_ops::store_message(&self.app, &agent, &text, &stamp)
-            .await
+        let (memory_id, _pending) = match store_ops::store_message(
+            &self.app, &agent, recipient, &text, &stamp,
+        )
+        .await
         {
             Ok(stored) => stored,
             Err(e) => {
@@ -355,19 +378,12 @@ impl A2aService for A2aGrpcServer {
         let delivery = a2a::NewA2aDeliveryEvent {
             message_id: msg.message_id,
             task_id: task_id.clone(),
-            recipient_agent_id: agent.clone(),
-            namespace: crate::inbox_namespace(&agent),
+            recipient_agent_id: recipient.to_string(),
+            namespace: crate::inbox_namespace(recipient),
             event_kind: a2a::A2aDeliveryEventKind::MessageDelivered,
             created_at: a2a::now_timestamp(),
         };
-        match store_ops::store_delivery_append(&self.app, &delivery).await {
-            Ok(evt) => publish_delivery_event(&evt),
-            Err(e) => tracing::warn!(
-                target: "a2a_grpc",
-                "a2a task {task_id}: delivery event append failed (push skipped): {}",
-                e.message
-            ),
-        }
+        store_ops::record_and_publish_delivery_event(&self.app, &delivery).await;
 
         let final_row = store_ops::store_get(&self.app, &agent, &task_id)
             .await

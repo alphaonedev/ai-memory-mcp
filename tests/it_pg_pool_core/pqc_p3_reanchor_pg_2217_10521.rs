@@ -329,3 +329,406 @@ fn pg_2217_cli_audit_reanchor_store_url_dispatches_to_postgres_mldsa87() {
     assert_eq!(json["verified"], true);
     assert_eq!(json["readback"], "pass");
 }
+
+/// `#10521` (P0-9a & P0-9c) — Live PostgreSQL 19 Envelope v3 (`0x06`) runtime
+/// path + `ai-memory re-seal --store-url postgres://...` (`0x03 -> 0x06`).
+#[test]
+fn v110_p0_9_pg_envelope_v3_and_cli_reseal_roundtrip() {
+    use ai_memory::cli::CliOutput;
+    use ai_memory::cli::reseal::{ReSealArgs, run as run_reseal};
+    use ai_memory::encryption::{
+        ENV_ENCRYPT_AT_REST, ENV_ENVELOPE_VERSION, ENVELOPE_V3_VERSION, RECORD_ENVELOPE_VERSION,
+    };
+    use ai_memory::models::Memory;
+    use ai_memory::store::{CallerContext, MemoryStoreCore as _};
+
+    let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".local-runs/v110-p0-9-pg-reseal");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let dir = tempfile::tempdir_in(&scratch).expect("tempdir");
+    let key_dir = dir.path().join("keys");
+    std::fs::create_dir_all(&key_dir).expect("key dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+    }
+    let key_dir_str = key_dir.to_str().expect("utf8 key dir");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    let Some(env) = rt.block_on(common::postgres_env::PostgresTestEnv::new("pg_reseal_v3")) else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let pg_url = env.url().to_string();
+
+    // 1. Insert classical encrypted row (`0x03`) into live PG 19.
+    let now = chrono::Utc::now().to_rfc3339();
+    let mem_v2 = Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        title: "pg-classical-v2".to_string(),
+        content: "pg classical secret for v3 reseal".to_string(),
+        namespace: "default".to_string(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+        metadata: serde_json::json!({ "agent_id": "ai:pg-reseal-alice" }),
+        ..Memory::default()
+    };
+    let id_v2 = mem_v2.id.clone();
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+            (ENV_ENCRYPT_AT_REST, Some("1")),
+            (ENV_ENVELOPE_VERSION, None),
+        ]);
+        rt.block_on(async {
+            let store = PostgresStore::connect(&pg_url).await.expect("connect pg");
+            let ctx = CallerContext::for_agent("ai:pg-reseal-alice");
+            store.store(&ctx, &mem_v2).await.expect("pg store v2");
+            let env_blob: Vec<u8> =
+                sqlx::query_scalar("SELECT encrypted_envelope FROM memories WHERE id = $1")
+                    .bind(&id_v2)
+                    .fetch_one(store.pool())
+                    .await
+                    .expect("fetch v2 blob");
+            assert_eq!(env_blob[0], RECORD_ENVELOPE_VERSION);
+        });
+    }
+
+    // 2. Run `ai-memory re-seal --store-url postgres://...` to migrate 0x03 -> 0x06.
+    let unused_sqlite = dir.path().join("must-never-open.db");
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+            (ENV_ENCRYPT_AT_REST, Some("1")),
+        ]);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        let args = ReSealArgs {
+            target_version: "v3".to_string(),
+            agent_id: Some("ai:pg-reseal-alice".to_string()),
+            key_dir: Some(key_dir.clone()),
+            store_url: Some(pg_url.clone()),
+            dry_run: false,
+            json: true,
+        };
+        let rc = rt
+            .block_on(run_reseal(&unused_sqlite, &args, false, &mut out))
+            .expect("pg cli reseal");
+        assert_eq!(rc, 0);
+        assert!(
+            !unused_sqlite.exists(),
+            "PG --store-url re-seal must never open SQLite"
+        );
+        let report: serde_json::Value = serde_json::from_slice(&stdout).expect("json report");
+        assert_eq!(report["backend"], "postgres");
+        assert_eq!(report["resealed"], 1);
+    }
+
+    // 3. Verify PG blob is now `0x06`, `PostgresStore::get` recovers plaintext,
+    // and direct `AI_MEMORY_ENVELOPE_VERSION=v3` insert writes `0x06` directly.
+    {
+        let _guard = common::MultiEnvVarGuard::apply(&[
+            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+            (ENV_ENCRYPT_AT_REST, Some("1")),
+            (ENV_ENVELOPE_VERSION, Some("v3")),
+        ]);
+        rt.block_on(async {
+            let store = PostgresStore::connect(&pg_url).await.expect("reconnect pg");
+            let ctx = CallerContext::for_agent("ai:pg-reseal-alice");
+            let env_blob: Vec<u8> =
+                sqlx::query_scalar("SELECT encrypted_envelope FROM memories WHERE id = $1")
+                    .bind(&id_v2)
+                    .fetch_one(store.pool())
+                    .await
+                    .expect("fetch v3 blob");
+            assert_eq!(env_blob[0], ENVELOPE_V3_VERSION);
+            let got = store.get(&ctx, &id_v2).await.expect("pg get v3");
+            assert_eq!(got.content, "pg classical secret for v3 reseal");
+
+            let mem_v3 = Memory {
+                id: uuid::Uuid::new_v4().to_string(),
+                title: "pg-direct-v3".to_string(),
+                content: "pg direct v3 secret".to_string(),
+                namespace: "default".to_string(),
+                created_at: now.clone(),
+                updated_at: now,
+                metadata: serde_json::json!({ "agent_id": "ai:pg-reseal-alice" }),
+                ..Memory::default()
+            };
+            let id_v3 = mem_v3.id.clone();
+            store
+                .store(&ctx, &mem_v3)
+                .await
+                .expect("pg direct v3 store");
+            let env_v3: Vec<u8> =
+                sqlx::query_scalar("SELECT encrypted_envelope FROM memories WHERE id = $1")
+                    .bind(&id_v3)
+                    .fetch_one(store.pool())
+                    .await
+                    .expect("fetch direct v3 blob");
+            assert_eq!(env_v3[0], ENVELOPE_V3_VERSION);
+            let got_v3 = store.get(&ctx, &id_v3).await.expect("pg get direct v3");
+            assert_eq!(got_v3.content, "pg direct v3 secret");
+        });
+    }
+}
+
+/// `#10813` / `#10804` / `#10795` (P0-8a & P0-8c) — Live PostgreSQL 19 twin
+/// proving cross-agent A2A `SendMessage(recipient=BOB)`, `POST /api/v1/notify`,
+/// and `POST /api/v1/signals(to_agent=BOB)` all route to Bob's PG `_inbox/bob`,
+/// append PG `a2a_delivery_events`, and push live SSE frames on `GET /api/v1/a2a/stream`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v110_p0_8_pg_a2a_cross_agent_send_notify_and_signal_stream() {
+    use ai_memory::a2a::{A2A_PROTOCOL_VERSION, A2A_RPC_PATH, HEADER_A2A_VERSION};
+    use ai_memory::config::{FeatureTier, HttpIdentityMode, ResolvedScoring};
+    use ai_memory::handlers::identity_binding::{EnrolledAgentKeys, api_key_sha256_hex};
+    use ai_memory::handlers::{ApiKeyState, AppState, StorageBackend};
+    use ai_memory::store::{CallerContext, Filter, MemoryStoreCore as _};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt as _;
+    use serde_json::json;
+    use std::sync::Arc;
+    use tokio::sync::{Mutex, RwLock};
+    use tower::ServiceExt as _;
+
+    let Some(env) = common::postgres_env::PostgresTestEnv::new("pg_a2a_p0_8").await else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let store = Arc::new(PostgresStore::connect(env.url()).await.expect("connect pg"));
+
+    let alice = "ai:pg-alice-p08";
+    let bob = "ai:pg-bob-p08";
+    let alice_key = "pg-alice-p08-secret-key-0123456789";
+    let bob_key = "pg-bob-p08-secret-key-0123456789";
+    let enrolled = Arc::new(EnrolledAgentKeys::from_map(
+        [
+            (api_key_sha256_hex(alice_key), alice.to_string()),
+            (api_key_sha256_hex(bob_key), bob.to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    ));
+
+    let scratch =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs/v110-p0-8-pg-a2a");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let dir = tempfile::tempdir_in(&scratch).expect("tempdir");
+    let dummy_path = dir.path().join("dummy-pg-a2a.db");
+    let dummy_conn = ai_memory::db::open(&dummy_path).expect("dummy db");
+    let app = AppState {
+        db: Arc::new(Mutex::new((
+            dummy_conn,
+            dummy_path,
+            ai_memory::config::ResolvedTtl::default(),
+            false,
+        ))),
+        resolved_ttl: Arc::new(ai_memory::config::ResolvedTtl::default()),
+        embedder: Arc::new(None),
+        vector_index: Arc::new(RwLock::new(None)),
+        federation: Arc::new(None),
+        tier_config: Arc::new(FeatureTier::Keyword.config()),
+        scoring: Arc::new(ResolvedScoring::default()),
+        profile: Arc::new(ai_memory::profile::Profile::core()),
+        mcp_config: Arc::new(None),
+        active_keypair: Arc::new(None),
+        family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
+        storage_backend: StorageBackend::Postgres,
+        store: Arc::clone(&store) as Arc<dyn ai_memory::store::MemoryStore>,
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
+        auto_tag_model: Arc::new(None),
+        llm_call_timeout: std::time::Duration::from_secs(30),
+        replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
+        verify_require_nonce: false,
+        federation_nonce_cache: Arc::new(
+            ai_memory::identity::replay::FederationNonceCache::default(),
+        ),
+        autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
+        recall_obs_queue: None,
+        recall_scope: Arc::new(None),
+        deferred_audit_queue: Arc::new(None),
+        admin_agent_ids: Arc::new(Vec::new()),
+        rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
+        runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
+        max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: Arc::clone(&enrolled),
+        http_identity_mode: HttpIdentityMode::Enforce,
+    };
+    let router = ai_memory::build_router(
+        ApiKeyState {
+            key: Some("pg-a2a-global-key-0123456789".to_string()),
+            mtls_enforced: false,
+            enrolled_agent_keys: enrolled,
+            identity_mode: HttpIdentityMode::Enforce,
+            ..Default::default()
+        },
+        app,
+    );
+
+    // Open Bob's live SSE stream before Alice sends.
+    let stream_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/a2a/stream")
+                .header("x-api-key", bob_key)
+                .body(Body::empty())
+                .expect("stream req"),
+        )
+        .await
+        .expect("stream resp");
+    assert_eq!(stream_resp.status(), StatusCode::OK);
+    let mut sse_body = stream_resp.into_body();
+
+    // 1. Cross-agent A2A SendMessage(recipient = bob) on live PG 19.
+    let send_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(A2A_RPC_PATH)
+                .header("content-type", "application/json")
+                .header("x-api-key", alice_key)
+                .header(HEADER_A2A_VERSION, A2A_PROTOCOL_VERSION)
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": "pg-p0-8-1",
+                        "method": "SendMessage",
+                        "params": {
+                            "message": {
+                                "messageId": "pg-cross-msg-1",
+                                "role": "ROLE_USER",
+                                "parts": [{ "text": "pg hello bob via a2a" }],
+                                "metadata": { "recipient": bob }
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .expect("send req"),
+        )
+        .await
+        .expect("send resp");
+    assert_eq!(send_resp.status(), StatusCode::OK);
+
+    // Verify `_inbox/<bob>` received it and `_inbox/<alice>` did NOT!
+    let bob_ctx = CallerContext::for_agent(bob);
+    let mut bob_filter = Filter::default();
+    bob_filter.namespace = Some(ai_memory::inbox_namespace(bob));
+    bob_filter.limit = 20;
+    let bob_rows = store
+        .list(&bob_ctx, &bob_filter)
+        .await
+        .expect("pg bob inbox");
+    assert!(
+        bob_rows
+            .iter()
+            .any(|m| m.content.contains("pg hello bob via a2a")),
+        "PG A2A cross-agent send must land in _inbox/{bob}"
+    );
+    let alice_ctx = CallerContext::for_agent(alice);
+    let mut alice_filter = Filter::default();
+    alice_filter.namespace = Some(ai_memory::inbox_namespace(alice));
+    alice_filter.limit = 20;
+    let alice_rows = store
+        .list(&alice_ctx, &alice_filter)
+        .await
+        .expect("pg alice inbox");
+    assert!(
+        !alice_rows
+            .iter()
+            .any(|m| m.content.contains("pg hello bob via a2a")),
+        "PG A2A cross-agent send must NOT land in sender _inbox/{alice}"
+    );
+
+    // 2. Live PG `POST /api/v1/notify` -> Bob's SSE stream.
+    let notify_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/notify")
+                .header("content-type", "application/json")
+                .header("x-api-key", alice_key)
+                .body(Body::from(
+                    json!({
+                        "target_agent_id": bob,
+                        "title": "pg notify wake",
+                        "content": "pg notify body"
+                    })
+                    .to_string(),
+                ))
+                .expect("notify req"),
+        )
+        .await
+        .expect("notify resp");
+    assert_eq!(notify_resp.status(), StatusCode::CREATED);
+
+    // 3. Live PG `POST /api/v1/signals` (`to_agent = bob`) -> Bob's SSE stream.
+    let sig_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/signals")
+                .header("content-type", "application/json")
+                .header("x-api-key", alice_key)
+                .body(Body::from(
+                    json!({
+                        "namespace": "team-pg-a2a",
+                        "subject": "pg signal wake",
+                        "to_agent": bob,
+                        "body": { "ok": true }
+                    })
+                    .to_string(),
+                ))
+                .expect("signal req"),
+        )
+        .await
+        .expect("signal resp");
+    assert_eq!(sig_resp.status(), StatusCode::OK);
+
+    // Confirm Bob's live SSE stream received all 3 PG deliveries!
+    let mut seen_a2a = false;
+    let mut seen_notify = false;
+    let mut seen_signal = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !(seen_a2a && seen_notify && seen_signal) && tokio::time::Instant::now() < deadline {
+        let next = tokio::time::timeout(std::time::Duration::from_millis(500), sse_body.frame())
+            .await
+            .ok()
+            .flatten();
+        let Some(Ok(frame)) = next else {
+            break;
+        };
+        if let Some(bytes) = frame.data_ref() {
+            let chunk = String::from_utf8_lossy(bytes);
+            if chunk.contains("pg-cross-msg-1") {
+                seen_a2a = true;
+            }
+            if chunk.contains("notify:") {
+                seen_notify = true;
+            }
+            if chunk.contains("signal:") {
+                seen_signal = true;
+            }
+        }
+    }
+    assert!(seen_a2a, "PG live SSE must receive A2A SendMessage");
+    assert!(seen_notify, "PG live SSE must receive POST /api/v1/notify");
+    assert!(seen_signal, "PG live SSE must receive POST /api/v1/signals");
+}

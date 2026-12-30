@@ -335,9 +335,25 @@ struct SignedEnvelope<'a> {
 
 impl SignedEnvelope<'_> {
     /// Constant-time check that the presented signature is the HMAC of
-    /// `<ts>.<METHOD>.<subject>.<body>`.
+    /// `<ts>.<METHOD>.<subject>.<body>`, honoring `AI_MEMORY_HASH_ALGORITHM`:
+    /// - accepts tagged `sha256=<hex>` / `sha384=<hex>` / `sha512=<hex>` when
+    ///   algorithm strength >= active floor (`#10521` Phase 3), and
+    /// - accepts legacy bare 64-hex SHA-256 only when the active floor is `Sha256`.
     fn signs(&self, method: &str, subject: &str) -> bool {
         let canonical = format!("{}.{method}.{subject}.{}", self.timestamp, self.body_str);
+        let min_alg = ai_memory_security::identity::hash_alg::active_hash_algorithm();
+        if self.sig_hex.contains('=') {
+            return crate::subscriptions::verify_webhook_signature(
+                self.sig_hex,
+                &self.key_hash,
+                &canonical,
+                min_alg,
+            )
+            .is_ok();
+        }
+        if min_alg != ai_memory_security::identity::hash_alg::HashAlgorithm::Sha256 {
+            return false;
+        }
         let expected = crate::subscriptions::hmac_sha256_hex(&self.key_hash, &canonical);
         constant_time_eq(expected.as_bytes(), self.sig_hex.as_bytes())
     }

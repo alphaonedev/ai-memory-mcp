@@ -170,10 +170,11 @@ pub(super) const SQL_COUNT_SEALED_ROWS_FOR_AGENT: &str = "SELECT COUNT(*) FROM m
 /// [`StoreError::IntegrityFailed`] carrying the sealed-rows refusal, the key
 /// directory being unreadable, or the seal itself failing; a backend error
 /// from the count.
-pub(super) async fn seal_content_guarded(
+pub(super) async fn seal_content_guarded_bound(
     conn: &mut sqlx::PgConnection,
     content: &str,
     agent_id: &str,
+    memory_id: &str,
 ) -> StoreResult<Option<(Vec<u8>, String)>> {
     if ai_memory_security::encryption::seal_would_mint(content, agent_id)
         .map_err(at_rest_seal_err)?
@@ -192,7 +193,8 @@ pub(super) async fn seal_content_guarded(
             ));
         }
     }
-    ai_memory_security::encryption::seal_content(content, agent_id).map_err(at_rest_seal_err)
+    ai_memory_security::encryption::seal_content_bound(content, agent_id, memory_id)
+        .map_err(at_rest_seal_err)
 }
 
 /// #2292 — shared at-rest content-seal computation for the postgres content-
@@ -231,7 +233,7 @@ pub(super) async fn seal_content_for_insert(
         .get("agent_id")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let sealed = seal_content_guarded(conn, &memory.content, agent_id).await?;
+    let sealed = seal_content_guarded_bound(conn, &memory.content, agent_id, &memory.id).await?;
     Ok(match sealed {
         // `placeholder` is the empty string `seal_content` returns alongside
         // the envelope; the ciphertext lives in `encrypted_envelope`.
@@ -266,7 +268,8 @@ impl UpsertSeal {
         memory: &Memory,
         sealed_under: String,
     ) -> StoreResult<Self> {
-        let sealed = seal_content_guarded(conn, &memory.content, &sealed_under).await?;
+        let sealed =
+            seal_content_guarded_bound(conn, &memory.content, &sealed_under, &memory.id).await?;
         Ok(match sealed {
             Some((envelope, placeholder)) => Self {
                 content_to_store: placeholder,

@@ -36,6 +36,27 @@ pub(super) const RECORD_DEK_LEN: usize = 32;
 /// reinterpreted under a different envelope version without failing the tag.
 const RECORD_INNER_AAD: &[u8] = &[super::RECORD_ENVELOPE_VERSION];
 
+/// Env var selecting the at-rest encryption envelope version (`#10521` Phase 2).
+///
+/// Accepted post-quantum values: `"v3"`, `"3"`, `"0x06"`, `"6"`, `"mlkem1024"`,
+/// `"pqc"` (case-insensitive). Unset or `"v2"`/`"0x03"` keeps the classical
+/// per-record ChaCha20-Poly1305 (`0x03`) envelope default.
+pub const ENV_ENVELOPE_VERSION: &str = "AI_MEMORY_ENVELOPE_VERSION";
+
+/// True when `AI_MEMORY_ENVELOPE_VERSION` selects post-quantum Envelope v3
+/// (`0x06`: ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM) for new at-rest seals.
+#[must_use]
+pub fn active_envelope_v3_enabled() -> bool {
+    matches!(
+        std::env::var(ENV_ENVELOPE_VERSION)
+            .ok()
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("v3" | "3" | "0x06" | "6" | "mlkem1024" | "pqc")
+    )
+}
+
 /// #3718 (review) — whether sealing for `agent_id` would MINT a key: at-rest
 /// encryption is on, the content is non-empty, the agent id is set, and no
 /// live key is loadable. The store-owning callers probe their sealed-row
@@ -47,7 +68,53 @@ pub fn seal_would_mint(content: &str, agent_id: &str) -> Result<bool> {
     if !encryption_enabled(None) || content.is_empty() || agent_id.is_empty() {
         return Ok(false);
     }
+    if active_envelope_v3_enabled() {
+        use super::keystore::{FileKemKeyStore, KemKeyStore as _};
+        let dir = super::keypair::keypair_persist_dir()?;
+        let store = FileKemKeyStore::new(dir);
+        return Ok(store.load_keypair(agent_id)?.is_none());
+    }
     Ok(load_keypair(agent_id)?.is_none())
+}
+
+/// `#10521` Phase 2 — seal `content` with row-identity binding (`memory_id`).
+///
+/// When `AI_MEMORY_ENVELOPE_VERSION=v3` (and at-rest encryption is active),
+/// seals into post-quantum Envelope v3 (`0x06`: ML-KEM-1024 + HKDF-SHA-384 +
+/// AES-256-GCM) through [`super::keystore::FileKemKeyStore`]; otherwise
+/// delegates to [`seal_content`] (`0x03` classical per-record envelope).
+///
+/// # Errors
+/// Fails closed if `agent_id` or `memory_id` is empty when encryption is active,
+/// or on keystore / AEAD errors.
+pub fn seal_content_bound(
+    content: &str,
+    agent_id: &str,
+    memory_id: &str,
+) -> Result<Option<(Vec<u8>, String)>> {
+    if !encryption_enabled(None) || content.is_empty() {
+        return Ok(None);
+    }
+    if active_envelope_v3_enabled() {
+        if agent_id.is_empty() {
+            return Err(anyhow!(
+                "encryption at rest is enabled (Envelope v3) but memory has no agent_id — \
+                 refusing to store plaintext"
+            ));
+        }
+        if memory_id.is_empty() {
+            return Err(anyhow!(
+                "encryption at rest is enabled (Envelope v3) but memory has no memory_id — \
+                 refusing to store unbound ciphertext"
+            ));
+        }
+        let dir = super::keypair::keypair_persist_dir()?;
+        let store = super::keystore::FileKemKeyStore::new(dir);
+        let bytes =
+            super::envelope_v3::seal_content_v3_with_store(content, agent_id, memory_id, &store)?;
+        return Ok(Some((bytes, String::new())));
+    }
+    seal_content(content, agent_id)
 }
 
 /// Env var gating at-rest encryption. Named const (v1.0.0 §5.3 cutline

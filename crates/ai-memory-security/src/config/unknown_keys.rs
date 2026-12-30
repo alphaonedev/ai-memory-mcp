@@ -460,17 +460,26 @@ mod tests {
         // `[corroboration]` (5 leaves -> 194); #10836 added
         // `[security].require_agent_attestation` (195); #10521 Phase 1 added
         // `[tls].profile` (196); #10813 CV-A4 added `a2a.public_agent_card`
-        // (1 leaf -> 197).
+        // (1 leaf -> 197); #10813 P0-8 added `a2a.grpc_bind` and
+        // `a2a.grpc_client_ca` (2 leaves -> 199).
         let leaves = accepted_leaf_keys();
         assert!(
             leaves.iter().any(|k| k == "a2a.public_agent_card"),
             "missing a2a.public_agent_card in accepted schema leaves"
         );
         assert!(
+            leaves.iter().any(|k| k == "a2a.grpc_bind"),
+            "missing a2a.grpc_bind in accepted schema leaves"
+        );
+        assert!(
+            leaves.iter().any(|k| k == "a2a.grpc_client_ca"),
+            "missing a2a.grpc_client_ca in accepted schema leaves"
+        );
+        assert!(
             leaves.iter().any(|k| k == "tls.profile"),
             "missing tls.profile in accepted schema leaves"
         );
-        assert_eq!(accepted_leaf_count(), 197, "{leaves:#?}");
+        assert_eq!(accepted_leaf_count(), 199, "{leaves:#?}");
     }
 
     #[test]
