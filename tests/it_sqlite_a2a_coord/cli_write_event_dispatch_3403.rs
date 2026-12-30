@@ -170,6 +170,7 @@ fn store_args(namespace: &str, title: &str, content: &str) -> ai_memory::cli::st
         capability_file: None,
         authority_origin: None,
         falsifiers: None,
+        on_conflict: None,
     }
 }
 

@@ -47,8 +47,12 @@ pub(super) fn cluster_observations(memories: &[Memory]) -> Vec<Vec<MemoryId>> {
             if used[i] {
                 continue;
             }
+            // `#3153` — stage candidate indices and commit `used[idx] = true`
+            // ONLY when the cluster reaches `MIN_CLUSTER_SIZE`. Marking `j`
+            // used eagerly permanently starved `j` from forming a valid
+            // cluster with later peers whenever seed `i` fell short.
+            let mut member_idxs = vec![i];
             let mut cluster = vec![group[i].id.clone()];
-            used[i] = true;
             for j in (i + 1)..group.len() {
                 if used[j] {
                     continue;
@@ -58,10 +62,13 @@ pub(super) fn cluster_observations(memories: &[Memory]) -> Vec<Vec<MemoryId>> {
                 }
                 if pair_co_occurs(group[i], group[j]) {
                     cluster.push(group[j].id.clone());
-                    used[j] = true;
+                    member_idxs.push(j);
                 }
             }
             if cluster.len() >= MIN_CLUSTER_SIZE {
+                for idx in member_idxs {
+                    used[idx] = true;
+                }
                 clusters.push(cluster);
             }
         }
@@ -174,4 +181,43 @@ pub(super) fn jaccard_similarity(a: &str, b: &str) -> f64 {
 #[cfg(test)]
 pub(crate) fn temporal_window_seconds() -> i64 {
     chrono::Duration::days(TEMPORAL_WINDOW_DAYS).num_seconds()
+}
+
+#[cfg(all(test, feature = "sal"))]
+mod clustering_rollback_tests_3153 {
+    use super::cluster_observations;
+    use crate::models::{Memory, MemoryKind, Tier};
+
+    fn obs(id: &str, content: &str) -> Memory {
+        Memory {
+            id: id.to_string(),
+            title: format!("title-{id}"),
+            content: content.to_string(),
+            namespace: "ns-3153".to_string(),
+            tier: Tier::Mid,
+            memory_kind: MemoryKind::Observation,
+            metadata: serde_json::json!({"agent_id": "ai:curator-test"}),
+            access_count: 3,
+            created_at: "2026-06-01T00:00:00.000000Z".to_string(),
+            ..Memory::default()
+        }
+    }
+
+    #[test]
+    fn aborted_seed_rolls_back_used_so_peer_forms_valid_cluster_3153() {
+        // A overlaps B (Jaccard = 2/6 = 0.333 >= 0.25) but NOT C or D (0.0).
+        // B, C, D pairwise overlap (Jaccard >= 0.333 >= 0.25).
+        // Before #3153, seed A claimed B (cluster len 2 < MIN_CLUSTER_SIZE=3)
+        // and discarded the cluster WITHOUT clearing used[B], starving [B,C,D].
+        let a = obs("a", "alpha beta gamma delta");
+        let b = obs("b", "alpha beta epsilon zeta");
+        let c = obs("c", "epsilon zeta eta theta");
+        let d = obs("d", "epsilon zeta eta iota");
+        let clusters = cluster_observations(&[a, b, c, d]);
+        assert_eq!(
+            clusters,
+            vec![vec!["b".to_string(), "c".to_string(), "d".to_string()]],
+            "#3153: B must be released when A's cluster falls below MIN_CLUSTER_SIZE"
+        );
+    }
 }

@@ -202,6 +202,7 @@ mod write_clock_10416_tests {
         let needle_utc = concat!("Utc::now().", "to_rfc3339()");
         let needle_now = concat!("now.", "to_rfc3339()");
         let needle_real = concat!("real.", "to_rfc3339()");
+        let needle_release = concat!("release_now().", "to_rfc3339()");
         for (name, src) in [
             (
                 "versioned_update_txn.rs",
@@ -228,6 +229,14 @@ mod write_clock_10416_tests {
                 include_str!("pending_approve_execute_4025.rs"),
             ),
             ("links.rs", include_str!("links.rs")),
+            (
+                "merge_barrier_9147.rs",
+                include_str!("merge_barrier_9147.rs"),
+            ),
+            ("reflect.rs", include_str!("reflect.rs")),
+            ("entities.rs", include_str!("entities.rs")),
+            ("lineage_rewind.rs", include_str!("lineage_rewind.rs")),
+            ("embeddings_space.rs", include_str!("embeddings_space.rs")),
         ] {
             for (idx, line) in src.lines().enumerate() {
                 if line.trim_start().starts_with("//") {
@@ -236,8 +245,9 @@ mod write_clock_10416_tests {
                 assert!(
                     !line.contains(needle_utc)
                         && !line.contains(needle_now)
-                        && !line.contains(needle_real),
-                    "#10416 regression: {name}:{} must use WriteClock::now()?.canonical(): {line}",
+                        && !line.contains(needle_real)
+                        && !line.contains(needle_release),
+                    "#10416/#10637 regression: {name}:{} must use WriteClock::now()?.canonical(): {line}",
                     idx + 1
                 );
             }

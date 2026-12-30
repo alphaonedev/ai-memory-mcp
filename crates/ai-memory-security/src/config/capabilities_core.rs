@@ -137,6 +137,7 @@ impl TierConfig {
                 // `[permissions].mode` is unset in `config.toml`.
                 mode: active_permissions_mode().as_str().to_string(),
                 active_rules: 0,
+                governed_namespace_standards: None,
                 // v0.7.0 K5: zero-state — no policies known until the
                 // overlay queries the live DB. `Vec::is_empty` means
                 // the field is omitted from the wire entirely (matches
@@ -760,8 +761,14 @@ pub struct CapabilityPermissions {
     /// Enforcement mode. `"advisory"` until P4 ships the gate.
     pub mode: String,
     /// Number of namespace standards whose `metadata.governance` is
-    /// non-null. Counts policies, not memories.
+    /// non-null. Counts namespace-standard governance policies, not
+    /// `governance_rules` rows (see `governance.rules_*` for live
+    /// operator-signed rules counts, `#3032`).
     pub active_rules: usize,
+    /// `#3032` — Explicit alias clarifying that [`Self::active_rules`] counts
+    /// governed namespace standards rather than `governance_rules` rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governed_namespace_standards: Option<usize>,
     /// v0.7.0 K5: ordered list of one-line summaries — one entry per
     /// active governance policy, sorted lexicographically by namespace.
     /// Each entry names the namespace plus the policy's `write`,

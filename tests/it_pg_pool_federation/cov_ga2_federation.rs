@@ -1418,7 +1418,7 @@ async fn pg_sync_push_via_store_empty_batch_acks() {
         status.is_success(),
         "pg empty sync_push_via_store acks; status={status} body={b}"
     );
-    assert_eq!(b["storage_backend"], "postgres");
+    assert!(b.get("storage_backend").is_none(), "#8962: body={b}");
 }
 
 #[cfg(feature = "sal-postgres")]

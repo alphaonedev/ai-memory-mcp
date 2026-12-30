@@ -188,7 +188,6 @@ pub async fn delete_memory(
                             "reason": crate::errors::msg::GOVERNANCE_REQUIRES_APPROVAL,
                             "action": "delete",
                             "memory_id": mem.id,
-                            (field_names::STORAGE_BACKEND): "postgres",
                         })),
                     )
                         .into_response();

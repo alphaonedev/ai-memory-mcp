@@ -106,7 +106,9 @@ pub use crate::namespace::{
     handle_namespace_set_standard_trusted,
 };
 #[cfg(feature = "sal")]
-pub use crate::namespace::{authorize_namespace_standard_parent, merge_governance_for_response};
+pub use crate::namespace::{
+    authorize_namespace_standard_parent, merge_governance_for_response, severed_governance_response,
+};
 pub use crate::notify::{
     DEDUP_HIT_FIELD, handle_inbox, handle_notify, handle_notify_as_sender,
     handle_notify_as_sender_stamped,

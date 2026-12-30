@@ -560,6 +560,21 @@ async fn run(
     .await;
 
     // ─────────────────────────────────────────────────────────────────
+    // Phase 4b — `archived_memory_links` (#10392 / #10639).
+    //
+    // Copies archived link snapshots in deterministic `(archived_at,
+    // source_id, target_id, relation)` order via `export_archived_links_page`
+    // and `import_archived_links` (`ON CONFLICT DO NOTHING`).
+    phase_archived_links(
+        from,
+        to,
+        page_size,
+        namespace_filter.as_deref(),
+        &mut report,
+    )
+    .await;
+
+    // ─────────────────────────────────────────────────────────────────
     // Phase 5 — `governance_rules` (#2807).
     //
     // Copies all governance rule rows (preserving raw `enabled`, `signature`,
@@ -610,6 +625,104 @@ async fn phase_governance_rules(
                 ));
             }
         }
+    }
+}
+
+/// Phase 4b of [`run`] — copy `archived_memory_links` in deterministic pages
+/// of `page_size`, preserving signatures, temporal windows, and CID pins.
+async fn phase_archived_links(
+    from: &dyn MemoryStore,
+    to: Option<&dyn MemoryStore>,
+    page_size: usize,
+    namespace_filter: Option<&str>,
+    report: &mut MigrationReport,
+) {
+    const MAX_ARCHIVED_LINK_ROWS: usize = 1_000_000;
+    let dry_run = to.is_none();
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    let mut offset: usize = 0;
+
+    loop {
+        let page = match from
+            .export_archived_links_page(namespace_filter, page_size, offset)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                report.errors.push(format!(
+                    "source export_archived_links_page failed at offset {offset}: {e}"
+                ));
+                return;
+            }
+        };
+        let page_len = page.len();
+        if page_len == 0 {
+            break;
+        }
+        let mut batch = Vec::with_capacity(page_len);
+        for row in page {
+            let key = (
+                row.source_id.clone(),
+                row.target_id.clone(),
+                row.relation.clone(),
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+            if report.archived_links_read >= MAX_ARCHIVED_LINK_ROWS {
+                report.errors.push(format!(
+                    "source exceeds the {MAX_ARCHIVED_LINK_ROWS}-archived-link migrate cap; \
+                     refusing to continue rather than risk silent truncation"
+                ));
+                return;
+            }
+            report.archived_links_read += 1;
+            batch.push(row);
+        }
+        if !batch.is_empty() {
+            report.batches += 1;
+            if let Some(dst) = to {
+                match dst.import_archived_links(&batch).await {
+                    Ok(outcome) => {
+                        report.archived_links_written += outcome.written;
+                        report.archived_links_skipped += outcome.skipped;
+                        if outcome.written + outcome.skipped != batch.len() {
+                            report.errors.push(format!(
+                                "incomplete archived_links batch write at offset {offset}: sent {} rows, \
+                                 destination reported written={} skipped={}",
+                                batch.len(),
+                                outcome.written,
+                                outcome.skipped
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        report.errors.push(format!(
+                            "write archived_links batch at offset {offset} ({} rows) failed: {e}",
+                            batch.len()
+                        ));
+                    }
+                }
+            }
+        }
+        if page_len < page_size {
+            break;
+        }
+        offset += page_len;
+    }
+
+    if !dry_run
+        && report.errors.is_empty()
+        && report.archived_links_written + report.archived_links_skipped
+            != report.archived_links_read
+    {
+        report.errors.push(format!(
+            "incomplete archived_links migrate: read {} rows but wrote {} and skipped {} \
+             with no recorded error — refusing to report success",
+            report.archived_links_read,
+            report.archived_links_written,
+            report.archived_links_skipped
+        ));
     }
 }
 

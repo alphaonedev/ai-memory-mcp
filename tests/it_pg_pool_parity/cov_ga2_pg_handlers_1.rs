@@ -469,7 +469,7 @@ pg_test!(pg_list_pending_admin_sees_seeded_row, url, {
     // assertion failure) so it never leaks into the global pending list.
     cleanup_pending_ns(store.pool(), &ns).await;
     assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert_eq!(body["owner_scope"], "admin");
     let pending = body["pending"].as_array().expect("pending array");
     assert!(
@@ -506,7 +506,7 @@ pg_test!(pg_list_pending_non_admin_filtered_to_caller, url, {
     // assertion failure) so it never leaks into the global pending list.
     cleanup_pending_ns(store.pool(), &ns).await;
     assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert_eq!(body["owner_scope"], "caller");
     let pending = body["pending"].as_array().expect("pending array");
     assert!(
@@ -532,7 +532,7 @@ pg_test!(pg_register_agent_postgres_arm, url, {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert_eq!(body["agent_id"], agent_id);
     assert!(
         body["id"].is_string(),
@@ -668,7 +668,7 @@ pg_test!(pg_import_memories_postgres_arm, url, {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "import body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert_eq!(
         body["imported"], 2,
         "both rows import on the pg arm; body={body}"

@@ -11,7 +11,7 @@ use crate::store::{
     CallerContext, ReplayTranscriptEntry, StoreError, StoreResult, VerifyFilter, VerifyLinkReport,
 };
 
-use super::errors::{box_anyhow_ref, box_err, owner_refusal_or_backend};
+use super::errors::{box_anyhow_ref, box_err, owner_refusal_or_backend, write_funnel_err};
 use super::owner_gate::delete_link_metadata;
 use super::{SqliteStore, owner_gate_test_hook};
 
@@ -40,7 +40,7 @@ impl SqliteStore {
                 crate::storage::LinkClaimWindow::from_link(link),
             )
             .map(|_| ())
-            .map_err(box_err)
+            .map_err(write_funnel_err)
         })
         .await
     }
@@ -327,7 +327,7 @@ impl SqliteStore {
                 keypair,
                 crate::storage::LinkClaimWindow::from_link(link),
             )
-            .map_err(box_err)
+            .map_err(write_funnel_err)
         })
         .await
     }

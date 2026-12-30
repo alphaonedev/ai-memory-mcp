@@ -311,7 +311,7 @@ async fn postgres_recall_purity_sal_and_http_entry_paths() {
                 !mems.is_empty(),
                 "HTTP pg recall must return the corpus: {v}"
             );
-            assert_eq!(v["storage_backend"], "postgres");
+            assert!(v.get("storage_backend").is_none(), "#8962: {v}");
             expected_growth += i64::try_from(mems.len()).unwrap();
         }
     }

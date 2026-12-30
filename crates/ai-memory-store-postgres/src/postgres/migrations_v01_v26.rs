@@ -239,7 +239,10 @@ impl PostgresStore {
                  true
              )
              WHERE jsonb_typeof(metadata -> 'governance') = 'object'
-               AND NOT (metadata -> 'governance' ? 'inherit')",
+               AND (
+                   NOT (metadata -> 'governance' ? 'inherit')
+                   OR jsonb_typeof(metadata -> 'governance' -> 'inherit') = 'null'
+               )",
         )
         .execute(&mut *tx)
         .await

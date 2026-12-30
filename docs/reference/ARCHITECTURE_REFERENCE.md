@@ -84,9 +84,15 @@ a new wire field is one struct field + one constructor branch per
 surface (`from_mcp_params` / `from_http_query` / `from_http_body` /
 `from_cli_args`), not four positional-arg signatures.
 
-### Upsert Behavior
+### Upsert Behavior (`on_conflict`)
 
-Storing a memory with the same `(title, namespace)` updates the existing one. Tier is never downgraded (takes max). Expiry is only cleared if the new memory is `long`-tier.
+Conflict handling on `(title, namespace)` collisions is governed by `on_conflict` (`error` | `merge` | `version`, `#3035`):
+
+- **HTTP (`POST /api/v1/memories` and `POST /api/v1/memories/bulk`):** defaults to `on_conflict = "error"` (`409 Conflict` when `(title, namespace)` already exists); callers explicitly pass `on_conflict = "merge"` (upsert) or `"version"` (allocate a versioned title).
+- **MCP (`memory_store`):** defaults to `error` for v2-aware clients (`ai:claude-code`, `ai:ai-memory-cli/v2`) and `merge` for legacy v1 clients; accepts explicit `on_conflict` (`error` | `merge` | `version`).
+- **CLI (`ai-memory store`):** defaults to `merge` for backwards compatibility and accepts `--on-conflict error|merge|version`.
+
+When `on_conflict = "merge"` updates an existing row, tier is never downgraded (takes max) and expiry is only cleared if the new memory is `long`-tier.
 
 ### Mobile target support (v0.7.0 Posture-1a, issue #1068)
 

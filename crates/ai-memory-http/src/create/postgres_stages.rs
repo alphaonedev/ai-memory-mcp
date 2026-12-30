@@ -168,7 +168,6 @@ pub(super) async fn enforce_pg_governance(
                 "status": "pending",
                 (field_names::PENDING_ID): pending_id,
                 "namespace": mem.namespace,
-                (field_names::STORAGE_BACKEND): "postgres",
             })),
         )
             .into_response()),

@@ -296,6 +296,7 @@ fn cli_store_args(title: &str, ns: &str) -> ai_memory::cli::store::StoreArgs {
         capability_file: None,
         authority_origin: None,
         falsifiers: None,
+        on_conflict: None,
     }
 }
 

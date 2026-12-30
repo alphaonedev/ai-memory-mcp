@@ -1333,7 +1333,7 @@ async fn pg_subscribe_namespace_form_synthesizes_url_pg() {
         json!({
             "agent_id": "pg-sub-agent",
             "namespace": "pgfake-sub-ns",
-            "events": "memory.created",
+            "events": "memory_store",
             "secret": "test-secret",
         }),
         "pg-sub-agent",

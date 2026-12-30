@@ -839,7 +839,7 @@ async fn h8b_subscribe_event_filter_round_trips() {
 
     let body = serde_json::json!({
         "url": "https://example.com/hook",
-        "events": "memory.created",
+        "events": "memory_store",
         "namespace_filter": "global",
         "secret": "h8b-test-secret",
     });
@@ -860,7 +860,7 @@ async fn h8b_subscribe_event_filter_round_trips() {
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["events"], "memory.created");
+    assert_eq!(v["events"], "memory_store");
     assert_eq!(v["namespace_filter"], "global");
 }
 
@@ -1098,7 +1098,7 @@ async fn h8b_list_subscriptions_returns_seeded_rows() {
             &lock.0,
             &crate::subscriptions::NewSubscription {
                 url: "https://example.com/b",
-                events: "memory.updated",
+                events: "memory_promote",
                 secret: None,
                 namespace_filter: Some("ns2"),
                 agent_filter: Some("alice"),

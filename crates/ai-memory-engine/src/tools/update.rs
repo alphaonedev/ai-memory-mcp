@@ -636,8 +636,16 @@ fn handle_update_inner(
             // fails (e.g. a VersionConflict, or #3152 an illegal lifecycle
             // edge that rolled the patch back) so a retry storm cannot
             // slowly inflate the counter.
-            if let Some((ref owner, ref ns, delta)) = quota_charge {
-                let _ = crate::quotas::refund_storage_only(conn, owner, ns, delta);
+            if let Some((ref owner, ref ns, delta)) = quota_charge
+                && let Err(re) = crate::quotas::refund_storage_only(conn, owner, ns, delta)
+            {
+                tracing::warn!(
+                    agent_id = %owner,
+                    namespace = %ns,
+                    delta,
+                    error = %re,
+                    "#9617: MCP update quota storage refund failed on write error"
+                );
             }
             return Err(conflict_or_string(e));
         }
@@ -646,8 +654,16 @@ fn handle_update_inner(
     if !found {
         // FBL-12 — refund on the not-found tail (the row vanished
         // between the charge and the write); the growth never landed.
-        if let Some((ref owner, ref ns, delta)) = quota_charge {
-            let _ = crate::quotas::refund_storage_only(conn, owner, ns, delta);
+        if let Some((ref owner, ref ns, delta)) = quota_charge
+            && let Err(re) = crate::quotas::refund_storage_only(conn, owner, ns, delta)
+        {
+            tracing::warn!(
+                agent_id = %owner,
+                namespace = %ns,
+                delta,
+                error = %re,
+                "#9617: MCP update quota storage refund failed on not-found path"
+            );
         }
         return Err(crate::errors::msg::MEMORY_NOT_FOUND.into());
     }

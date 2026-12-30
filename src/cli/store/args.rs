@@ -138,4 +138,9 @@ pub struct StoreArgs {
     /// `[{condition, evidence_kind?, check_uri?, status?, source_ref?}]`.
     #[arg(long = "falsifiers", value_name = "JSON")]
     pub falsifiers: Option<String>,
+    /// `#3035` — Conflict strategy when a memory with the same `(title, namespace)`
+    /// already exists: `merge` (default on CLI — upsert), `error` (refuse), or
+    /// `version` (store under the next versioned title).
+    #[arg(long = "on-conflict")]
+    pub on_conflict: Option<String>,
 }

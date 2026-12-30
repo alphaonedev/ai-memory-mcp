@@ -68,7 +68,11 @@ fn list_archived_impl(
         i64::try_from(limit)?
     }));
     let limit_idx = params_vec.len();
-    params_vec.push(Box::new(if scoped { 0 } else { offset }));
+    params_vec.push(Box::new(if scoped {
+        0_i64
+    } else {
+        i64::try_from(offset).unwrap_or(i64::MAX)
+    }));
     let offset_idx = params_vec.len();
     let sql = format!(
         "{SQL_ARCHIVE_LIST_PROJECTION} {where_sql}\

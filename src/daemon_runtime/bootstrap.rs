@@ -720,12 +720,11 @@ pub(super) async fn init_embedder_llm_and_federation(
         // `host:<hostname>` default. A blank flag is skipped by the
         // resolver, so it can never collapse the identity to empty.
         federation::identity::resolve_federation_identity(params.federation_identity),
-        // v0.7.0 fold-A2A1.4 (#702) — thread the operator-configured
-        // `[api] api_key` into federation outbound so peer POSTs carry
-        // `x-api-key`. Without this, cross-host federation BREAKS when
-        // any peer runs with api-key auth (peer returns 401 → quorum
-        // never converges). `None` keeps the prior behaviour unchanged.
-        app_config.api_key.clone(),
+        // v0.7.0 fold-A2A1.4 (#702) + #9382 — thread the NORMALIZED
+        // `[api] api_key` (blank/whitespace collapsed to `None`) into
+        // federation outbound so peer POSTs carry valid `x-api-key` and
+        // never send blank or CRLF headers.
+        sq.normalized_api_key.clone(),
     )
     .context("federation config")?;
     // #9996 — peers are deny-scoped unless AI_MEMORY_FED_PEER_OUTBOUND_SCOPE

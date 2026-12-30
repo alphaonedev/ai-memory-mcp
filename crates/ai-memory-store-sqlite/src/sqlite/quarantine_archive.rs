@@ -875,6 +875,32 @@ impl SqliteStore {
         .await
     }
 
+    pub(super) async fn export_archived_links_page_impl(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::store::ArchivedMemoryLinkRow>> {
+        let namespace = namespace.map(str::to_string);
+        self.with_read(move |conn| {
+            let namespace = namespace.as_deref();
+            archive_migrate_9946::export_archived_links_page_sqlite(conn, namespace, limit, offset)
+        })
+        .await
+    }
+
+    pub(super) async fn import_archived_links_impl(
+        &self,
+        rows: &[crate::store::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        let rows = rows.to_vec();
+        self.with_write(move |conn| {
+            let rows = rows.as_slice();
+            archive_migrate_9946::import_archived_links_sqlite(conn, rows)
+        })
+        .await
+    }
+
     pub(super) async fn archive_stats_impl(&self) -> StoreResult<serde_json::Value> {
         self.with_read(move |conn| db::archive_stats(conn).map_err(box_err))
             .await

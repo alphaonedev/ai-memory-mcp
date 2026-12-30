@@ -361,3 +361,30 @@ fn the_session_config_defaults_are_bounded_3470() {
     );
     assert!(!cfg.handshake_timeout.is_zero());
 }
+
+/// `#9639` (`CONCURRENCY-23`): `write_framed_with_deadline` on the wake-client
+/// session must time out cleanly instead of hanging forever when the peer
+/// stalls and the UDS send buffer fills up.
+#[tokio::test]
+async fn session_write_framed_times_out_when_peer_stalls_9639() {
+    let (client, _stalled_peer) = tokio::net::UnixStream::pair().expect("create unix stream pair");
+    let (_r, mut w) = client.into_split();
+    let payload = Bytes::from(vec![b'y'; crate::wake_hub::limits::MAX_FRAME_BYTES]);
+    let mut timed_out = false;
+    for _ in 0..4096 {
+        if let Err(err) =
+            write_framed_with_deadline(&mut w, payload.clone(), Duration::from_millis(25)).await
+        {
+            assert!(
+                err.to_string().contains("timed out"),
+                "expected timeout error; got: {err}"
+            );
+            timed_out = true;
+            break;
+        }
+    }
+    assert!(
+        timed_out,
+        "#9639: stalled UDS peer must trigger session write_framed deadline timeout"
+    );
+}

@@ -20,6 +20,7 @@ pub(super) struct PreparedStore {
     pub(super) write_v2: Option<PathBuf>,
     pub(super) capability: Option<String>,
     pub(super) capability_file: Option<PathBuf>,
+    pub(super) on_conflict: crate::mcp::tools::OnConflictMode,
 }
 
 /// Resolve the content payload: literal `-` means read stdin via the
@@ -260,6 +261,10 @@ pub(super) fn prepare_store(
         falsifiers,
     };
 
+    let on_conflict =
+        crate::mcp::tools::OnConflictMode::parse(args.on_conflict.as_deref().unwrap_or("merge"))
+            .map_err(|e| anyhow::anyhow!(e))?;
+
     Ok(PreparedStore {
         mem,
         agent_id,
@@ -269,5 +274,6 @@ pub(super) fn prepare_store(
         write_v2: args.write_v2,
         capability: args.capability,
         capability_file: args.capability_file,
+        on_conflict,
     })
 }

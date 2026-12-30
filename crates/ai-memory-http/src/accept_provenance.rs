@@ -80,6 +80,21 @@ pub fn resolve_from_headers(headers: &axum::http::HeaderMap) -> ProvenanceShape 
         .unwrap_or(ProvenanceShape::Minimal)
 }
 
+/// `#3029` — Resolve provenance shape for an HTTP recall request: an explicit
+/// `verbose_provenance` query/body boolean takes precedence over the
+/// `Accept-Provenance` header; `None` falls through to [`resolve_from_headers`].
+#[must_use]
+pub fn resolve_for_request(
+    explicit: Option<bool>,
+    headers: &axum::http::HeaderMap,
+) -> ProvenanceShape {
+    match explicit {
+        Some(true) => ProvenanceShape::Verbose,
+        Some(false) => ProvenanceShape::Minimal,
+        None => resolve_from_headers(headers),
+    }
+}
+
 /// Inner parser exposed for direct testing. Case-insensitive trim.
 #[must_use]
 pub fn parse_value(raw: &str) -> ProvenanceShape {
@@ -224,5 +239,34 @@ mod tests {
         assert_eq!(a, a.clone());
         assert!(a.is_verbose());
         assert!(!ProvenanceShape::Minimal.is_verbose());
+    }
+
+    #[test]
+    fn resolve_for_request_override_matrix_3029() {
+        let h_none = HeaderMap::new();
+        let h_verbose = hm("accept-provenance", "verbose");
+        let h_minimal = hm("accept-provenance", "minimal");
+
+        assert_eq!(resolve_for_request(None, &h_none), ProvenanceShape::Minimal);
+        assert_eq!(
+            resolve_for_request(Some(true), &h_none),
+            ProvenanceShape::Verbose
+        );
+        assert_eq!(
+            resolve_for_request(Some(false), &h_none),
+            ProvenanceShape::Minimal
+        );
+        assert_eq!(
+            resolve_for_request(None, &h_verbose),
+            ProvenanceShape::Verbose
+        );
+        assert_eq!(
+            resolve_for_request(Some(false), &h_verbose),
+            ProvenanceShape::Minimal
+        );
+        assert_eq!(
+            resolve_for_request(Some(true), &h_minimal),
+            ProvenanceShape::Verbose
+        );
     }
 }

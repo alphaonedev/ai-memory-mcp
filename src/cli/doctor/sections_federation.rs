@@ -404,37 +404,55 @@ pub(super) fn section_webhook(conn: &rusqlite::Connection) -> ReportSection {
     let mut facts = Vec::new();
     let mut severity = Severity::Info;
     let mut note: Option<String> = None;
+    let mut push_note = |msg: String| {
+        note = Some(match note.take() {
+            Some(prev) => format!("{prev}; {msg}"),
+            None => msg,
+        });
+    };
 
-    let sub_count = db::count_subscriptions(conn).unwrap_or(0);
-    facts.push(("subscription_count".into(), sub_count.to_string()));
-
-    let (dispatched, failed) = db::doctor_webhook_delivery_totals(conn).unwrap_or((0, 0));
-    facts.push(("dispatched_total".into(), dispatched.to_string()));
-    facts.push(("failed_total".into(), failed.to_string()));
-
-    if dispatched > 0 {
-        let success_rate = ((dispatched.saturating_sub(failed)) as f64 / dispatched as f64) * 100.0;
-        facts.push(("success_rate_pct".into(), format!("{success_rate:.2}")));
-        // 95% lifetime success threshold. P5 will refine this to a
-        // rolling-1h window when the dispatch table grows a timestamp
-        // log; for now we use the lifetime totals already present in
-        // `subscriptions.dispatch_count` / `failure_count`.
-        if success_rate < 95.0 {
-            severity = Severity::Warning;
-            note = Some(format!(
-                "lifetime delivery success {success_rate:.2}% < 95% threshold"
+    match db::count_subscriptions(conn) {
+        Ok(sub_count) => {
+            facts.push(("subscription_count".into(), sub_count.to_string()));
+        }
+        Err(e) => {
+            severity = Severity::Critical;
+            facts.push(("subscription_count".into(), format!("unavailable ({e})")));
+            push_note(format!(
+                "#4781: webhook subscription count query failed ({e})"
             ));
         }
-    } else {
-        facts.push(("success_rate_pct".into(), "no_deliveries_yet".into()));
     }
 
-    // #3659 — the persisted delivery history is only as good as the status
-    // transitions that reached it. A row still `pending` past the settle
-    // window is a delivery whose ack/failed UPDATE was lost (or never
-    // attempted), so the totals above are known to be incomplete. Measured
-    // from the table; the live per-stage failure counters are on the
-    // daemon's /health `webhook_audit_delivery` and /metrics.
+    match db::doctor_webhook_delivery_totals(conn) {
+        Ok((dispatched, failed)) => {
+            facts.push(("dispatched_total".into(), dispatched.to_string()));
+            facts.push(("failed_total".into(), failed.to_string()));
+
+            if dispatched > 0 {
+                let success_rate =
+                    ((dispatched.saturating_sub(failed)) as f64 / dispatched as f64) * 100.0;
+                facts.push(("success_rate_pct".into(), format!("{success_rate:.2}")));
+                if success_rate < 95.0 {
+                    severity = severity_max(severity, Severity::Warning);
+                    push_note(format!(
+                        "lifetime delivery success {success_rate:.2}% < 95% threshold"
+                    ));
+                }
+            } else {
+                facts.push(("success_rate_pct".into(), "no_deliveries_yet".into()));
+            }
+        }
+        Err(e) => {
+            severity = Severity::Critical;
+            facts.push(("dispatched_total".into(), format!("unavailable ({e})")));
+            facts.push(("failed_total".into(), format!("unavailable ({e})")));
+            push_note(format!(
+                "#4781: webhook delivery totals query failed ({e}) — delivery health is unknown"
+            ));
+        }
+    }
+
     let cutoff = (chrono::Utc::now() - chrono::Duration::seconds(db::WEBHOOK_AUDIT_SETTLE_SECS))
         .to_rfc3339();
     match db::doctor_webhook_audit_pending(conn, &cutoff) {
@@ -442,21 +460,19 @@ pub(super) fn section_webhook(conn: &rusqlite::Connection) -> ReportSection {
             facts.push(("audit_rows_pending".into(), pending.to_string()));
             facts.push(("audit_rows_pending_stale".into(), stale.to_string()));
             if stale > 0 {
-                severity = Severity::Warning;
-                let msg = format!(
+                severity = severity_max(severity, Severity::Warning);
+                push_note(format!(
                     "{stale} delivery audit row(s) still `pending` after {} s: their \
                      ack/failed status update never landed, so dispatched/failed totals \
                      understate reality (#3659)",
                     db::WEBHOOK_AUDIT_SETTLE_SECS
-                );
-                note = Some(match note.take() {
-                    Some(prev) => format!("{prev}; {msg}"),
-                    None => msg,
-                });
+                ));
             }
         }
         Err(e) => {
+            severity = Severity::Critical;
             facts.push(("audit_rows_pending".into(), format!("unavailable ({e})")));
+            push_note(format!("#4781: webhook audit pending query failed ({e})"));
         }
     }
 
@@ -492,5 +508,26 @@ pub(super) struct WebhookProbe<'a>(pub(super) &'a rusqlite::Connection);
 impl DiagnosticProbe for WebhookProbe<'_> {
     fn run(&self) -> ReportSection {
         section_webhook(self.0)
+    }
+}
+
+#[cfg(test)]
+mod webhook_fault_tests_4781 {
+    use super::*;
+
+    #[test]
+    fn webhook_section_reports_critical_on_storage_fault_4781() {
+        let conn = rusqlite::Connection::open_in_memory().expect("bare sqlite");
+        let section = section_webhook(&conn);
+        assert_eq!(
+            section.severity,
+            Severity::Critical,
+            "#4781: storage read faults must escalate Webhook section to Critical; got: {section:?}"
+        );
+        assert!(
+            section.note.as_deref().is_some_and(|n| n.contains("#4781")),
+            "expected actionable #4781 note; got: {:?}",
+            section.note
+        );
     }
 }

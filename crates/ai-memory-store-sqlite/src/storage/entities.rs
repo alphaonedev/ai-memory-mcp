@@ -181,11 +181,7 @@ pub fn entity_register_as(
                 crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)?;
             }
 
-            let now = if session_agent.is_some() {
-                crate::identity::attest::now_attestable_rfc3339()
-            } else {
-                Utc::now().to_rfc3339()
-            };
+            let now = crate::models::write_clock::WriteClock::now()?.canonical();
             let mut mem = Memory {
                 cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
                 valid_from: None,
@@ -240,7 +236,7 @@ pub fn entity_register_as(
             (id, true)
         };
 
-        let now = Utc::now().to_rfc3339();
+        let now = crate::models::write_clock::WriteClock::now()?.canonical();
         {
             let mut stmt = conn.prepare(
                 "INSERT OR IGNORE INTO entity_aliases (entity_id, alias, created_at)

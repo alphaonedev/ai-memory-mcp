@@ -305,7 +305,6 @@ pub(super) fn postgres_stats_envelope(stats: &crate::models::Stats) -> serde_jso
         // v1.0.0 #4024 — durable transition-identity row count, SHAPE PARITY
         // with the sqlite handler (which serializes `Stats` directly).
         "action_transition_nonces": stats.action_transition_nonces,
-        (field_names::STORAGE_BACKEND): "postgres",
     })
 }
 
@@ -359,7 +358,7 @@ mod stats_envelope_parity_tests {
         }
         assert_eq!(postgres["live"], 6);
         assert_eq!(postgres["expired_pending_gc"], 1);
-        assert_eq!(postgres["storage_backend"], "postgres");
+        assert!(postgres.get("storage_backend").is_none());
     }
 }
 

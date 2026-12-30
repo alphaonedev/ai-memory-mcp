@@ -1335,6 +1335,14 @@ impl crate::store::MemoryStoreGovernance for SqliteStore {
         self.get_namespace_standard_impl(_ctx, namespace).await
     }
 
+    async fn get_namespace_standard_state(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+    ) -> StoreResult<crate::store::traits::NamespaceStandardState> {
+        self.get_namespace_standard_state_impl(ctx, namespace).await
+    }
+
     async fn build_namespace_chain(&self, namespace: &str) -> StoreResult<Vec<String>> {
         self.build_namespace_chain_impl(namespace).await
     }
@@ -1856,6 +1864,24 @@ impl crate::store::MemoryStoreArchivePortability for SqliteStore {
     ) -> StoreResult<ArchiveImportOutcome> {
         self.gate_record_stop()?;
         self.import_archived_impl(rows).await
+    }
+
+    async fn export_archived_links_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::store::ArchivedMemoryLinkRow>> {
+        self.export_archived_links_page_impl(namespace, limit, offset)
+            .await
+    }
+
+    async fn import_archived_links(
+        &self,
+        rows: &[crate::store::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        self.gate_record_stop()?;
+        self.import_archived_links_impl(rows).await
     }
 
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {

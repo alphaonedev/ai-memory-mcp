@@ -84,13 +84,16 @@ pub async fn list_archive(
     // Pre-batch5 the postgres branch dispatched through
     // `list_archived_via_store`, which downcasted to `PostgresStore`
     // via the `as_any_for_postgres` hatch.
+    let offset = match crate::validate_offset(q.offset) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     #[cfg(feature = "sal-postgres")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         let limit = q
             .limit
             .unwrap_or(crate::storage::ARCHIVE_DEFAULT_PAGE_LIMIT)
             .clamp(1, crate::storage::LIST_MAX_LIMIT);
-        let offset = q.offset.unwrap_or(0);
         return match app
             .store
             .list_archived(q.namespace.as_deref(), limit, offset)
@@ -105,7 +108,6 @@ pub async fn list_archive(
         .limit
         .unwrap_or(crate::storage::ARCHIVE_DEFAULT_PAGE_LIMIT)
         .clamp(1, crate::storage::LIST_MAX_LIMIT);
-    let offset = q.offset.unwrap_or(0);
     // PERF-1 (FX-3): wrap rusqlite scan in `db_op`. archived_memories
     // can carry hundreds of thousands of rows on long-running daemons;
     // the LIMIT/OFFSET scan can take 50ms+ at the tail and would
@@ -211,8 +213,7 @@ pub async fn restore_archive(
                 }
                 // #9052 (slip-pg-52) — the PG restore fans out through the
                 // funnel before it returns.
-                let mut receipt =
-                    json!({"restored": true, "id": id, (field_names::STORAGE_BACKEND): "postgres"});
+                let mut receipt = json!({"restored": true, "id": id});
                 if let Err(resp) = super::fed_fanout::fanout_into(
                     &app,
                     super::fed_fanout::FanoutEffect::Restore(&id, &restore_ns),
@@ -427,7 +428,6 @@ pub async fn purge_archive(
             Ok(n) => Json(json!({
                 "purged": n,
                 (field_names::OWNER_SCOPE): if is_admin { "admin" } else { "caller" },
-                (field_names::STORAGE_BACKEND): "postgres",
             }))
             .into_response(),
             Err(e) => store_err_to_response(e),
@@ -691,7 +691,6 @@ pub async fn archive_by_ids(
             "missing": missing,
             "count": archived.len(),
             "reason": reason,
-            (field_names::STORAGE_BACKEND): "postgres",
         });
         if let Err(resp) = super::fed_fanout::fanout_bulk_into(
             &app,

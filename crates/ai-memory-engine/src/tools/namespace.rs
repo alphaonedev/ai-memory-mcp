@@ -27,7 +27,7 @@ pub use governance::{auto_register_path_hierarchy, extract_governance};
 #[allow(unused_imports)]
 pub(crate) use governance::corrupt_governance_response;
 #[allow(unused_imports)]
-pub use governance::merge_governance_for_response;
+pub use governance::{merge_governance_for_response, severed_governance_response};
 #[allow(unused_imports)]
 pub use schema::{
     NamespaceClearStandardRequest, NamespaceClearStandardTool, NamespaceGetStandardRequest,

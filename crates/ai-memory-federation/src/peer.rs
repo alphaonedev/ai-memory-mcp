@@ -324,6 +324,16 @@ impl FederationConfig {
             crate::governance::audit::load_daemon_signing_key(&sender_agent_id),
             &sender_agent_id,
         );
+        // `#9382` — normalize outbound `api_key`: collapse empty / whitespace-only
+        // values to `None`, and reject embedded CR/LF/NUL control characters that
+        // would produce invalid HTTP `x-api-key` headers at send time.
+        let api_key = match api_key {
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) if raw.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) => {
+                anyhow::bail!("federation outbound api_key must not contain CR, LF, or NUL bytes");
+            }
+            other => other,
+        };
         Ok(Some(Self {
             policy,
             peers,
@@ -604,5 +614,49 @@ mod minted_peer_id_tests_3654 {
         assert!(!is_minted_peer_id(&format!("peer-h1{}", "A".repeat(32))));
         assert!(!is_minted_peer_id(&format!("peer-h1{}", "0".repeat(33))));
         assert!(!is_minted_peer_id("peer-0:https://peer.example"));
+    }
+
+    /// `#9382` — `FederationConfig::build` collapses empty/whitespace-only
+    /// `api_key` to `None` and rejects CR/LF/NUL bytes fail-closed.
+    #[test]
+    fn federation_config_normalizes_and_validates_outbound_api_key_9382() {
+        use super::FederationConfig;
+        use std::time::Duration;
+
+        let blank = FederationConfig::build(
+            1,
+            &["https://peer.example:9077".to_string()],
+            Duration::from_secs(5),
+            None,
+            None,
+            None,
+            "ai:test-9382".to_string(),
+            Some("   \t  ".to_string()),
+        )
+        .expect("blank api_key must collapse cleanly")
+        .expect("quorum_writes=1 yields Some");
+        assert!(
+            blank.api_key.is_none(),
+            "#9382: whitespace-only api_key must collapse to None"
+        );
+
+        for bad in ["tok\r\nX-Evil: 1", "tok\nline", "tok\0nul"] {
+            let err = FederationConfig::build(
+                1,
+                &["https://peer.example:9077".to_string()],
+                Duration::from_secs(5),
+                None,
+                None,
+                None,
+                "ai:test-9382".to_string(),
+                Some(bad.to_string()),
+            )
+            .err()
+            .expect("control chars in api_key must be rejected");
+            assert!(
+                err.to_string().contains("CR, LF, or NUL"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
     }
 }

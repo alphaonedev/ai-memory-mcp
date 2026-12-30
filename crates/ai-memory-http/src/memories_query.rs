@@ -101,6 +101,9 @@ pub async fn list_memories(
         )
             .into_response();
     }
+    if let Err(resp) = crate::validate_offset(p.offset) {
+        return resp;
+    }
     let review_due_before_canon = match p.review_due_before.as_deref() {
         None => None,
         Some(raw) => match crate::models::review_due::validate_review_due_at(raw) {

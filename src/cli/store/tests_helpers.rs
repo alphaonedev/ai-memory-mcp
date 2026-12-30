@@ -44,6 +44,7 @@ pub(super) fn default_args() -> StoreArgs {
         capability_file: None,
         authority_origin: None,
         falsifiers: None,
+        on_conflict: None,
     }
 }
 

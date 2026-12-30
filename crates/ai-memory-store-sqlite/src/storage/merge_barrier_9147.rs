@@ -193,7 +193,7 @@ fn federated_delete_in_tx(conn: &Connection, id: &str) -> Result<bool> {
     if !live_deleted {
         // No live row reached `delete`'s tombstone: tombstone (signed) and
         // record the erasure here so the id cannot be re-admitted by LWW.
-        let now = Utc::now().to_rfc3339();
+        let now = crate::models::write_clock::WriteClock::now()?.canonical();
         tombstone_and_erase(
             conn,
             id,
@@ -270,7 +270,7 @@ pub(super) fn federated_delete_authorized_in_tx(
 /// [`super::dequarantine_if_verified_unit`] after evidence-bound verification.
 pub(crate) fn dequarantine(conn: &Connection, id: &str) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     // `#10830` (`SEC-P1-7`) — if a quarantined row also carries a
     // `metadata.contamination` marker (from inbound ancestor taint), releasing
     // quarantine MUST transition `Quarantined -> Contaminated`, never `Open`.

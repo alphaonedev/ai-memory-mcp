@@ -348,17 +348,18 @@ pub(super) fn init_banner_hooks_and_reload(
     Ok(())
 }
 
-/// Prepared TLS / mTLS listener configuration ready for `axum_server::bind`.
+/// Prepared TLS / mTLS listener configuration with an ALREADY-BOUND TCP socket
+/// ready for `axum_server::from_tcp` (`#3042`).
 pub(super) struct PreparedTlsListener {
     pub(super) tls_config: axum_server::tls_rustls::RustlsConfig,
     pub(super) cert_peer_bindings: Option<std::collections::HashMap<[u8; 32], String>>,
     pub(super) agent_table: Option<Arc<crate::mtls_agent_binding::AgentBindingTable>>,
-    pub(super) socket_addr: std::net::SocketAddr,
+    pub(super) listener: std::net::TcpListener,
 }
 
-/// Load TLS/mTLS rustls config, certificate-to-agent binding table, spawn the
-/// daily managed-certificate renewal task when `material.managed`, and emit
-/// mTLS cert-peer binding boot warnings.
+/// Load TLS/mTLS rustls config, verify cert-peer bindings, bind the TCP
+/// listener FIRST (`#3042`), spawn managed-certificate renewal if active, and
+/// only THEN log `"ai-memory listening on https://{bound_addr}"`.
 pub(super) async fn prepare_tls_listener(
     material: &TlsMaterial,
     host: &str,
@@ -380,33 +381,7 @@ pub(super) async fn prepare_tls_listener(
         tls::load_rustls_config(cert, key).await?
     };
     let agent_table = crate::mtls_agent_binding::boot_from_env(mtls_allowlist).await?;
-    tracing::info!("ai-memory listening on https://{addr}");
     let socket_addr: std::net::SocketAddr = addr.parse()?;
-
-    if material.managed {
-        let reload = tls_config.clone();
-        let host = host.to_string();
-        let renewal_task = tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(
-                    crate::tls_bootstrap::RENEWAL_CHECK_INTERVAL_SECS,
-                ))
-                .await;
-                let key_dir = match crate::identity::keypair::default_key_dir() {
-                    Ok(d) => d,
-                    Err(e) => {
-                        tracing::error!(target: crate::transit_encryption::TRACING_TARGET, error = %e, "#3709: certificate renewal check FAILED (key directory); the listener keeps its current certificate — fix before it expires: {}", crate::transit_encryption::REMEDY_TLS_RENEW);
-                        continue;
-                    }
-                };
-                let _tick = crate::tls_bootstrap::renewal_tick(&reload, &key_dir, &host).await;
-            }
-        });
-        server_aux_tasks_for_run
-            .lock()
-            .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
-            .push(renewal_task);
-    }
 
     let cert_peer_bindings = if mtls_allowlist.is_some() {
         tls::cert_peer_binding_map_from_env()?
@@ -434,11 +409,45 @@ pub(super) async fn prepare_tls_listener(
         let (n, m) = (bindings.len(), tls::cert_peer_binding_mode());
         tracing::info!(bound_fingerprints = n, "{M_SRV_BND} {m:?}");
     }
+
+    // `#3042` — Bind the TCP socket BEFORE spawning background renewal tasks or
+    // logging `"ai-memory listening on https://..."` so an EADDRINUSE / bind
+    // failure never emits a false listening INFO line.
+    let listener = std::net::TcpListener::bind(socket_addr)?;
+    listener.set_nonblocking(true)?;
+    let bound_addr = listener.local_addr()?;
+
+    if material.managed {
+        let reload = tls_config.clone();
+        let host = host.to_string();
+        let renewal_task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(
+                    crate::tls_bootstrap::RENEWAL_CHECK_INTERVAL_SECS,
+                ))
+                .await;
+                let key_dir = match crate::identity::keypair::default_key_dir() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        tracing::error!(target: crate::transit_encryption::TRACING_TARGET, error = %e, "#3709: certificate renewal check FAILED (key directory); the listener keeps its current certificate — fix before it expires: {}", crate::transit_encryption::REMEDY_TLS_RENEW);
+                        continue;
+                    }
+                };
+                let _tick = crate::tls_bootstrap::renewal_tick(&reload, &key_dir, &host).await;
+            }
+        });
+        server_aux_tasks_for_run
+            .lock()
+            .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
+            .push(renewal_task);
+    }
+
+    tracing::info!("ai-memory listening on https://{bound_addr}");
     Ok(PreparedTlsListener {
         tls_config,
         cert_peer_bindings,
         agent_table,
-        socket_addr,
+        listener,
     })
 }
 

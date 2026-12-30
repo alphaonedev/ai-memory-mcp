@@ -391,7 +391,6 @@ pub(super) async fn execute_postgres_recall(
                 "recall_id": recall_id,
                 (field_names::TOKENS_USED): budget_outcome.tokens_used,
                 "mode": mode,
-                (field_names::STORAGE_BACKEND): "postgres",
                 (field_names::RECALL_COVERAGE): coverage,
             });
             if let Some(b) = budget_tokens {

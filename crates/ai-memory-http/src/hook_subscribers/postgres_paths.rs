@@ -362,7 +362,6 @@ pub(super) async fn set_namespace_standard_pg(
                 "namespace": ns,
                 (field_names::STANDARD_ID): standard_id,
                 "parent": body.parent,
-                (field_names::STORAGE_BACKEND): "postgres",
             });
             // #8741 round 1 (F8 / sec-F3) — both effects are read back
             // from the store; a failed or empty read-back is the exact
@@ -458,22 +457,32 @@ pub(super) async fn get_namespace_standard_pg(
     }
 
     if inherit {
-        // S35 contract — return the FULL chain of standards from
-        // leaf → root so the caller sees both child and parent
-        // rules layered into one view. Mirrors the sqlite
-        // `handle_namespace_get_standard` inherit branch which
-        // returns `chain` + `standards` arrays.
+        use crate::store::traits::NamespaceStandardState;
         let mut standards: Vec<serde_json::Value> = Vec::new();
         let mut withheld: usize = 0;
         for candidate in &chain {
-            if let Ok(Some((standard_id, parent))) =
-                app.store.get_namespace_standard(bind_ctx, candidate).await
+            match app
+                .store
+                .get_namespace_standard_state(bind_ctx, candidate)
+                .await
             {
-                // #2543 — fetch the body under admin (so SAL private
-                // filter does not collapse Withheld into Absent), then
-                // apply the canonical predicate before any title /
-                // content / governance bytes enter the response.
-                match app.store.get(bind_ctx, &standard_id).await {
+                Ok(NamespaceStandardState::Unbound) => {}
+                Ok(NamespaceStandardState::Severed { parent_namespace }) => {
+                    standards.push(json!({
+                        "namespace": candidate,
+                        (field_names::STANDARD_ID): serde_json::Value::Null,
+                        "id": serde_json::Value::Null,
+                        (field_names::PARENT_NAMESPACE): parent_namespace,
+                        "severed": true,
+                        (field_names::GOVERNANCE):
+                            crate::mcp::severed_governance_response(),
+                        "warning": "namespace standard was severed (standard memory deleted); writes are owner-floored until re-bound or cleared",
+                    }));
+                }
+                Ok(NamespaceStandardState::Bound {
+                    standard_id,
+                    parent_namespace: parent,
+                }) => match app.store.get(bind_ctx, &standard_id).await {
                     Ok(m)
                         if crate::visibility::is_readable_on_query(
                             &m,
@@ -489,21 +498,14 @@ pub(super) async fn get_namespace_standard_pg(
                             "content": m.content,
                             "priority": m.priority,
                             (field_names::PARENT_NAMESPACE): parent,
-                            (field_names::GOVERNANCE): m.metadata
-                                .get(crate::META_KEY_GOVERNANCE)
-                                .cloned()
-                                .unwrap_or(serde_json::Value::Null),
+                            (field_names::GOVERNANCE):
+                                crate::mcp::merge_governance_for_response(&m.metadata),
                         }));
                     }
                     Ok(_) => {
-                        // Binding exists; body not visible — honesty
-                        // count only (never the namespace name of a
-                        // withheld chain link).
                         withheld += 1;
                     }
                     Err(_) => {
-                        // Dangling binding: surface id without body
-                        // (matches pre-fix dangling shape).
                         standards.push(json!({
                             "namespace": candidate,
                             (field_names::STANDARD_ID): standard_id,
@@ -511,13 +513,10 @@ pub(super) async fn get_namespace_standard_pg(
                             (field_names::PARENT_NAMESPACE): parent,
                         }));
                     }
-                }
+                },
+                Err(e) => return store_err_to_response(e),
             }
         }
-        // Pick the closest (leaf-most) *visible* entry as the resolved
-        // standard for the response root level so existing
-        // single-standard consumers still see the expected
-        // `standard_id` when the caller may read it.
         let closest = standards.first().cloned().unwrap_or(json!({}));
         let mut body = json!({
             "namespace": ns,
@@ -532,19 +531,21 @@ pub(super) async fn get_namespace_standard_pg(
                 .unwrap_or(serde_json::Value::Null),
             (field_names::PARENT_NAMESPACE): closest.get(field_names::PARENT_NAMESPACE).cloned()
                 .unwrap_or(serde_json::Value::Null),
-            (field_names::STORAGE_BACKEND): "postgres",
         });
         if withheld > 0 {
             body[field_names::STANDARDS_WITHHELD] = json!(withheld);
         }
         return (StatusCode::OK, Json(body)).into_response();
     }
-    // Non-inherit form — single exact-match lookup.
-    match app.store.get_namespace_standard(bind_ctx, ns).await {
-        Ok(Some((standard_id, _parent))) => match app.store.get(bind_ctx, &standard_id).await {
+    // Non-inherit form — single exact-match 3-state lookup (#3030).
+    use crate::store::traits::NamespaceStandardState;
+    match app.store.get_namespace_standard_state(bind_ctx, ns).await {
+        Ok(NamespaceStandardState::Bound { standard_id, .. }) => match app
+            .store
+            .get(bind_ctx, &standard_id)
+            .await
+        {
             Ok(m) => {
-                // #2543 — if the bound memory exists and is not visible,
-                // do not leak its id (MCP honesty shape).
                 if !crate::visibility::is_readable_on_query(
                     &m,
                     Some(visibility_caller),
@@ -587,17 +588,28 @@ pub(super) async fn get_namespace_standard_pg(
             }
             Err(e) => return store_err_to_response(e),
         },
-        Ok(None) => {}
-        Err(e) => return store_err_to_response(e),
+        Ok(NamespaceStandardState::Severed { .. }) => (
+            StatusCode::OK,
+            Json(json!({
+                "namespace": ns,
+                (field_names::STANDARD_ID): serde_json::Value::Null,
+                "severed": true,
+                (field_names::GOVERNANCE):
+                    crate::mcp::severed_governance_response(),
+                "warning": "namespace standard was severed (standard memory deleted); writes are owner-floored until re-bound or cleared",
+            })),
+        )
+            .into_response(),
+        Ok(NamespaceStandardState::Unbound) => (
+            StatusCode::OK,
+            Json(json!({
+                "namespace": ns,
+                (field_names::STANDARD_ID): serde_json::Value::Null,
+            })),
+        )
+            .into_response(),
+        Err(e) => store_err_to_response(e),
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "namespace": ns,
-            (field_names::STANDARD_ID): serde_json::Value::Null,
-        })),
-    )
-        .into_response()
 }
 
 pub(super) async fn clear_namespace_standard_pg(
@@ -618,7 +630,6 @@ pub(super) async fn clear_namespace_standard_pg(
             let mut body = json!({
                 "cleared": true,
                 "namespace": ns,
-                (field_names::STORAGE_BACKEND): "postgres",
             });
             let namespaces = [ns.to_string()];
             match fed_fanout::fanout_into(

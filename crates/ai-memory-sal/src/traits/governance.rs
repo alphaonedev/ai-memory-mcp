@@ -10,6 +10,21 @@ use crate::{
     ApproveOutcome, CallerContext, GovernedAction, RejectOutcome, StoreError, StoreResult,
 };
 
+/// `#3030` — Three-state namespace standard binding distinguishing a severed
+/// row (`standard_id IS NULL`, enforcing Owner-floor writes) from an unbound
+/// namespace (no `namespace_meta` row).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamespaceStandardState {
+    Unbound,
+    Severed {
+        parent_namespace: Option<String>,
+    },
+    Bound {
+        standard_id: String,
+        parent_namespace: Option<String>,
+    },
+}
+
 #[async_trait::async_trait]
 pub trait MemoryStoreGovernance: Send + Sync {
     // ==================================================================
@@ -180,6 +195,22 @@ pub trait MemoryStoreGovernance: Send + Sync {
         Err(StoreError::UnsupportedCapability {
             capability: "GOVERNANCE_GET_STANDARD".to_string(),
         })
+    }
+
+    /// `#3030` — Three-state namespace standard lookup (`Unbound` vs `Severed`
+    /// vs `Bound`). Default delegates to [`Self::get_namespace_standard`].
+    async fn get_namespace_standard_state(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+    ) -> StoreResult<NamespaceStandardState> {
+        match self.get_namespace_standard(ctx, namespace).await? {
+            Some((standard_id, parent_namespace)) => Ok(NamespaceStandardState::Bound {
+                standard_id,
+                parent_namespace,
+            }),
+            None => Ok(NamespaceStandardState::Unbound),
+        }
     }
 
     // ==================================================================

@@ -8,6 +8,7 @@ pub const MIGRATE_COPIED_TABLES: &[&str] = &[
     "memories",
     "memory_links",
     "archived_memories",
+    "archived_memory_links",
     crate::storage::schema_integrity::TABLE_GOVERNANCE_RULES,
 ];
 
@@ -156,10 +157,6 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
     (
         "skill_outcomes",
         "v112 #10765/#10806 (CV-B6): append-only signed skill outcome evidence rows",
-    ),
-    (
-        "archived_memory_links",
-        "tracked in #10392: archive link snapshots",
     ),
     (
         "namespace_meta",
