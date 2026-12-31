@@ -664,7 +664,8 @@ mod reflection_fault_tests_4780 {
     fn reflection_section_reports_critical_on_storage_fault_4780() {
         // Fresh bare rusqlite connection with no memories/signed_events tables
         // forces storage read faults in all reflection doctor queries.
-        let conn = rusqlite::Connection::open_in_memory().expect("bare sqlite");
+        let conn =
+            crate::storage::open_unmigrated(std::path::Path::new(":memory:")).expect("bare sqlite");
         let section = section_reflection_health(&conn);
         assert_eq!(
             section.severity,

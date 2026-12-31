@@ -528,7 +528,8 @@ mod tests {
     #[test]
     fn plain_schema_and_auto_vacuum_pointer_map_accounting_cov() {
         // 1. Plain table-only DB without views/vtables takes WholeFileBySqlite path.
-        let plain = Connection::open_in_memory().expect("in-memory plain");
+        let plain =
+            crate::storage::connection::open_unarmed_for_test(std::path::Path::new(":memory:"));
         plain
             .execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO t VALUES (1, 'a');")
             .expect("seed plain");
@@ -539,7 +540,7 @@ mod tests {
 
         // 2. Auto-vacuum DB with a VIEW forces WholeFileByPageAccounting + pointer_map_pages + reserved_bytes.
         let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
-        let av = Connection::open(tmp.path()).expect("open av");
+        let av = crate::storage::connection::open_unarmed_for_test(tmp.path());
         av.execute_batch(
             "PRAGMA auto_vacuum = FULL;
              CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT);

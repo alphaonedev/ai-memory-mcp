@@ -945,7 +945,7 @@ writes. Three options:
 3. **Move to three DCs.** Three-of-three or three-of-five quorum;
    single-DC failure becomes tolerable.
 
-The [`FederationConfig`](../crates/ai-memory-federation/src/lib.rs) `policy` field
+The [`FederationConfig`](../crates/ai-memory-federation/src/config.rs) `policy` field
 ([`QuorumPolicy`](../src/replication.rs), its `w` member) carries the
 quorum width; the operator chooses it explicitly.
 

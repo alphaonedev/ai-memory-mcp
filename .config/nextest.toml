@@ -90,12 +90,6 @@ threads-required = 'num-cpus'
 filter = 'test(=row_attestations_10040::operational_tables_supersede_and_stay_in_budget_10040) | test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'
 threads-required = 'num-cpus'
 
-# #10749 — isolate on-demand CREATE/DROP DATABASE DDL clone test from concurrent
-# PG slot contention so DROP DATABASE WITH (FORCE) never contends with checkpoints.
-[[profile.ci.overrides]]
-filter = 'binary(it_pg_pool_core) & test(=pg_test_pool_isolation_10749::pg_pool_ddl_isolated_clones_and_drops_on_drop)'
-threads-required = 'num-cpus'
-
 # #9192 / #10749 — 100k-row PG nonce-claim bound test carries an explicit
 # BULK_CEILING = 720s assertion; give nextest 180s x 4 = 720s headroom (< 2100s
 # watchdog) to match the test's own 720s assertion instead of SIGTERM at 360s.
@@ -150,10 +144,6 @@ filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_with
 threads-required = 'num-test-threads'
 
 [[profile.ci-pg-pool.overrides]]
-filter = 'binary(it_pg_pool_core) & test(=pg_test_pool_isolation_10749::pg_pool_ddl_isolated_clones_and_drops_on_drop)'
-threads-required = 'num-test-threads'
-
-[[profile.ci-pg-pool.overrides]]
 filter = 'binary(it_pg_pool_governance) & test(=signed_events_legacy_cutoff_10074_pg::c6_cutoff_over_a_multi_page_prefix_agrees_10106)'
 slow-timeout = { period = "180s", terminate-after = 4 }
 
@@ -184,10 +174,6 @@ test-group = 'g11-detector'
 
 [[profile.ci-pg-pool-macos.overrides]]
 filter = 'test(=migrate_archive_9946::migrate_copies_100k_archived_memories_within_bound_9946)'
-threads-required = 'num-test-threads'
-
-[[profile.ci-pg-pool-macos.overrides]]
-filter = 'binary(it_pg_pool_core) & test(=pg_test_pool_isolation_10749::pg_pool_ddl_isolated_clones_and_drops_on_drop)'
 threads-required = 'num-test-threads'
 
 [[profile.ci-pg-pool-macos.overrides]]

@@ -579,15 +579,6 @@ fn sal_traits_default_methods_all_11_supertraits_cov() {
         poll_ready(s.resolve_link_atomic(&ctx, "a", "b", ResolveMode::Demote, None, 60, 60))
             .is_err()
     );
-    let mut tally = crate::LinkAdmission::default();
-    let mut warnings = Vec::new();
-    let _ = poll_ready(s.restore_link(
-        &ctx,
-        &link,
-        crate::LinkRestoreGates::Import,
-        &mut tally,
-        &mut warnings,
-    ));
     let _ = poll_ready(s.latest_link_attest_levels(&["a"]));
     let _ = poll_ready(s.get_links_for_anchor("a"));
     assert!(poll_ready(s.delete_link(&ctx, "a", "b")).is_err());

@@ -517,7 +517,8 @@ mod webhook_fault_tests_4781 {
 
     #[test]
     fn webhook_section_reports_critical_on_storage_fault_4781() {
-        let conn = rusqlite::Connection::open_in_memory().expect("bare sqlite");
+        let conn =
+            crate::storage::open_unmigrated(std::path::Path::new(":memory:")).expect("bare sqlite");
         let section = section_webhook(&conn);
         assert_eq!(
             section.severity,

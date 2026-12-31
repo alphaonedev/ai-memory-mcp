@@ -228,7 +228,8 @@ mod tests {
 
     #[test]
     fn pqc_prep_upgrades_rebuilds_legacy_tables_and_is_idempotent_cov() {
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        let conn =
+            crate::storage::connection::open_unarmed_for_test(std::path::Path::new(":memory:"));
         // 1. Empty DB -> no-op
         ensure_pqc_prep_schema_upgrades(&conn).expect("empty db noop");
 

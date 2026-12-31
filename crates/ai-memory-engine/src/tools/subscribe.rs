@@ -827,6 +827,7 @@ mod d1_4_985_tests {
 
     #[test]
     fn subscribe_validates_event_types_and_echoes_stored_events_3370() {
+        let _agent_id_env_guard = crate::identity::agent_id_env_test_lock();
         let conn = crate::db::open(std::path::Path::new(":memory:")).expect("open in-memory db");
         crate::db::register_agent(&conn, "ai:sub-3370", "test", &[]).expect("register agent");
         // Empty event_types rejected

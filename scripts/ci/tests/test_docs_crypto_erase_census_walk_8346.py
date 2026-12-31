@@ -1406,7 +1406,7 @@ LIB_KNOWN_MACROS = {
 LIB_MOD = "pubmodencryption;"
 # The names the census region resolves outside itself are DERIVED from the region text (`derive_external_names`);
 # only their count is pinned, so a region edit that adds or drops one is reviewed against the item names of mod.rs.
-EXTERNAL_NAMES_COUNT = 182 + len(("clippy", "disallowed_methods", "docs_census_8350_tests", "workspace_paths", "workspace_root"))
+EXTERNAL_NAMES_COUNT = 188 + len(("clippy", "disallowed_methods", "docs_census_8350_tests", "workspace_paths", "workspace_root"))
 # The one external name that is legitimately declared outside the region: the const the census reads.
 OUTSIDE_RESOLVED = ("CRYPTO_ERASABLE_ENVELOPE_VERSIONS",)
 # Attribute words that change how a name resolves or where a module's code comes from, in any spelling.
@@ -1429,7 +1429,7 @@ USE_SURFACE = (
     'usestd::sync::atomic::{AtomicBool,Ordering};',
     'pubuseenvelope::{AEAD_KEY_LEN,ENVELOPE_VERSION,Envelope,NONCE_LEN,PUBKEY_LEN,TAG_LEN,decrypt,encrypt,};',
     'pub(crate)useenvelope::{decrypt_bytes,encrypt_bytes};',
-    'pubuseenvelope_v3::{ENVELOPE_V3_LOGICAL_VERSION,ENVELOPE_V3_VERSION,EnvelopeV3,EnvelopeV3Binding,EnvelopeV3Error,SUITE_MLKEM1024_HKDF_SHA384_AES256GCM,V3_KEY_LEN,V3_NONCE_LEN,V3_TAG_LEN,V3_WRAPPED_DEK_LEN,decrypt_v3,encrypt_v3,envelope_v3_error,open_content_v3,open_content_v3_from_disk,open_content_v3_in,reseal_agent_envelope_to_v3_in,reseal_v2_to_v3,seal_content_v3,};',
+    'pubuseenvelope_v3::{ENVELOPE_V3_LOGICAL_VERSION,ENVELOPE_V3_VERSION,EnvelopeV3,EnvelopeV3Binding,EnvelopeV3Error,SUITE_MLKEM1024_HKDF_SHA384_AES256GCM,V3_KEY_LEN,V3_NONCE_LEN,V3_TAG_LEN,V3_WRAPPED_DEK_LEN,decrypt_v3,encrypt_v3,envelope_v3_error,open_content_v3,open_content_v3_from_disk,open_content_v3_in,open_content_v3_with_store,reseal_agent_envelope_to_v3_in,reseal_agent_envelope_to_v3_with_store,reseal_v2_to_v3,seal_content_v3,seal_content_v3_with_store,};',
     'pubusekeypair::{ISSUE_TAG,KeyAbsent,KeyGenerationGap,Keypair,SealRefusedSealedRowsExist,TRACING_TARGET,agent_encryption_key_fingerprint,evict_cached_keypair,get_or_create_keypair,key_absent,key_generation_gap,load_keypair,read_failure_detail,seal_refusal_for_sealed_rows,seal_refused_sealed_rows_exist,};',
     'usekeypair::{X25519_KEY_LEN,fingerprint_public_bytes,key_absent_error,keypair_persist_dir};',
     'usekeypair::{X25519_PRIV_SUFFIX,X25519_PUB_SUFFIX};',
@@ -1437,7 +1437,7 @@ USE_SURFACE = (
     'pubusemlkem_keypair::{MLKEM1024_CT_LEN,MLKEM1024_PRIV_LEN,MLKEM1024_PRIV_SUFFIX,MLKEM1024_PUB_LEN,MLKEM1024_PUB_SUFFIX,MLKEM1024_SS_LEN,MlKemKeypair,MlKemPublicKey,MlKemSecretKey,get_or_create_mlkem_keypair,get_or_create_mlkem_keypair_in,load_mlkem_keypair,load_mlkem_keypair_in,mlkem_key_paths,};',
     'pubusescope::{RecordBinding,SCOPE_ENVELOPE_VERSION};',
     'useseal::RECORD_DEK_LEN;',
-    'pubuseseal::{ENV_ENCRYPT_AT_REST,crypto_erasable_envelope_version_codes,encryption_enabled,envelope_is_erased,seal_content_per_record,seal_would_mint,};',
+    'pubuseseal::{ENV_ENCRYPT_AT_REST,ENV_ENVELOPE_VERSION,active_envelope_v3_enabled,crypto_erasable_envelope_version_codes,encryption_enabled,envelope_is_erased,seal_content_bound,seal_content_per_record,seal_would_mint,};',
     'pubuseseal::{open_content,seal_content};',
     'usesuper::*;',
     'usecrate::test_support::{EnvGuard,env_lock};',
@@ -3251,12 +3251,15 @@ IMPORT_KINDS = {
     "seal_refused_sealed_rows_exist": "fn",
     "x25519_key_paths": "fn",
     "ENV_ENCRYPT_AT_REST": "const",
+    "ENV_ENVELOPE_VERSION": "const",
     "RECORD_DEK_LEN": "const",
+    "active_envelope_v3_enabled": "fn",
     "crypto_erasable_envelope_version_codes": "fn",
     "encryption_enabled": "fn",
     "envelope_is_erased": "fn",
     "open_content": "fn",
     "seal_content": "fn",
+    "seal_content_bound": "fn",
     "seal_content_per_record": "fn",
     "seal_would_mint": "fn",
     # v1.1.0 #10521 Phase 2 — Envelope v3 (0x06), KemKeyStore, ML-KEM-1024 keypairs.
@@ -3276,9 +3279,12 @@ IMPORT_KINDS = {
     "open_content_v3": "fn",
     "open_content_v3_from_disk": "fn",
     "open_content_v3_in": "fn",
+    "open_content_v3_with_store": "fn",
     "reseal_agent_envelope_to_v3_in": "fn",
+    "reseal_agent_envelope_to_v3_with_store": "fn",
     "reseal_v2_to_v3": "fn",
     "seal_content_v3": "fn",
+    "seal_content_v3_with_store": "fn",
     "MLKEM1024_CT_LEN": "const",
     "MLKEM1024_PRIV_LEN": "const",
     "MLKEM1024_PRIV_SUFFIX": "const",

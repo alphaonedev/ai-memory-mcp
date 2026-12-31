@@ -440,7 +440,8 @@ async fn sealed_refresh_agent_keys_from_sqlite_9336() {
 /// table names in tool errors (`update`, `namespace`, `skill_retire`).
 #[test]
 fn mcp_error_classification_redacts_raw_sql_errors_9633() {
-    let conn = rusqlite::Connection::open_in_memory().expect("bare sqlite");
+    let conn =
+        ai_memory::storage::open_unmigrated(std::path::Path::new(":memory:")).expect("bare sqlite");
     // Drop-free empty sqlite has no tables -> triggers raw SQLite "no such table" error
     // which MUST be classified/redacted before surfacing to MCP clients.
     let err = ai_memory::mcp::handle_namespace_set_standard(

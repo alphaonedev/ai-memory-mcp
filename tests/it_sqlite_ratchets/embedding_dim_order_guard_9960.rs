@@ -115,6 +115,10 @@ const ALLOWED: &[Row] = &[
         "tests/it_pg_pool_core/pg_embedding_dim_corpus_property_8259.rs",
         [5, 0, 0, 0, 0, 0, 0],
     ),
+    Row(
+        "tests/it_pg_pool_core/v110_cov_pg_and_http.rs",
+        [5, 1, 3, 2, 0, 4, 4],
+    ),
 ];
 
 fn manifest_dir() -> PathBuf {

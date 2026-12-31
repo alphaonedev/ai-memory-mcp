@@ -2760,8 +2760,21 @@ ai-memory a2a card [--url <url>] [--extended --api-key-file <path>] [--pubkey-b6
 - `send`: `--to` is a client metadata hint; the server enforces credential-derived identity. Unattested sends record `claimed` (`M-13` weight `0.0`); use an HTTP/gRPC client with `x-a2a-attestation` for attested sends.
 - `inbox`: reads content-free `a2a_delivery_events` (`v111`); `--unread-only` filters within the returned page.
 - `watch`: streams `GET /api/v1/a2a/stream` with `Last-Event-ID` cursor replay and bounded per-line reads (`64 KiB`).
-- `ack`: verifies `a2a_tasks.agent_id` matches the caller before appending `message_acknowledged`.
+- `ack`: verifies `a2a_delivery_events.recipient_agent_id` matches the caller before appending `message_acknowledged`.
 - `card`: reads bounded bodies (`1 MiB`) and verifies raw JSON (rejecting duplicate keys) against Ed25519 `--pubkey-b64` via `verify_raw_agent_card_jws`.
+
+### `re-seal` (`#10521`)
+
+Upgrade existing per-content sealed envelopes on SQLite or PostgreSQL to the
+post-quantum ML-KEM-1024 envelope format (`v3`).
+
+```bash
+ai-memory re-seal [--agent <agent_id>] [--dry-run] [--limit <n>] [--store-url <url>] [--json]
+```
+
+- Fails closed if `record_stop` is active on either backend.
+- `--dry-run` counts eligible sealed rows without mutating the store.
+- Live runs execute inside a transaction, arm row attestation, and re-attest every updated row on both SQLite and PostgreSQL.
 
 ## See also
 

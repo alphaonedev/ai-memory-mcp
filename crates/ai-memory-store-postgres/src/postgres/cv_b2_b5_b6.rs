@@ -343,6 +343,7 @@ impl super::PostgresStore {
             .begin()
             .await
             .map_err(|e| super::to_store_err("begin append_skill_rollback_v3 tx", e))?;
+        super::skills_http_2804::pg_acquire_skill_lifecycle_lock(&mut tx, namespace, name).await?;
 
         let head = sqlx::query(
             "SELECT id, operator_signed, quarantined_until \

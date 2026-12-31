@@ -1519,11 +1519,11 @@ impl crate::store::MemoryStoreGovernance for SqliteStore {
         self.gate_record_stop()?;
         let rules = rules.to_vec();
         self.with_write(move |conn| {
-            let tx = conn.unchecked_transaction().map_err(box_err)?;
+            let tx = crate::storage::connection::WriteTxn::begin(conn).map_err(box_err)?;
             let mut written = 0usize;
             let mut skipped = 0usize;
             for r in &rules {
-                let n = tx
+                let n = conn
                     .execute(
                         "INSERT OR IGNORE INTO governance_rules \
                             (id, kind, matcher, severity, reason, namespace, created_by, \
