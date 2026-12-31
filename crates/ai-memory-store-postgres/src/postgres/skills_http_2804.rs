@@ -193,6 +193,65 @@ fn verify_body_digest(row: &PgSkillRow) -> StoreResult<String> {
         .map_err(|e| invalid_input(format!("skill {} body not UTF-8: {e}", row.id)))
 }
 
+const ERR_EXPORT_TRAVERSAL: &str = "target_folder must not contain parent-directory traversal";
+const ERR_EXPORT_ESCAPE: &str = "target_folder escapes the allowed skills export root";
+
+fn strip_export_jail_relative(
+    req: &Path,
+    jail_root: &Path,
+    canon_root: &Path,
+) -> StoreResult<PathBuf> {
+    if req
+        .components()
+        .any(|comp| matches!(comp, Component::ParentDir))
+    {
+        return Err(invalid_input(ERR_EXPORT_TRAVERSAL));
+    }
+    if !req.is_absolute() {
+        return Ok(req.to_path_buf());
+    }
+    if let Ok(rel) = req.strip_prefix(canon_root) {
+        return Ok(rel.to_path_buf());
+    }
+    if let Ok(rel) = req.strip_prefix(jail_root) {
+        return Ok(rel.to_path_buf());
+    }
+    // Resolve the deepest existing ancestor (e.g. macOS `/var` -> `/private/var`)
+    // before refusing an absolute path outside the jail.
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = req;
+    loop {
+        if let Ok(canon_base) = std::fs::canonicalize(cursor) {
+            let mut resolved = canon_base;
+            for seg in tail.iter().rev() {
+                resolved.push(seg);
+            }
+            return resolved
+                .strip_prefix(canon_root)
+                .map(Path::to_path_buf)
+                .map_err(|_| invalid_input(ERR_EXPORT_ESCAPE));
+        }
+        let Some(name) = cursor.file_name() else {
+            return Err(invalid_input(ERR_EXPORT_ESCAPE));
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else {
+            return Err(invalid_input(ERR_EXPORT_ESCAPE));
+        };
+        cursor = parent;
+    }
+}
+
+fn create_dir_secure(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
 fn resolve_export_jail(target_folder: &str, fallback_root: &Path) -> StoreResult<PathBuf> {
     let jail_root = match std::env::var(SKILL_EXPORT_ROOT_ENV) {
         Ok(v) if !v.trim().is_empty() => PathBuf::from(v.trim()),
@@ -202,28 +261,52 @@ fn resolve_export_jail(target_folder: &str, fallback_root: &Path) -> StoreResult
         .map_err(|e| invalid_input(format!("create export jail root failed: {e}")))?;
     let canon_root = std::fs::canonicalize(&jail_root)
         .map_err(|e| invalid_input(format!("canonicalize export jail root: {e}")))?;
-    let req = Path::new(target_folder);
-    let candidate = if req.is_absolute() {
-        req.to_path_buf()
-    } else {
-        canon_root.join(req)
-    };
-    // Reject `..` components before creating any directories.
-    for comp in candidate.components() {
-        if matches!(comp, Component::ParentDir) {
-            return Err(invalid_input(
-                "target_folder must not contain parent-directory traversal",
-            ));
+    let rel = strip_export_jail_relative(Path::new(target_folder), &jail_root, &canon_root)?;
+    let mut walk = canon_root.clone();
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(seg) => {
+                let seg_str = seg.to_str().ok_or_else(|| {
+                    invalid_input("target_folder contains non-UTF-8 path component")
+                })?;
+                if seg_str.is_empty()
+                    || seg_str.contains('\0')
+                    || seg_str.contains('/')
+                    || seg_str.contains('\\')
+                {
+                    return Err(invalid_input(
+                        "target_folder contains invalid path component",
+                    ));
+                }
+                walk.push(seg_str);
+                match std::fs::symlink_metadata(&walk) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                            return Err(invalid_input(
+                                "target_folder resolves through a symlink or non-directory",
+                            ));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        create_dir_secure(&walk).map_err(|ce| {
+                            invalid_input(format!("create export folder failed: {ce}"))
+                        })?;
+                    }
+                    Err(e) => {
+                        return Err(invalid_input(format!("stat export folder failed: {e}")));
+                    }
+                }
+            }
+            Component::ParentDir => {
+                return Err(invalid_input(ERR_EXPORT_TRAVERSAL));
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(invalid_input(ERR_EXPORT_ESCAPE));
+            }
         }
     }
-    if !candidate.starts_with(&canon_root) {
-        return Err(invalid_input(
-            "target_folder escapes the allowed skills export root",
-        ));
-    }
-    std::fs::create_dir_all(&candidate)
-        .map_err(|e| invalid_input(format!("create export folder failed: {e}")))?;
-    let canon_target = std::fs::canonicalize(&candidate)
+    let canon_target = std::fs::canonicalize(&walk)
         .map_err(|e| invalid_input(format!("canonicalize export folder: {e}")))?;
     if !canon_target.starts_with(&canon_root) {
         return Err(invalid_input(

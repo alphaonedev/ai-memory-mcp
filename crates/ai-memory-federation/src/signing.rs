@@ -828,7 +828,7 @@ mod tests {
 
         let ed_sk = SigningKey::from_bytes(&[0x5Au8; 32]);
         let body = br#"{"memories":[]}"#;
-        let nonce = "nonce-h6-outbound";
+        let nonce = uuid::Uuid::new_v4().to_string();
         let nonexistent_agent = format!("ai:missing-pq-key-{}", uuid::Uuid::new_v4());
 
         // Classical suite still succeeds cleanly.
@@ -837,7 +837,7 @@ mod tests {
             &ed_sk,
             Some(&nonexistent_agent),
             body,
-            nonce,
+            &nonce,
         )
         .expect("classical suite signs");
         assert!(ed_sig.starts_with(ED25519_PREFIX));
@@ -845,7 +845,7 @@ mod tests {
         // PQ and Hybrid suites MUST refuse fail-closed when PQ key or agent_id is missing.
         for suite in [SuiteId::MlDsa87, SuiteId::HybridEd25519MlDsa87] {
             let err_missing_agent =
-                sign_body_with_nonce_for_suite(suite, &ed_sk, None, body, nonce)
+                sign_body_with_nonce_for_suite(suite, &ed_sk, None, body, &nonce)
                     .expect_err("missing agent_id must refuse PQ downgrade");
             assert!(
                 err_missing_agent
@@ -859,7 +859,7 @@ mod tests {
                 &ed_sk,
                 Some(&nonexistent_agent),
                 body,
-                nonce,
+                &nonce,
             )
             .expect_err("missing PQ keypair must refuse classical downgrade");
             assert!(

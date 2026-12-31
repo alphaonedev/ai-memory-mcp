@@ -1173,7 +1173,8 @@ async fn b1_boot_blank_key_is_no_shared_key_9354() {
             );
             assert!(
                 adopted.is_some_and(|k| !k.trim().is_empty() && k.len() >= 32),
-                "{label}: #2046 loopback boot must adopt a >= 32-char non-blank bootstrap key, got {adopted:?}"
+                "{label}: #2046 loopback boot must adopt a >= 32-char non-blank bootstrap key, got len={:?}",
+                adopted.map(str::len)
             );
         }
         for h in bs.task_handles {
