@@ -735,4 +735,20 @@ mod tests {
         let lock = db.lock().await;
         assert!(db::get(&lock.0, "mem-lose-2").expect("get").is_none());
     }
+
+    #[test]
+    fn resolve_pure_helpers_fanout_namespaces_and_owner_cov() {
+        assert_eq!(owner_from_metadata(&json!({})), None);
+        assert_eq!(
+            owner_from_metadata(&json!({"agent_id": "ai:alice"})).as_deref(),
+            Some("ai:alice")
+        );
+        let link = build_fanout_link("win-1", "lose-1");
+        assert_eq!(link.source_id, "win-1");
+        assert_eq!(link.target_id, "lose-1");
+        assert_eq!(link.relation, MemoryLinkRelation::Supersedes);
+        let ns = build_endpoint_namespaces("win-1", "ns-a", "lose-1", "ns-b");
+        assert_eq!(ns.get("win-1"), Some("ns-a"));
+        assert_eq!(ns.get("lose-1"), Some("ns-b"));
+    }
 }

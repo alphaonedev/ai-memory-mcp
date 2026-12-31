@@ -8,6 +8,7 @@
 // consolidated: promoted inner attribute to parent module
 // consolidated: promoted inner attribute to parent module
 
+use ai_memory::governance::rules_store::Rule;
 use ai_memory::store::{MemoryStoreBatchEmbed, MemoryStoreCore};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,7 +19,7 @@ use ai_memory::models::{AgentRegistration, Memory, MemoryLink, MemoryLinkRelatio
 use ai_memory::portability::atom_columns::AtomColumnsApplied;
 use ai_memory::portability::dto::AtomColumnsDto;
 use ai_memory::portability::link_restore::{LinkAdmission, LinkRestoreGates, LinkRestoreOutcome};
-use ai_memory::portability::read::ArchivedMemoryRow;
+use ai_memory::portability::read::{ArchivedMemoryLinkRow, ArchivedMemoryRow};
 use ai_memory::store::sqlite::SqliteStore;
 use ai_memory::store::{
     AdminImportOutcome, AdminImportRequest, ArchiveImportOutcome, BoxBackendError, CallerContext,
@@ -125,6 +126,30 @@ enum LinkOutcomeMode {
     CycleOutcomes,
 }
 
+#[derive(Clone, Copy, Default)]
+enum GovRulesReadBehavior {
+    #[default]
+    PassThrough,
+    BackendErr,
+    SyntheticRule,
+}
+
+#[derive(Clone, Copy, Default)]
+enum ArchivedLinksReadBehavior {
+    #[default]
+    PassThrough,
+    BackendErr,
+    DuplicateAndPaged,
+}
+
+#[derive(Clone, Copy, Default)]
+enum ArchivedLinksWriteBehavior {
+    #[default]
+    PassThrough,
+    BackendErr,
+    ShortWriteZero,
+}
+
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)]
 struct FaultConfig {
@@ -139,6 +164,10 @@ struct FaultConfig {
     archive_read: ArchiveReadBehavior,
     fail_import_archived: bool,
     link_mode: LinkOutcomeMode,
+    gov_rules_read: GovRulesReadBehavior,
+    fail_import_gov_rules: bool,
+    archived_links_read: ArchivedLinksReadBehavior,
+    archived_links_write: ArchivedLinksWriteBehavior,
 }
 
 struct FaultStore {
@@ -300,7 +329,44 @@ impl ai_memory::store::MemoryStoreIdentity for FaultStore {
 
 impl ai_memory::store::MemoryStoreCoordination for FaultStore {}
 
-impl ai_memory::store::MemoryStoreGovernance for FaultStore {}
+#[async_trait::async_trait]
+impl ai_memory::store::MemoryStoreGovernance for FaultStore {
+    async fn list_governance_rules(
+        &self,
+        kind: Option<&str>,
+        enabled_only: bool,
+    ) -> StoreResult<Vec<Rule>> {
+        match self.cfg.gov_rules_read {
+            GovRulesReadBehavior::PassThrough => {
+                self.inner.list_governance_rules(kind, enabled_only).await
+            }
+            GovRulesReadBehavior::BackendErr => {
+                Err(backend_err("injected list_governance_rules failure"))
+            }
+            GovRulesReadBehavior::SyntheticRule => Ok(vec![Rule {
+                id: "rule-cov-1".to_string(),
+                kind: "file_write".to_string(),
+                matcher: "/etc/*".to_string(),
+                severity: "refuse".to_string(),
+                reason: "cov rule".to_string(),
+                namespace: TEST_NS.to_string(),
+                created_by: TEST_AGENT.to_string(),
+                created_at: 1_700_000_000,
+                enabled: true,
+                signature: None,
+                attest_level: "self_asserted".to_string(),
+                pinned: false,
+            }]),
+        }
+    }
+
+    async fn import_governance_rules(&self, rules: &[Rule]) -> StoreResult<(usize, usize)> {
+        if self.cfg.fail_import_gov_rules {
+            return Err(backend_err("injected import_governance_rules failure"));
+        }
+        self.inner.import_governance_rules(rules).await
+    }
+}
 
 #[async_trait::async_trait]
 impl ai_memory::store::MemoryStoreArchivePortability for FaultStore {
@@ -413,6 +479,69 @@ impl ai_memory::store::MemoryStoreArchivePortability for FaultStore {
             return Err(backend_err("injected import_archived failure"));
         }
         self.inner.import_archived(rows).await
+    }
+
+    async fn export_archived_links_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<ArchivedMemoryLinkRow>> {
+        match self.cfg.archived_links_read {
+            ArchivedLinksReadBehavior::PassThrough => {
+                self.inner
+                    .export_archived_links_page(namespace, limit, offset)
+                    .await
+            }
+            ArchivedLinksReadBehavior::BackendErr => {
+                Err(backend_err("injected export_archived_links_page failure"))
+            }
+            ArchivedLinksReadBehavior::DuplicateAndPaged => {
+                let now = chrono::Utc::now().to_rfc3339();
+                let mk = |src: &str, dst: &str| ArchivedMemoryLinkRow {
+                    source_id: src.to_string(),
+                    target_id: dst.to_string(),
+                    relation: "related_to".to_string(),
+                    created_at: now.clone(),
+                    valid_from: None,
+                    valid_until: None,
+                    observed_by: None,
+                    signature: None,
+                    attest_level: None,
+                    archived_at: now.clone(),
+                    source_cid: None,
+                    target_cid: None,
+                };
+                // Page 1 (offset == 0): 2 rows (including duplicate if limit >= 2, or 1 row if limit == 1).
+                if offset == 0 {
+                    if limit == 1 {
+                        Ok(vec![mk("al-1", "al-2")])
+                    } else {
+                        Ok(vec![mk("al-1", "al-2"), mk("al-1", "al-2")])
+                    }
+                } else if offset == 1 && limit == 1 {
+                    Ok(vec![mk("al-1", "al-2")])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+        }
+    }
+
+    async fn import_archived_links(
+        &self,
+        rows: &[ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        match self.cfg.archived_links_write {
+            ArchivedLinksWriteBehavior::PassThrough => self.inner.import_archived_links(rows).await,
+            ArchivedLinksWriteBehavior::BackendErr => {
+                Err(backend_err("injected import_archived_links failure"))
+            }
+            ArchivedLinksWriteBehavior::ShortWriteZero => Ok(ArchiveImportOutcome {
+                written: 0,
+                skipped: 0,
+            }),
+        }
     }
 }
 
@@ -820,4 +949,153 @@ async fn phase_links_records_conflict_forged_suppressed_and_refused_outcomes() {
         "{:?}",
         report.errors
     );
+}
+
+#[tokio::test]
+async fn governance_rules_archived_links_and_paged_archive_error_branches() {
+    let dir = scratch_dir("gov-arclinks");
+    let ctx = CallerContext::for_admin(TEST_AGENT);
+
+    // 1. Source `list_governance_rules` backend error.
+    let src_gov_err = FaultStore::new(
+        open_sqlite(dir.path(), "src1.db"),
+        FaultConfig {
+            gov_rules_read: GovRulesReadBehavior::BackendErr,
+            ..FaultConfig::default()
+        },
+    );
+    let dst1 = open_sqlite(dir.path(), "dst1.db");
+    let r1 = migrate(&src_gov_err, &dst1, 100, Some(TEST_NS.to_string()), false).await;
+    assert!(
+        r1.errors
+            .iter()
+            .any(|e| e.contains("source list_governance_rules failed")),
+        "{:?}",
+        r1.errors
+    );
+
+    // 2. Destination `import_governance_rules` backend error.
+    let src_gov_ok = FaultStore::new(
+        open_sqlite(dir.path(), "src2.db"),
+        FaultConfig {
+            gov_rules_read: GovRulesReadBehavior::SyntheticRule,
+            ..FaultConfig::default()
+        },
+    );
+    let dst_gov_err = FaultStore::new(
+        open_sqlite(dir.path(), "dst2.db"),
+        FaultConfig {
+            fail_import_gov_rules: true,
+            ..FaultConfig::default()
+        },
+    );
+    let r2 = migrate(
+        &src_gov_ok,
+        &dst_gov_err,
+        100,
+        Some(TEST_NS.to_string()),
+        false,
+    )
+    .await;
+    assert!(
+        r2.errors
+            .iter()
+            .any(|e| e.contains("write governance_rules batch")),
+        "{:?}",
+        r2.errors
+    );
+
+    // 3. Source `export_archived_links_page` backend error.
+    let src_al_err = FaultStore::new(
+        open_sqlite(dir.path(), "src3.db"),
+        FaultConfig {
+            archived_links_read: ArchivedLinksReadBehavior::BackendErr,
+            ..FaultConfig::default()
+        },
+    );
+    let dst3 = open_sqlite(dir.path(), "dst3.db");
+    let r3 = migrate(&src_al_err, &dst3, 100, Some(TEST_NS.to_string()), false).await;
+    assert!(
+        r3.errors
+            .iter()
+            .any(|e| e.contains("source export_archived_links_page failed")),
+        "{:?}",
+        r3.errors
+    );
+
+    // 4. `export_archived_links_page` multi-page + duplicate dedup + short-write zero on dest.
+    let src_al_paged = FaultStore::new(
+        open_sqlite(dir.path(), "src4.db"),
+        FaultConfig {
+            archived_links_read: ArchivedLinksReadBehavior::DuplicateAndPaged,
+            ..FaultConfig::default()
+        },
+    );
+    let dst_al_short = FaultStore::new(
+        open_sqlite(dir.path(), "dst4.db"),
+        FaultConfig {
+            archived_links_write: ArchivedLinksWriteBehavior::ShortWriteZero,
+            ..FaultConfig::default()
+        },
+    );
+    let r4 = migrate(
+        &src_al_paged,
+        &dst_al_short,
+        1,
+        Some(TEST_NS.to_string()),
+        false,
+    )
+    .await;
+    assert!(
+        r4.errors
+            .iter()
+            .any(|e| e.contains("incomplete archived_links batch write")),
+        "{:?}",
+        r4.errors
+    );
+
+    // 5. `import_archived_links` backend error.
+    let dst_al_err = FaultStore::new(
+        open_sqlite(dir.path(), "dst5.db"),
+        FaultConfig {
+            archived_links_write: ArchivedLinksWriteBehavior::BackendErr,
+            ..FaultConfig::default()
+        },
+    );
+    let r5 = migrate(
+        &src_al_paged,
+        &dst_al_err,
+        10,
+        Some(TEST_NS.to_string()),
+        false,
+    )
+    .await;
+    assert!(
+        r5.errors
+            .iter()
+            .any(|e| e.contains("write archived_links batch")),
+        "{:?}",
+        r5.errors
+    );
+
+    // 6. `phase_archived` multi-page pagination (batch_size = 1 with 2 archived rows).
+    let src6_path = dir.path().join("src6.db");
+    let src6_raw = SqliteStore::open(&src6_path).expect("open src6");
+    src6_raw
+        .store(&ctx, &sample_memory("ar-p1", "t-p1", "body-p1"))
+        .await
+        .expect("seed p1");
+    src6_raw
+        .store(&ctx, &sample_memory("ar-p2", "t-p2", "body-p2"))
+        .await
+        .expect("seed p2");
+    let conn6 = ai_memory::db::open(&src6_path).expect("open conn6");
+    assert!(ai_memory::storage::archive_memory(&conn6, "ar-p1", Some("cov")).expect("arch p1"));
+    assert!(ai_memory::storage::archive_memory(&conn6, "ar-p2", Some("cov")).expect("arch p2"));
+    drop(conn6);
+    let dst6 = open_sqlite(dir.path(), "dst6.db");
+    let r6 = migrate(&src6_raw, &dst6, 1, Some(TEST_NS.to_string()), false).await;
+    assert!(r6.errors.is_empty(), "{:?}", r6.errors);
+    assert_eq!(r6.archived_read, 2);
+    assert_eq!(r6.archived_written, 2);
 }

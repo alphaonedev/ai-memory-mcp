@@ -23,4 +23,6 @@ pub use verify::{
 };
 
 #[cfg(test)]
+mod cov_links_tests;
+#[cfg(test)]
 mod lm3_require_nonce_carrier_tests;

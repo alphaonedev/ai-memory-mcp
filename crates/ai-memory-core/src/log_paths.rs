@@ -668,4 +668,81 @@ mod tests_8906 {
             "unexpected error: {err}"
         );
     }
+
+    #[test]
+    fn write_file_replacing_nofollow_error_branches_cov() {
+        let root = scratch_root("log-paths-wf-");
+
+        // 1. Happy path creates a regular file atomically.
+        let target = root.path().join("target.txt");
+        write_file_replacing_nofollow(&target, b"hello").expect("write regular file");
+        assert_eq!(std::fs::read(&target).expect("read"), b"hello");
+
+        // 2. Destination is a symlink -> refused before staging.
+        let link = root.path().join("dest-link");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let sym_err = write_file_replacing_nofollow(&link, b"nope")
+            .expect_err("symlink destination must be refused");
+        assert_eq!(sym_err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(sym_err.to_string().contains("symlink"));
+
+        // 3. Destination has no parent directory -> refused.
+        let no_parent_err = write_file_replacing_nofollow(Path::new("/"), b"nope")
+            .expect_err("root path has no parent");
+        assert_eq!(no_parent_err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(no_parent_err.to_string().contains("no parent directory"));
+
+        // 4. Parent directory does not exist -> staging open fails.
+        let missing_parent = root.path().join("missing-dir").join("file.txt");
+        let open_err = write_file_replacing_nofollow(&missing_parent, b"nope")
+            .expect_err("missing parent must fail staging open");
+        assert_eq!(open_err.kind(), std::io::ErrorKind::NotFound);
+
+        // 5. Destination is an existing directory -> rename fails and cleans stage.
+        let dest_dir = root.path().join("existing-dir");
+        std::fs::create_dir(&dest_dir).expect("mkdir dest_dir");
+        let rename_err = write_file_replacing_nofollow(&dest_dir, b"nope")
+            .expect_err("renaming file over directory must fail");
+        assert!(!rename_err.to_string().is_empty());
+    }
+
+    #[test]
+    fn enforce_and_ensure_dir_secure_io_error_branches_cov() {
+        let root = scratch_root("log-paths-err-");
+
+        // 1. NUL byte triggers InvalidInput (not NotFound/NotADirectory) in both
+        //    `enforce_not_world_writable` and `ensure_dir_secure`, regardless of UID.
+        let nul_path = PathBuf::from("invalid\0log-dir");
+        let rd_nul = ResolvedDir {
+            path: nul_path.clone(),
+            source: PathSource::ConfigToml,
+        };
+        let enforce_err =
+            enforce_not_world_writable(&rd_nul).expect_err("NUL path must fail lstat with context");
+        assert!(
+            enforce_err.to_string().contains("lstat"),
+            "got: {enforce_err}"
+        );
+
+        let ensure_nul_err =
+            ensure_dir_secure(&nul_path).expect_err("NUL path must fail inspecting log directory");
+        assert!(
+            ensure_nul_err
+                .to_string()
+                .contains("inspecting log directory"),
+            "got: {ensure_nul_err}"
+        );
+
+        // 2. Child beneath a regular file: symlink_metadata returns NotADirectory
+        //    (handled), then DirBuilder::create fails with creating-log-directory context.
+        let blocker = root.path().join("blocker-file");
+        write_file_replacing_nofollow(&blocker, b"x").expect("create blocker file");
+        let under_file = blocker.join("nested");
+        let create_err = ensure_dir_secure(&under_file)
+            .expect_err("creating dir beneath a regular file must fail");
+        assert!(
+            create_err.to_string().contains("creating log directory"),
+            "got: {create_err}"
+        );
+    }
 }

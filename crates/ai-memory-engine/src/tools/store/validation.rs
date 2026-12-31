@@ -750,4 +750,128 @@ mod tests {
 
         crate::config::set_configured_default_namespace(None);
     }
+
+    #[test]
+    fn review_due_at_scope_conflict_authority_and_falsifiers_cov() {
+        use crate::config::ResolvedTtl;
+        use crate::storage as db;
+        use serde_json::json;
+
+        let conn = db::open(std::path::Path::new(":memory:")).expect("open in-memory db");
+        let ttl = ResolvedTtl::default();
+
+        // 1. Top-level valid `review_due_at` + valid `scope` + valid `falsifiers` + `authority_origin`.
+        let params = json!({
+            "title": "cov-review-due-top",
+            "content": "memory body",
+            "namespace": "cov-val",
+            "scope": "team",
+            "review_due_at": "2030-06-01T12:00:00Z",
+            "authority_origin": "agent_inference",
+            "falsifiers": [{"condition": "if build fails"}],
+        });
+        let (mem, _, _, explicit_scope) =
+            parse_and_build_memory(&params, None, &ttl, &conn).expect("valid payload");
+        assert_eq!(explicit_scope.as_deref(), Some("team"));
+        assert!(
+            mem.metadata
+                .get(crate::models::review_due::META_REVIEW_DUE_AT)
+                .is_some()
+        );
+        assert!(!mem.falsifiers.is_empty());
+
+        // 2. Top-level non-string `review_due_at` is rejected.
+        let non_str_due = json!({
+            "title": "cov-review-due-nonstr",
+            "content": "memory body",
+            "namespace": "cov-val",
+            "review_due_at": 12345,
+        });
+        let err = parse_and_build_memory(&non_str_due, None, &ttl, &conn)
+            .expect_err("non-string review_due_at must fail");
+        assert!(err.contains("RFC 3339"), "got: {err}");
+
+        // 3. Inline `metadata.review_due_at` canonicalizes into metadata; invalid fails.
+        let inline_due = json!({
+            "title": "cov-review-due-inline",
+            "content": "memory body",
+            "namespace": "cov-val",
+            "metadata": {"review_due_at": "2030-07-01T08:30:00+00:00"},
+        });
+        let (mem_inline, _, _, _) =
+            parse_and_build_memory(&inline_due, None, &ttl, &conn).expect("inline due valid");
+        assert!(
+            mem_inline
+                .metadata
+                .get(crate::models::review_due::META_REVIEW_DUE_AT)
+                .is_some()
+        );
+
+        let inline_bad = json!({
+            "title": "cov-review-due-inline-bad",
+            "content": "memory body",
+            "namespace": "cov-val",
+            "metadata": {"review_due_at": "not-a-timestamp"},
+        });
+        assert!(parse_and_build_memory(&inline_bad, None, &ttl, &conn).is_err());
+
+        // 4. Invalid scope, invalid authority_origin, invalid falsifiers JSON.
+        let bad_scope = json!({
+            "title": "cov-bad-scope",
+            "content": "memory body",
+            "namespace": "cov-val",
+            "scope": "invalid_scope_value",
+        });
+        assert!(parse_and_build_memory(&bad_scope, None, &ttl, &conn).is_err());
+
+        let bad_origin = json!({
+            "title": "cov-bad-origin",
+            "content": "memory body",
+            "namespace": "cov-val",
+            "authority_origin": "bogus_origin",
+        });
+        assert!(parse_and_build_memory(&bad_origin, None, &ttl, &conn).is_err());
+
+        let bad_falsifiers = json!({
+            "title": "cov-bad-falsifiers",
+            "content": "memory body",
+            "namespace": "cov-val",
+            "falsifiers": "not-an-array",
+        });
+        assert!(parse_and_build_memory(&bad_falsifiers, None, &ttl, &conn).is_err());
+
+        // 5. OnConflict::Error and signed OnConflict::Version collision refusal.
+        db::insert(&conn, &mem).expect("seed existing row");
+        let conflict_err = parse_and_build_memory(
+            &json!({
+                "title": "cov-review-due-top",
+                "content": "memory body",
+                "namespace": "cov-val",
+                "on_conflict": "error",
+            }),
+            None,
+            &ttl,
+            &conn,
+        )
+        .expect_err("duplicate title with on_conflict=error must refuse");
+        assert!(conflict_err.contains("CONFLICT:"), "got: {conflict_err}");
+
+        let signed_ver_err = parse_and_build_memory(
+            &json!({
+                "title": "cov-review-due-top",
+                "content": "memory body",
+                "namespace": "cov-val",
+                "on_conflict": "version",
+                "signature": "deadbeef",
+            }),
+            None,
+            &ttl,
+            &conn,
+        )
+        .expect_err("signed on_conflict=version rename must refuse");
+        assert_eq!(
+            signed_ver_err,
+            crate::identity::signed_store_policy::SIGNED_VERSION_CONFLICT_REFUSAL
+        );
+    }
 }
