@@ -386,6 +386,23 @@ async fn bulk_create_write_admitted(
         // #10646 G-03b — non-operator write caps & initial `asserted` corroboration stamp.
         let is_operator =
             crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
+        // v1.1.0 (#10838) — fail-closed privilege check on OperatorDirective.
+        if let Err(reason) =
+            crate::models::validate_authority_origin_write(mem.authority_origin, is_operator)
+        {
+            ledger.reject_class(
+                index,
+                crate::models::field_names::AUTHORITY_ORIGIN,
+                crate::handlers::errors::BulkRowErrorClass {
+                    code: crate::errors::error_codes::GOVERNANCE_REFUSED,
+                    label: "authority_origin_forbidden",
+                    status: StatusCode::FORBIDDEN,
+                    retryable: false,
+                },
+                &reason,
+            );
+            continue;
+        }
         let _ = crate::corroboration::apply_create_corroboration_policy(
             &mut mem,
             &caller,

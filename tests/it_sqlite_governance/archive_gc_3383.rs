@@ -151,6 +151,8 @@ fn gc_destructive_sweep_refuses_delete_governed_namespace_3204() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let sid = db::insert(&conn, &standard).expect("insert standard");
     db::set_namespace_standard(&conn, ns, &sid, None).expect("bind");

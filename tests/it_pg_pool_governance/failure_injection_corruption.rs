@@ -61,6 +61,7 @@ fn make_signed_rule(id: &str) -> (Rule, ed25519_dalek::VerifyingKey) {
         enabled: true,
         signature: None,
         attest_level: "operator_signed".to_string(),
+        pinned: false,
     };
     let canonical = canonical_bytes_for_signing(&rule).expect("canonical rule bytes");
     rule.signature = Some(key.sign(&canonical).to_bytes().to_vec());

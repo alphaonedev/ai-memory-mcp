@@ -18,7 +18,7 @@ pub(super) const SQL_ARCHIVE_SNAPSHOT_LIVE_ROW: &str = "INSERT INTO archived_mem
                      reflection_depth, atomised_into, atom_of, memory_kind,
                      entity_id, persona_version, citations, source_uri, source_span,
                      confidence_source, confidence_signals, confidence_decayed_at,
-                     mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis)
+                     mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers, review_due_at)
                  SELECT id, tier, namespace, title, content, tags, priority, confidence,
                         source, access_count, created_at, updated_at, last_accessed_at,
                         expires_at, NOW(), $2, metadata,
@@ -26,7 +26,7 @@ pub(super) const SQL_ARCHIVE_SNAPSHOT_LIVE_ROW: &str = "INSERT INTO archived_mem
                         reflection_depth, atomised_into, atom_of, memory_kind,
                         entity_id, persona_version, citations, source_uri, source_span,
                         confidence_source, confidence_signals, confidence_decayed_at,
-                        mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                        mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers, review_due_at
                  FROM memories WHERE id = $1";
 
 /// #9178 D (#8169, #9218) — the ONE shared last-wins snapshot of a still-live
@@ -211,6 +211,28 @@ impl PostgresStore {
             Some(v) => Some(v.to_string()),
             None => existing.expires_at.clone(),
         };
+        // #10838 / #10835 — preserve sticky `authority_origin` taint and
+        // `falsifiers` across supersede (applying fail-closed privilege checks
+        // when the patch supplies an explicit `authority_origin`).
+        let is_operator = patch.authority_origin_operator_verified.unwrap_or(false);
+        let new_authority_origin = if let Some(req_origin) = patch.authority_origin {
+            ai_memory_core::models::validate_authority_origin_update(
+                existing.authority_origin,
+                req_origin,
+                is_operator,
+            )
+            .map_err(|reason| StoreError::PermissionDenied {
+                action: ai_memory_core::models::ACTION_UPDATE_AUTHORITY_ORIGIN.to_string(),
+                target: id.to_string(),
+                reason,
+            })?
+        } else {
+            existing.authority_origin
+        };
+        let new_falsifiers = patch
+            .falsifiers
+            .clone()
+            .unwrap_or_else(|| existing.falsifiers.clone());
         // Stamp edit_source + superseded_id into the new row's metadata.
         // #2106 review item 2 — preserve the OLD row's immutable provenance
         // keys (agent_id + derived_from / consolidated_from_agents) onto the
@@ -339,6 +361,11 @@ impl PostgresStore {
                         .as_deref()
                         .map(std::borrow::Cow::Borrowed),
                     lifecycle_state: existing.lifecycle_state.as_str(),
+                    authority_origin: new_authority_origin.as_str(),
+                    falsifiers_sha256:
+                        ai_memory_security::identity::attest::SignedEnvelopeFields::falsifiers_sha256_for(
+                            &new_falsifiers,
+                        ),
                 },
             );
             if let Some(reconciled) =
@@ -399,6 +426,8 @@ impl PostgresStore {
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: new_authority_origin,
+            falsifiers: new_falsifiers,
         };
         // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
         // superseding candidate row (refusing residual hits) before archiving
@@ -464,7 +493,7 @@ impl PostgresStore {
                  reflection_depth, atomised_into, atom_of, memory_kind,
                  entity_id, persona_version, citations, source_uri, source_span,
                  confidence_source, confidence_signals, confidence_decayed_at,
-                 mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis)
+                 mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers, review_due_at)
              SELECT id, tier, namespace, title, content, tags, priority, confidence,
                     source, access_count, created_at, updated_at, last_accessed_at,
                     expires_at, NOW(), 'superseded', metadata,
@@ -472,7 +501,7 @@ impl PostgresStore {
                     reflection_depth, atomised_into, atom_of, memory_kind,
                     entity_id, persona_version, citations, source_uri, source_span,
                     confidence_source, confidence_signals, confidence_decayed_at,
-                    mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                    mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers, review_due_at
              FROM memories WHERE id = $1
              {SQL_ARCHIVE_ON_CONFLICT_LAST_WINS}"
         ))
@@ -586,6 +615,11 @@ impl PostgresStore {
         // are needed.
         let (supersede_content, supersede_envelope) =
             seal_content_for_insert(&mut tx, &candidate).await?;
+        let falsifiers_json = serde_json::to_string(&candidate.falsifiers).map_err(|e| {
+            StoreError::IntegrityFailed {
+                detail: serialize_err(field_names::FALSIFIERS, e),
+            }
+        })?;
         sqlx::query(
             "INSERT INTO memories
                 (id, tier, namespace, title, content, tags, priority, confidence,
@@ -594,13 +628,13 @@ impl PostgresStore {
                  entity_id, persona_version, citations, source_uri, source_span,
                  confidence_source, confidence_signals, confidence_decayed_at,
                  mentioned_entity_id, version, cid, cid_genesis, encrypted_envelope,
-                 kind_provenance)
+                 kind_provenance, authority_origin, falsifiers)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $27, $27, NULL,
                      $10, $11, $12, $13,
                      $14, $15, $16, $17, $18,
                      $19, $20, $21,
                      $22, 1, $23, $24, $25,
-                     $26)",
+                     $26, $28, $29)",
         )
         .bind(&new_id)
         .bind(new_tier.as_str())
@@ -646,6 +680,9 @@ impl PostgresStore {
         // #9949 — `created_at` / `updated_at` ($27): the instant `candidate`
         // carries and the version-vector stamp names.
         .bind(now_dt)
+        // #10838 / #10835 — sticky `authority_origin` ($28) and `falsifiers` ($29).
+        .bind(candidate.authority_origin.as_str())
+        .bind(&falsifiers_json)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("insert new on supersede", e))?;

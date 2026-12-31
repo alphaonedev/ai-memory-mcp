@@ -14,15 +14,15 @@ deliberately generous so the substrate is invisible to small-scale
 operations.
 
 - **Code paths:** [`src/quotas.rs`](../src/quotas.rs),
-  [`src/handlers/http.rs`](../src/handlers/http.rs) quota status handler,
-  [`src/mcp/tools/quota_status.rs`](../src/mcp/tools/quota_status.rs).
+  [`src/handlers/http.rs`](../crates/ai-memory-http/src/http.rs) quota status handler,
+  [`src/mcp/tools/quota_status.rs`](../crates/ai-memory-engine/src/tools/quota_status.rs).
 - **Schema:** [`migrations/sqlite/0022_v07_agent_quotas.sql`](../migrations/sqlite/0022_v07_agent_quotas.sql)
   (original K8 shape) +
   [`migrations/sqlite/0042_v50_per_namespace_quota.sql`](../migrations/sqlite/0042_v50_per_namespace_quota.sql)
   (schema v50, [#1156](https://github.com/alphaonedev/ai-memory-mcp/issues/1156)
   per-namespace extension).
 - **MCP tool:** `memory_quota_status` in the Power family
-  ([`src/mcp/registry.rs`](../src/mcp/registry.rs)).
+  ([`src/mcp/registry.rs`](../crates/ai-memory-engine/src/registry.rs)).
 
 ## Row shape
 
@@ -86,15 +86,15 @@ midnight from the K8 sweep loop wired into
 `day_started_at` is no longer today, and bumps `day_started_at` to
 the new bucket. `current_storage_bytes` is never zeroed.
 
-Inline roll-over: [`check_and_record`](../src/storage/quotas_sqlite.rs)
+Inline roll-over: [`check_and_record`](../crates/ai-memory-store-sqlite/src/storage/quotas_sqlite.rs)
 also performs an inline
 daily-bucket roll inside the `BEGIN IMMEDIATE` transaction so the
 per-write quota stays honest even if the sweeper hasn't fired yet.
-Pinned by [`tests/k8_daily_reset.rs`](../tests/k8_daily_reset.rs).
+Pinned by [`tests/k8_daily_reset.rs`](../tests/it_sqlite_core/k8_daily_reset.rs).
 
 ## Enforcement semantics
 
-Every `memory_store` / `memory_link` write calls [`check_and_record`](../src/storage/quotas_sqlite.rs)
+Every `memory_store` / `memory_link` write calls [`check_and_record`](../crates/ai-memory-store-sqlite/src/storage/quotas_sqlite.rs)
 inside a `BEGIN IMMEDIATE`
 SQLite transaction. The transaction acquires a `RESERVED` lock on the
 database at the start, serializing every other would-be writer until
@@ -103,7 +103,7 @@ COMMIT/ROLLBACK — this is the SQLite analogue of
 write could otherwise pass the check and then both increment the
 counter past the cap).
 
-The three refusal shapes ([`QuotaLimit`](../src/errors/quota_error.rs)):
+The three refusal shapes ([`QuotaLimit`](../crates/ai-memory-core/src/errors/quota_error.rs)):
 
 - `QuotaLimit::MemoriesPerDay` — the pending memory_store would push
   `current_memories_today + 1 > max_memories_per_day`.
@@ -113,13 +113,13 @@ The three refusal shapes ([`QuotaLimit`](../src/errors/quota_error.rs)):
 - `QuotaLimit::LinksPerDay` — the pending link_create would push
   `current_links_today + 1 > max_links_per_day`.
 
-Refusals raise [`QuotaError`](../src/errors/quota_error.rs)
+Refusals raise [`QuotaError`](../crates/ai-memory-core/src/errors/quota_error.rs)
 (carried as `QuotaCheckError::Quota`) which the MCP / HTTP layers
 map to the `QUOTA_EXCEEDED` diagnostic. The error envelope carries
 `agent_id`, `limit` (lower-snake-case name), `current`, `max` — the
 caller can render "you have used X/Y for today, reset at UTC midnight"
 without a second round-trip. Pinned by
-[`tests/k8_quota_enforcement.rs`](../tests/k8_quota_enforcement.rs).
+[`tests/k8_quota_enforcement.rs`](../tests/it_sqlite_core/k8_quota_enforcement.rs).
 
 If a downstream write fails *after* `check_and_record` succeeds,
 [`refund_op`](../src/quotas.rs) reverses the
@@ -128,7 +128,7 @@ op(...)?;` and on op-failure, `refund_op(...)`.
 
 ## MCP tool wire shape
 
-Request ([`src/mcp/tools/quota_status.rs`](../src/mcp/tools/quota_status.rs)):
+Request ([`src/mcp/tools/quota_status.rs`](../crates/ai-memory-engine/src/tools/quota_status.rs)):
 
 ```jsonc
 {
@@ -308,12 +308,12 @@ are not charged by this row.
 
 ## Test coverage
 
-- [`tests/k8_quota_status_tool.rs`](../tests/k8_quota_status_tool.rs)
+- [`tests/k8_quota_status_tool.rs`](../tests/it_sqlite_core/k8_quota_status_tool.rs)
   — MCP tool wire shape + auto-insert behavior.
-- [`tests/k8_quota_enforcement.rs`](../tests/k8_quota_enforcement.rs)
+- [`tests/k8_quota_enforcement.rs`](../tests/it_sqlite_core/k8_quota_enforcement.rs)
   — refusal semantics under enforcement; the H12 atomic
   check-and-record race-closure.
-- [`tests/k8_daily_reset.rs`](../tests/k8_daily_reset.rs) — midnight
+- [`tests/k8_daily_reset.rs`](../tests/it_sqlite_core/k8_daily_reset.rs) — midnight
   UTC partition rotation; inline roll-over via `check_and_record`.
 
 ## Troubleshooting

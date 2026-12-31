@@ -68,7 +68,11 @@ fn list_archived_impl(
         i64::try_from(limit)?
     }));
     let limit_idx = params_vec.len();
-    params_vec.push(Box::new(if scoped { 0 } else { offset }));
+    params_vec.push(Box::new(if scoped {
+        0_i64
+    } else {
+        i64::try_from(offset).unwrap_or(i64::MAX)
+    }));
     let offset_idx = params_vec.len();
     let sql = format!(
         "{SQL_ARCHIVE_LIST_PROJECTION} {where_sql}\
@@ -350,6 +354,21 @@ pub(super) fn restore_archived_impl(
             .query_row(SQL_MEMORY_EXISTS_COUNT, params![id], |r| r.get(0))
             .unwrap_or(false);
         if active_exists {
+            // #10843 — when the archived row is an `in_place_edit` undo snapshot
+            // of a still-live active row, return the actionable hint pointing
+            // callers to `undo_in_place_edit` / `memory_update` (same 409 code).
+            let archive_reason: Option<String> = conn
+                .query_row(
+                    "SELECT archive_reason FROM archived_memories WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .ok();
+            if archive_reason.as_deref() == Some(field_names::ARCHIVE_REASON_IN_PLACE_EDIT) {
+                return Err(anyhow::Error::new(
+                    StorageError::ArchiveRestoreInPlaceEditCollision { id: id.to_string() },
+                ));
+            }
             // #962 typed envelope — ArchiveRestoreCollision (409).
             return Err(anyhow::Error::new(StorageError::ArchiveRestoreCollision {
                 id: id.to_string(),
@@ -420,7 +439,7 @@ pub(super) fn restore_archived_impl(
               entity_id, persona_version, citations, source_uri, source_span,
               confidence_source, confidence_signals, confidence_decayed_at,
               mentioned_entity_id, version, lifecycle_state, encrypted_envelope,
-              kind_provenance, cid, cid_genesis, valid_from, valid_until)
+              kind_provenance, cid, cid_genesis, valid_from, valid_until, authority_origin, falsifiers, review_due_at)
              SELECT id, COALESCE(original_tier, 'long'), namespace, title, {content},
                     tags, priority, confidence, source, access_count, created_at,
                     ?1, last_accessed_at, ?6,
@@ -498,7 +517,14 @@ pub(super) fn restore_archived_impl(
                     -- predicate picks BOTH from the same operand.
                     CASE WHEN cid IS NOT NULL THEN cid ELSE ?3 END,
                     CASE WHEN cid IS NOT NULL THEN cid_genesis ELSE ?4 END,
-                    valid_from, valid_until
+                    valid_from, valid_until,
+                    COALESCE(authority_origin, 'agent_inference'),
+                    COALESCE(falsifiers, '[]'),
+                    COALESCE(review_due_at,
+                             CASE WHEN json_valid(metadata)
+                                   AND json_type(metadata, '$.review_due_at') = 'text'
+                                  THEN NULLIF(trim(json_extract(metadata, '$.review_due_at')), '')
+                             END)
              FROM archived_memories WHERE id = ?2",
                 content = *agent_projection::RESTORE_CONTENT,
                 metadata = *agent_projection::RESTORE_METADATA,
@@ -624,6 +650,21 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
             .query_row(SQL_MEMORY_EXISTS_COUNT, params![id], |r| r.get(0))
             .unwrap_or(false);
         if active_exists {
+            // #10843 — when the archived row is an `in_place_edit` undo snapshot
+            // of a still-live active row, return the actionable hint pointing
+            // callers to `undo_in_place_edit` / `memory_update` (same 409 code).
+            let archive_reason: Option<String> = conn
+                .query_row(
+                    "SELECT archive_reason FROM archived_memories WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .ok();
+            if archive_reason.as_deref() == Some(field_names::ARCHIVE_REASON_IN_PLACE_EDIT) {
+                return Err(anyhow::Error::new(
+                    StorageError::ArchiveRestoreInPlaceEditCollision { id: id.to_string() },
+                ));
+            }
             // #962 typed envelope — ArchiveRestoreCollision (409).
             return Err(anyhow::Error::new(StorageError::ArchiveRestoreCollision {
                 id: id.to_string(),
@@ -694,7 +735,7 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
               entity_id, persona_version, citations, source_uri, source_span,
               confidence_source, confidence_signals, confidence_decayed_at,
               mentioned_entity_id, version, lifecycle_state, encrypted_envelope,
-              kind_provenance, cid, cid_genesis, valid_from, valid_until)
+              kind_provenance, cid, cid_genesis, valid_from, valid_until, authority_origin, falsifiers, review_due_at)
              SELECT id, COALESCE(original_tier, 'long'), namespace, title, {content},
                     tags, priority, confidence, source, access_count, created_at,
                     ?1, last_accessed_at, ?6,
@@ -772,7 +813,14 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
                     -- predicate picks BOTH from the same operand.
                     CASE WHEN cid IS NOT NULL THEN cid ELSE ?3 END,
                     CASE WHEN cid IS NOT NULL THEN cid_genesis ELSE ?4 END,
-                    valid_from, valid_until
+                    valid_from, valid_until,
+                    COALESCE(authority_origin, 'agent_inference'),
+                    COALESCE(falsifiers, '[]'),
+                    COALESCE(review_due_at,
+                             CASE WHEN json_valid(metadata)
+                                   AND json_type(metadata, '$.review_due_at') = 'text'
+                                  THEN NULLIF(trim(json_extract(metadata, '$.review_due_at')), '')
+                             END)
              FROM archived_memories WHERE id = ?2",
                 content = *agent_projection::RESTORE_CONTENT,
                 metadata = *agent_projection::RESTORE_METADATA,
@@ -880,7 +928,12 @@ pub(super) fn restored_cid_stamp(
     // `open_content_bound` and refuses instead of falling back to the stored
     // content; E1 writes no 0x05 rows, so this fallback never sees one.
     let plaintext = match envelope {
-        Some(env) => crate::encryption::open_content(&env, &agent_id).unwrap_or(raw_content),
+        Some(env) => crate::encryption::open_content_bound(
+            &env,
+            &agent_id,
+            crate::encryption::RecordBinding::new(&candidate.id, &candidate.namespace),
+        )
+        .unwrap_or(raw_content),
         None => raw_content,
     };
     Ok(crate::identity::cid::stamp_cid(

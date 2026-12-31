@@ -349,6 +349,8 @@ fn enforce_governance_inherits_owner_for_deep_child_owner_write() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let standard_id = insert(&conn, &standard).unwrap();
     set_namespace_standard(&conn, parent_ns, &standard_id, None).unwrap();
@@ -497,6 +499,8 @@ fn enforce_governance_deep_child_with_inherit_false_still_resolves_via_walk() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let standard_id = insert(&conn, &standard).unwrap();
     set_namespace_standard(&conn, parent_ns, &standard_id, None).unwrap();

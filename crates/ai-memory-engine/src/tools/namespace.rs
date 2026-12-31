@@ -27,7 +27,7 @@ pub use governance::{auto_register_path_hierarchy, extract_governance};
 #[allow(unused_imports)]
 pub(crate) use governance::corrupt_governance_response;
 #[allow(unused_imports)]
-pub use governance::merge_governance_for_response;
+pub use governance::{merge_governance_for_response, severed_governance_response};
 #[allow(unused_imports)]
 pub use schema::{
     NamespaceClearStandardRequest, NamespaceClearStandardTool, NamespaceGetStandardRequest,
@@ -336,7 +336,8 @@ fn handle_namespace_set_standard_inner(
         mem.metadata = metadata;
     }
 
-    db::set_namespace_standard(conn, namespace, id, parent).map_err(|e| e.to_string())?;
+    db::set_namespace_standard(conn, namespace, id, parent)
+        .map_err(|e| crate::error_text::mcp_foreign_err("set_namespace_standard", e))?;
     let mut resp = json!({"set": true, "namespace": namespace, (field_names::STANDARD_ID): id});
     if let Some(p) = parent {
         resp["parent"] = json!(p);
@@ -503,6 +504,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(conn, &mem).expect("insert")
     }

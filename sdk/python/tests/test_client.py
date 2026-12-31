@@ -154,6 +154,16 @@ def test_memory_types_all_30_fields() -> None:
         "cid": "b3:deadbeef",
         "valid_from": "2026-04-01T00:00:00Z",
         "valid_until": "2026-05-01T00:00:00Z",
+        "authority_origin": "verified_evidence",
+        "falsifiers": [
+            {
+                "condition": "p99 latency exceeds 25ms",
+                "evidence_kind": "benchmark",
+                "check_uri": "https://ci.example.invalid/bench",
+                "status": "active",
+                "source_ref": "git:abc1234",
+            }
+        ],
     }
     m = Memory.model_validate(payload)
     assert m.reflection_depth == 2
@@ -171,8 +181,11 @@ def test_memory_types_all_30_fields() -> None:
     assert m.cid == "b3:deadbeef"
     assert m.valid_from == "2026-04-01T00:00:00Z"
     assert m.valid_until == "2026-05-01T00:00:00Z"
-    # All 30 server-side fields are declared on the model.
-    assert len(Memory.model_fields) == 30
+    assert m.authority_origin == "verified_evidence"
+    assert len(m.falsifiers) == 1
+    assert m.falsifiers[0]["source_ref"] == "git:abc1234"
+    # All 32 server-side fields are declared on the model.
+    assert len(Memory.model_fields) == 32
 
 
 def test_raise_for_status_maps_404() -> None:

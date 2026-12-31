@@ -405,6 +405,16 @@ pub(super) fn default_capability_forensic() -> CapabilityForensic {
 ///   sign-seed, rotated-key invalidates). The number reflects the test
 ///   file as of v0.7.0 — bumping it requires an audit pass and a
 ///   matching test addition.
+/// `#3032` — Per-rule live posture entry surfaced inside
+/// [`CapabilityGovernance::rules`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CapabilityGovernanceRule {
+    pub id: String,
+    pub enabled: bool,
+    pub attest_level: String,
+    pub enforced: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CapabilityGovernance {
     pub rules_engine: String,
@@ -424,6 +434,23 @@ pub struct CapabilityGovernance {
     /// compatibility.
     #[serde(default)]
     pub l1_6_attest: bool,
+    /// `#3032` — Total rows present in `governance_rules`.
+    #[serde(default)]
+    pub rules_total: usize,
+    /// `#3032` — Rows in `governance_rules` with `enabled = 1`.
+    #[serde(default)]
+    pub rules_enabled: usize,
+    /// `#3032` — Rows that actually enforce at runtime under the live
+    /// operator pubkey / L1-6 attestation posture.
+    #[serde(default)]
+    pub rules_enforced: usize,
+    /// `#3032` — Rows with `enabled = 1` that are dropped by the L1-6 load
+    /// gate (unsigned or tampered signature under active pubkey).
+    #[serde(default)]
+    pub rules_enabled_but_inert: usize,
+    /// `#3032` — Per-rule live enforcement posture list (omitted when empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<CapabilityGovernanceRule>,
 }
 
 /// v0.7.0 L1-6 — the canonical agent-external action kinds the
@@ -475,7 +502,46 @@ impl CapabilityGovernance {
             // filesystem + env; cheap relative to the rest of the
             // capabilities-v3 build path.
             l1_6_attest: crate::governance::rules_store::l1_6_attest_active(),
+            rules_total: 0,
+            rules_enabled: 0,
+            rules_enforced: 0,
+            rules_enabled_but_inert: 0,
+            rules: Vec::new(),
         }
+    }
+
+    /// `#3032` — Populate live `governance_rules` counts & per-rule posture
+    /// from the active store rows using the exact same L1-6 load-gate verdict
+    /// as `ai-memory doctor`.
+    pub fn apply_live_rules(&mut self, rows: &[crate::governance::rules_store::Rule]) {
+        let pubkey = crate::governance::rules_store::resolve_operator_pubkey();
+        let mut enabled = 0usize;
+        let mut enforced = 0usize;
+        let mut inert = 0usize;
+        let mut summary = Vec::with_capacity(rows.len());
+        for r in rows {
+            let state = crate::governance::rules_store::enforcement_state(r, pubkey.as_ref());
+            let is_enforced = state.is_enforced();
+            if r.enabled {
+                enabled += 1;
+                if is_enforced {
+                    enforced += 1;
+                } else {
+                    inert += 1;
+                }
+            }
+            summary.push(CapabilityGovernanceRule {
+                id: r.id.clone(),
+                enabled: r.enabled,
+                attest_level: r.attest_level.clone(),
+                enforced: is_enforced,
+            });
+        }
+        self.rules_total = rows.len();
+        self.rules_enabled = enabled;
+        self.rules_enforced = enforced;
+        self.rules_enabled_but_inert = inert;
+        self.rules = summary;
     }
 }
 

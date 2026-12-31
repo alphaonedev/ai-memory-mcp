@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use crate::models::{MAX_CONTENT_SIZE, MAX_NAMESPACE_DEPTH};
 
 mod citations;
+mod falsifiers;
 mod identity;
 mod requests;
 pub mod screen;
@@ -29,6 +30,10 @@ pub use citations::VALID_SOURCE_URI_SCHEMES;
 pub use citations::{
     validate_citation, validate_citations, validate_source_span, validate_source_span_for_body,
     validate_source_uri,
+};
+pub use falsifiers::{
+    VALID_FALSIFIER_CHECK_URI_SCHEMES, validate_authority_origin_str, validate_falsifier,
+    validate_falsifier_check_uri, validate_falsifiers,
 };
 pub use identity::is_agent_id_char;
 pub use identity::{

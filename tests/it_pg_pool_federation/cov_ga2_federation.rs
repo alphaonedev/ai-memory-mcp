@@ -1159,6 +1159,8 @@ fn ga2_memory(id: &str) -> ai_memory::models::Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -1416,7 +1418,7 @@ async fn pg_sync_push_via_store_empty_batch_acks() {
         status.is_success(),
         "pg empty sync_push_via_store acks; status={status} body={b}"
     );
-    assert_eq!(b["storage_backend"], "postgres");
+    assert!(b.get("storage_backend").is_none(), "#8962: body={b}");
 }
 
 #[cfg(feature = "sal-postgres")]

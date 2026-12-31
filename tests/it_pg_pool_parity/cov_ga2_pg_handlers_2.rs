@@ -424,8 +424,8 @@ pg_test!(pg_namespace_standard_set_get_clear_roundtrip, url, {
         json!(std_id)
     );
     assert!(
-        get_body["governance"].is_object(),
-        "canonical GET carries governance: {get_body}"
+        get_body["governance"].is_null(),
+        "#3395: NoGovernance canonical GET carries null governance: {get_body}"
     );
     assert_eq!(
         get_body["storage_backend"],
@@ -441,14 +441,20 @@ pg_test!(pg_namespace_standard_set_get_clear_roundtrip, url, {
     )
     .await;
     assert_eq!(inh_status, StatusCode::OK, "inherit body={inh_body}");
-    assert_eq!(inh_body["storage_backend"], "postgres");
+    assert!(
+        inh_body.get("storage_backend").is_none(),
+        "#8962: {inh_body}"
+    );
     assert!(inh_body["chain"].is_array());
 
     // CLEAR via the postgres arm of clear_namespace_standard_inner.
     let (clr_status, clr_body) =
         delete_req(&r, &format!("/api/v1/namespaces?namespace={ns}")).await;
     assert_eq!(clr_status, StatusCode::OK, "clear body={clr_body}");
-    assert_eq!(clr_body["storage_backend"], "postgres");
+    assert!(
+        clr_body.get("storage_backend").is_none(),
+        "#8962: {clr_body}"
+    );
     assert_eq!(clr_body["cleared"], true);
 });
 
@@ -498,7 +504,7 @@ pg_test!(pg_check_duplicate_no_embedder_hash_phase, url, {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert_eq!(body["is_duplicate"], false);
 });
 
@@ -517,7 +523,7 @@ pg_test!(pg_check_duplicate_exact_content_is_duplicate, url, {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert_eq!(
         body["is_duplicate"], true,
         "exact content match; body={body}"
@@ -622,7 +628,7 @@ pg_test!(pg_get_taxonomy_admin_pg_arm, url, {
         std::env::remove_var(ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST);
     }
     assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert!(body.get("tree").is_some());
 });
 
@@ -658,7 +664,7 @@ pg_test!(pg_detect_contradictions_pg_arm, url, {
     seed_memory(&r, &ns, "shared topic green", "the sky is green").await;
     let (status, body) = get(&r, &format!("/api/v1/contradictions?namespace={ns}")).await;
     assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     // Both distinct-title writes persisted (no 409, no dedup): two candidates.
     assert_eq!(
         body["memories"].as_array().map(Vec::len),
@@ -692,7 +698,7 @@ pg_test!(pg_detect_contradictions_topic_filter_pg_arm, url, {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     // Both distinct rows match the topic and differ in content → the pg arm
     // synthesizes exactly one `contradicts` link (only `contradicts` links are
     // synthesized on this arm).
@@ -735,7 +741,7 @@ pg_test!(pg_consolidate_pg_arm_with_summary, url, {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert_eq!(body["consolidated"], 2);
     assert!(body["id"].is_string());
 });

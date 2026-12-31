@@ -806,3 +806,108 @@ pub async fn serve_check_report(mtls_allowlist: Option<&Path>) -> Result<serde_j
         }
     }))
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request as HttpRequest;
+
+    fn make_req(path: &str, binding: ClientCertAgentBinding, agent_hdr: Option<&str>) -> Request {
+        let mut req = HttpRequest::builder()
+            .uri(path)
+            .body(Body::empty())
+            .expect("build request");
+        if let Some(a) = agent_hdr {
+            set_agent_header(&mut req, a).expect("set agent header");
+        }
+        req.extensions_mut().insert(binding);
+        req
+    }
+
+    #[tokio::test]
+    async fn mtls_binding_table_warn_paths_key_reconciliation_and_serve_check() {
+        // load_agent_binding_map fails on missing file.
+        assert!(load_agent_binding_map(Path::new("/nonexistent/mtls-map.toml")).is_err());
+
+        // AgentBindingTable accessors: mode() and is_empty().
+        let empty_tbl = AgentBindingTable::new(AgentBindingMap::new(), AgentBindingMode::Warn);
+        assert_eq!(empty_tbl.mode(), AgentBindingMode::Warn);
+        assert!(empty_tbl.is_empty());
+
+        let mut map = AgentBindingMap::new();
+        map.insert([1u8; 32], "ai:cert-agent".to_string());
+        let warn_tbl = AgentBindingTable::new(map.clone(), AgentBindingMode::Warn);
+        assert!(!warn_tbl.is_empty());
+        assert_eq!(warn_tbl.mode(), AgentBindingMode::Warn);
+
+        // bind_request: Warn rewrite when claimed differs from cert agent.
+        let mut req_rewrite = make_req(
+            "/api/v1/memories",
+            warn_tbl.binding_for(Some(&[1u8; 32])),
+            Some("ai:other"),
+        );
+        bind_request(&mut req_rewrite).expect("warn rewrite succeeds");
+        assert_eq!(
+            parse_claimed_agent_header(req_rewrite.headers())
+                .expect("valid rewritten agent header")
+                .as_deref(),
+            Some("ai:cert-agent")
+        );
+
+        // bind_request: WarnBoundClaim (unmapped cert claiming a bound agent).
+        let mut req_bound_claim = make_req(
+            "/api/v1/memories",
+            warn_tbl.binding_for(Some(&[2u8; 32])),
+            Some("ai:cert-agent"),
+        );
+        bind_request(&mut req_bound_claim).expect("warn bound claim succeeds");
+
+        // bind_request: WarnUnmapped on sync route.
+        let mut req_unmapped_sync =
+            make_req("/sync/push", warn_tbl.binding_for(Some(&[2u8; 32])), None);
+        bind_request(&mut req_unmapped_sync).expect("warn unmapped sync succeeds");
+
+        // set_agent_header error path with invalid header bytes (\n).
+        let mut bad_map = AgentBindingMap::new();
+        bad_map.insert([3u8; 32], "bad\nagent".to_string());
+        let bad_tbl = AgentBindingTable::new(bad_map, AgentBindingMode::Enforce);
+        let mut req_bad_hdr = make_req(
+            "/api/v1/memories",
+            bad_tbl.binding_for(Some(&[3u8; 32])),
+            None,
+        );
+        assert!(bind_request(&mut req_bad_hdr).is_err());
+
+        // reconcile_per_agent_key: Warn mismatch returns Ok(true).
+        let req_key_warn = make_req(
+            "/api/v1/memories",
+            warn_tbl.binding_for(Some(&[1u8; 32])),
+            None,
+        );
+        assert!(reconcile_per_agent_key(&req_key_warn, "ai:other").expect("warn key rewrite"));
+
+        // reconcile_unmapped_key: unbound agent -> Ok(false), Off -> Ok(false), Warn -> Ok(false).
+        let req_unmapped_warn = make_req(
+            "/api/v1/memories",
+            warn_tbl.binding_for(Some(&[2u8; 32])),
+            None,
+        );
+        assert!(!reconcile_per_agent_key(&req_unmapped_warn, "ai:unbound").expect("unbound ok"));
+        assert!(!reconcile_per_agent_key(&req_unmapped_warn, "ai:cert-agent").expect("warn ok"));
+
+        let off_tbl = AgentBindingTable::new(map, AgentBindingMode::Off);
+        let req_unmapped_off = make_req(
+            "/api/v1/memories",
+            off_tbl.binding_for(Some(&[2u8; 32])),
+            None,
+        );
+        assert!(!reconcile_per_agent_key(&req_unmapped_off, "ai:cert-agent").expect("off ok"));
+
+        // serve_check_report(None) when env vars unset returns inactive report.
+        let report = serve_check_report(None)
+            .await
+            .expect("serve_check_report ok");
+        assert!(report.get("mtls_agent_binding").is_some());
+    }
+}

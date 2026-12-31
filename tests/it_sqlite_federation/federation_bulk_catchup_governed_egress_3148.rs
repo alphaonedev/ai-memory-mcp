@@ -151,6 +151,7 @@ async fn refuse_rule_blocks_the_bulk_catchup_lane_and_emits_governance_check() {
             attest_level: ai_memory::models::AttestLevel::Unsigned
                 .as_str()
                 .to_string(),
+            pinned: false,
         },
     )
     .expect("insert refuse rule");

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::capabilities_core::{
-    Capabilities, CapabilityFeatures, CapabilityHooks, CapabilityModels, CapabilityPermissions,
-    ConfidenceTierThresholds, default_memory_kinds,
+    Capabilities, CapabilityCryptoPosture, CapabilityFeatures, CapabilityHooks, CapabilityModels,
+    CapabilityPermissions, CapabilityTlsProfile, ConfidenceTierThresholds, default_memory_kinds,
 };
 use super::capabilities_subsystems::{
     CapabilityApproval, CapabilityAtomisation, CapabilityCompaction, CapabilityForensic,
@@ -284,6 +284,7 @@ impl Capabilities {
             schema_version: "3".to_string(),
             federation_security: self.federation_security.clone(),
             deployment_shape: self.deployment_shape.clone(),
+            tls_profile: self.tls_profile.clone(),
             summary,
             to_describe_to_user,
             tools,
@@ -334,6 +335,8 @@ impl Capabilities {
             // narrative surface. Helper does the source-tree honesty
             // check at the comment site; see the helper's docstring.
             provenance_substrate_layer: default_capability_provenance_substrate_layer(),
+            // #10521 Phases 3 & 4 — propagate cryptographic posture telemetry.
+            crypto_posture: self.crypto_posture.clone(),
         }
     }
 }
@@ -407,6 +410,9 @@ pub struct CapabilitiesV3 {
     /// #3700: same deployment-shape snapshot as the v2 projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment_shape: Option<crate::config::shape::detector::ShapeAssessment>,
+    /// #10521 Phase 1: active TLS cryptographic profile telemetry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_profile: Option<CapabilityTlsProfile>,
     /// Schema-version discriminator. Always `"3"` in v0.7.0.
     pub schema_version: String,
 
@@ -581,6 +587,11 @@ pub struct CapabilitiesV3 {
     /// do-calculus posture.
     #[serde(default = "default_capability_provenance_substrate_layer")]
     pub provenance_substrate_layer: CapabilityProvenanceSubstrateLayer,
+
+    /// `#10521` Phases 3 & 4 — live signature suite, hash algorithm, PQC
+    /// signature availability, re-anchor backend parity, and CBOM posture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crypto_posture: Option<CapabilityCryptoPosture>,
 }
 
 /// v0.7.0 #973 Item C — substrate-layer provenance posture. Lets an

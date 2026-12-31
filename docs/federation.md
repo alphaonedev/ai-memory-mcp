@@ -52,15 +52,15 @@ authentication layers and three new `AI_MEMORY_FED_*` env vars. Peers
 that don't satisfy every configured layer cannot push or fan-out into
 the local store.
 
-- **Code paths:** [`src/federation/mod.rs`](../src/federation/mod.rs),
-  [`src/federation/peer.rs`](../src/federation/peer.rs),
-  [`src/federation/peer_attestation.rs`](../src/federation/peer_attestation.rs),
-  [`src/federation/quorum.rs`](../src/federation/quorum.rs),
-  [`src/federation/receive.rs`](../src/federation/receive.rs),
-  [`src/federation/sync.rs`](../src/federation/sync.rs),
-  [`src/federation/push_dlq.rs`](../src/federation/push_dlq.rs),
-  [`src/federation/vector_clock.rs`](../src/federation/vector_clock.rs),
-  [`src/federation/reflection_bookkeeping.rs`](../src/federation/reflection_bookkeeping.rs).
+- **Code paths:** [`src/federation/mod.rs`](../crates/ai-memory-federation/src/lib.rs),
+  [`src/federation/peer.rs`](../crates/ai-memory-federation/src/peer.rs),
+  [`src/federation/peer_attestation.rs`](../crates/ai-memory-federation/src/peer_attestation.rs),
+  [`src/federation/quorum.rs`](../crates/ai-memory-federation/src/quorum.rs),
+  [`src/federation/receive.rs`](../crates/ai-memory-federation/src/receive/mod.rs),
+  [`src/federation/sync.rs`](../crates/ai-memory-federation/src/sync/mod.rs),
+  [`src/federation/push_dlq.rs`](../crates/ai-memory-federation/src/push_dlq/mod.rs),
+  [`src/federation/vector_clock.rs`](../crates/ai-memory-federation/src/vector_clock.rs),
+  [`src/federation/reflection_bookkeeping.rs`](../crates/ai-memory-federation/src/reflection_bookkeeping.rs).
 - **Issue trail:** [#238](https://github.com/alphaonedev/ai-memory-mcp/issues/238),
   [#239](https://github.com/alphaonedev/ai-memory-mcp/issues/239),
   [#318](https://github.com/alphaonedev/ai-memory-mcp/issues/318),
@@ -183,7 +183,7 @@ the downstream `X-Memory-Sig` requirement under
 `AI_MEMORY_FED_REQUIRE_SIG=1` binds the claimed peer-id to an
 enrolled key); all non-federation surfaces still require the key.
 
-Pinned by [`tests/federation_x_api_key.rs`](../tests/federation_x_api_key.rs).
+Pinned by [`tests/federation_x_api_key.rs`](../tests/it_sqlite_federation/federation_x_api_key.rs).
 
 ### Layer 3 — Peer attestation (identity)
 
@@ -201,7 +201,7 @@ export AI_MEMORY_FED_PEER_ATTESTATION='{
 
 The env var is a JSON object mapping a claimed peer-id (delivered on
 the `x-peer-id` HTTP header) to a `PeerScope`
-([`src/federation/peer_attestation.rs::PeerScope`](../src/federation/peer_attestation.rs)).
+([`src/federation/peer_attestation.rs::PeerScope`](../crates/ai-memory-federation/src/peer_attestation.rs)).
 
 - **`allowed_sender_agent_ids`** — exact strings (no glob) the peer
   may claim as `body.sender_agent_id` on `/sync/push`. Empty = peer
@@ -289,10 +289,10 @@ the `x-peer-id` HTTP header) to a `PeerScope`
 > the scope gate runs before it.
 
 The attestation core is
-[`peer_attestation::attest_sender`](../src/federation/peer_attestation.rs)
+[`peer_attestation::attest_sender`](../crates/ai-memory-federation/src/peer_attestation.rs)
 on the inbound `/sync/push` path. On the outbound `/sync/since` path the
 gate is the glob predicate
-[`peer_attestation::namespace_allowed_test_glob`](../src/federation/peer_attestation.rs),
+[`peer_attestation::namespace_allowed_test_glob`](../crates/ai-memory-federation/src/peer_attestation.rs),
 which `src/handlers/federation_sync_since.rs` calls **inline** — note it
 does *not* go through the sibling `namespace_allowed`, which earlier
 revisions of this document named here. Behaviour is equivalent; the
@@ -304,9 +304,9 @@ A peer without an `x-peer-id` header is rejected with
 that claims a `body.sender_agent_id` not in its allowlist is rejected
 with `sender_agent_id_mismatch`.
 
-Pinned by [`tests/federation_b2_hardening.rs`](../tests/federation_b2_hardening.rs),
-[`tests/g_issue_238_sender_attestation.rs`](../tests/g_issue_238_sender_attestation.rs),
-[`tests/g_issue_239_sync_scope.rs`](../tests/g_issue_239_sync_scope.rs).
+Pinned by [`tests/federation_b2_hardening.rs`](../tests/it_sqlite_federation/federation_b2_hardening.rs),
+[`tests/g_issue_238_sender_attestation.rs`](../tests/it_timing_exclusive/g_issue_238_sender_attestation.rs),
+[`tests/g_issue_239_sync_scope.rs`](../tests/it_sqlite_federation/g_issue_239_sync_scope.rs).
 
 ## Three new env vars
 
@@ -318,7 +318,7 @@ Pinned by [`tests/federation_b2_hardening.rs`](../tests/federation_b2_hardening.
 | `AI_MEMORY_FED_SYNC_TRUST_PEER` | unset (deny) | When set to `"1"`, widens "no scope row" cases on `/sync/since` to legacy full-dump behavior. Once a scope row exists for a peer, its namespace list is the authoritative gate and the bypass is ignored. |
 | `AI_MEMORY_FED_TRUST_BODY_AGENT_ID` | unset (deny) | When set to `"1"`, the substrate trusts the wire body's `agent_id` claim instead of the authenticated peer-id. Default: header wins. |
 
-Constants: the `*_ENV` consts in [`src/federation/peer_attestation.rs`](../src/federation/peer_attestation.rs)
+Constants: the `*_ENV` consts in [`src/federation/peer_attestation.rs`](../crates/ai-memory-federation/src/peer_attestation.rs)
 (`PEER_ATTESTATION_ENV`, `TRUST_BODY_AGENT_ID_ENV`, `SYNC_TRUST_PEER_ENV`).
 
 The default posture is **strict**: an inbound write from an authenticated
@@ -327,11 +327,11 @@ write, unless the operator explicitly opts in to the peer's claim via
 the two `TRUST_*` flags. Bypass detection:
 `trust_body_agent_id_bypass()` /
 `sync_trust_peer_bypass()` at
-[`src/federation/peer_attestation.rs`](../src/federation/peer_attestation.rs).
+[`src/federation/peer_attestation.rs`](../crates/ai-memory-federation/src/peer_attestation.rs).
 
 A malformed `AI_MEMORY_FED_PEER_ATTESTATION` JSON value is treated as
 configured-but-empty (default-deny), with a `tracing::warn!`
-([`peer_attestation::PeerAttestationConfig::from_env`](../src/federation/peer_attestation.rs)).
+([`peer_attestation::PeerAttestationConfig::from_env`](../crates/ai-memory-federation/src/peer_attestation.rs)).
 It cannot activate the absent-map opt-out. With peers configured, Standard
 warns at boot and `asi-hard` refuses boot, as for an empty map.
 
@@ -361,7 +361,7 @@ independently — these are layered on top.
   peers on the same arm even though enrollment is required — the
   combined gate is `require_peer_enrollment_enabled() &&
   !allow_unenrolled_peers_enabled()`
-  ([`src/handlers/federation_signing_check.rs`](../src/handlers/federation_signing_check.rs)).
+  ([`src/handlers/federation_signing_check.rs`](../crates/ai-memory-http/src/federation_signing_check.rs)).
 
 - **Inbound action-transition signature gate
   ([#1718](https://github.com/alphaonedev/ai-memory-mcp/issues/1718)).**
@@ -376,7 +376,7 @@ independently — these are layered on top.
   signature is rejected **unconditionally** regardless of this knob.
   Set falsy (`0`/`false`/`no`/`off`) for a heterogeneous-rollout
   window. Decision function:
-  [`src/federation/receive_auth.rs::authorize_remote_transition`](../src/federation/receive_auth.rs).
+  [`src/federation/receive_auth.rs::authorize_remote_transition`](../crates/ai-memory-federation/src/receive_auth/mod.rs).
 
 - **Inbound checkpoint-resolution signature gate — FED-RQ-01
   ([#1936](https://github.com/alphaonedev/ai-memory-mcp/issues/1936)).**
@@ -408,7 +408,7 @@ independently — these are layered on top.
   authority-lane verdict — the loser is reported as a conflict. The
   `EpochAdvance` epoch-freeze checkpoint rides this transport (ROADMAP
   §25.2). Decision function:
-  [`src/federation/receive_auth.rs::authorize_remote_checkpoint_resolution`](../src/federation/receive_auth.rs);
+  [`src/federation/receive_auth.rs::authorize_remote_checkpoint_resolution`](../crates/ai-memory-federation/src/receive_auth/mod.rs);
   apply: `src/checkpoints/mod.rs::apply_inbound_resolution`. A
   postgres-backed receiver applies inbound resolutions through the SAL
   method `MemoryStore::apply_remote_checkpoint_resolution`
@@ -455,7 +455,7 @@ independently — these are layered on top.
   plus the DLQ cause `unenrolled_author_strict`. The secret-screen redact
   is folded in BEFORE signing so the signed bytes equal the persisted
   bytes. Gate + EMIT:
-  [`src/federation/receive_auth.rs::require_write_sig_enabled`](../src/federation/receive_auth.rs),
+  [`src/federation/receive_auth.rs::require_write_sig_enabled`](../crates/ai-memory-federation/src/receive_auth/mod.rs),
   `src/identity/attest.rs::persist_write_signature`,
   `src/federation/inbound_attest.rs::apply_inbound_write_attestation`.
 
@@ -678,13 +678,13 @@ the failure this counter exists to prevent.
 
 v0.6.x quorum semantics are unchanged: W-of-N writes (default majority),
 vector-clock CRDT-lite merge, mTLS allowlist between peers
-([`src/federation/quorum.rs`](../src/federation/quorum.rs),
-[`src/federation/vector_clock.rs`](../src/federation/vector_clock.rs)).
+([`src/federation/quorum.rs`](../crates/ai-memory-federation/src/quorum.rs),
+[`src/federation/vector_clock.rs`](../crates/ai-memory-federation/src/vector_clock.rs)).
 v0.7.0 adds reflection-aware bookkeeping
-([`src/federation/reflection_bookkeeping.rs`](../src/federation/reflection_bookkeeping.rs))
+([`src/federation/reflection_bookkeeping.rs`](../crates/ai-memory-federation/src/reflection_bookkeeping.rs))
 so federated reflection writes carry origin metadata that prevents
 depth-cap laundering. `enforce_local_cap_on_derived`
-([`src/federation/reflection_bookkeeping.rs`](../src/federation/reflection_bookkeeping.rs))
+([`src/federation/reflection_bookkeeping.rs`](../crates/ai-memory-federation/src/reflection_bookkeeping.rs))
 refuses an inbound reflection memory whose derived depth exceeds the
 local namespace cap, even if the sending peer's local cap is higher.
 
@@ -731,13 +731,13 @@ ai-memory identity import --agent-id bob@host2 --pub bob@host2.pub
 ```
    `import` writes a public-only `<agent_id>.pub` (no private half); the
    receive path resolves it via
-   [`identity::verify::lookup_peer_public_key`](../src/identity/verify.rs).
+   [`identity::verify::lookup_peer_public_key`](../crates/ai-memory-security/src/identity/verify.rs).
    **Key-dir privacy ([#3198](https://github.com/alphaonedev/ai-memory-mcp/issues/3198)).**
    `AI_MEMORY_KEY_DIR` MUST be private: the daemon creates key
    directories `0700` and **refuses to load or save a keypair from a
    group- or world-writable key directory** (a `0o775` / `0o777` dir is
    rejected on the existence gate, on load, and on save; `0o755` is
-   accepted, pinned by [`tests/key_dir_posture_3198.rs`](../tests/key_dir_posture_3198.rs)).
+   accepted, pinned by [`tests/key_dir_posture_3198.rs`](../tests/it_sqlite_auth_identity/key_dir_posture_3198.rs)).
    Keep the directory owner-only so a private signing key can never sit
    where another local user can read or replace it (`chmod 700`).
    The claimed `x-peer-id` MUST equal the enrolled `--agent-id`. During
@@ -758,7 +758,7 @@ ai-memory identity import --agent-id bob@host2 --pub bob@host2.pub
 5. **Leave the two `TRUST_*` flags unset** unless your peer mesh is
    under operator-level control (e.g., the in-tree integration tests
    set both — see
-   [`src/handlers/tests.rs`](../src/handlers/tests.rs) for the
+   [`src/handlers/tests.rs`](../crates/ai-memory-http/src/tests.rs) for the
    legacy-test bypass installation pattern).
 6. **Verify — and know what the verification proves.** `/api/v1/health`
    is deliberately EXEMPT from the api-key layer (`api_key_auth` skips
@@ -791,10 +791,10 @@ ai-memory daemon doesn't carry the X.509 verification cost on every
 fresh connection.
 
 **Sync interval.** `spawn_catchup_loop`
-([`src/federation/receive.rs`](../src/federation/receive.rs))
+([`src/federation/receive.rs`](../crates/ai-memory-federation/src/receive/mod.rs))
 drives the periodic pull from peers; cadence is operator-set via
 `--catchup-interval-secs` (default 30s) on the `FederationConfig`
-([`federation::FederationConfig`](../src/federation/mod.rs)).
+([`federation::FederationConfig`](../crates/ai-memory-federation/src/lib.rs)).
 For small meshes (2-5 peers, modest write volume), 30s is fine. For
 large meshes, increase to 60-300s to spread the pull traffic.
 
@@ -841,7 +841,7 @@ the remaining peers regardless.
 Per-peer fanout failures inside `broadcast_store_quorum` (peer
 unreachable, or no Ack before the deadline) are submitted to the durable
 retry queue as `federation_push_dlq` rows
-([`src/federation/push_dlq.rs`](../src/federation/push_dlq.rs);
+([`src/federation/push_dlq.rs`](../crates/ai-memory-federation/src/push_dlq/mod.rs);
 schema v48). If that enqueue itself fails, the failure is logged
 (`land_push_failures`, `src/federation/sync.rs`) and durable retry is not
 guaranteed for that peer. A replay worker

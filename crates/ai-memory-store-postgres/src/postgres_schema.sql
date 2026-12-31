@@ -247,6 +247,10 @@ CREATE TABLE IF NOT EXISTS memories (
     -- migrate_v79().
     valid_from            TEXT,
     valid_until           TEXT,
+    -- v1.1.0 (#10838, schema v110) — first-class AuthorityOrigin provenance.
+    authority_origin      TEXT NOT NULL DEFAULT 'agent_inference',
+    -- v1.1.0 (#10835, schema v110) — first-class per-record falsifiers JSON array.
+    falsifiers            TEXT NOT NULL DEFAULT '[]',
     -- v1.0.0 (#2167, schema v84) — embedding vector-space provenance token
     -- (`<canonical_model_id>#<prefix_scheme>`; NULL = legacy/unverified). The
     -- recall SQL predicate `AND embedding_space = $fp` on every `<=>` site
@@ -583,7 +587,11 @@ CREATE TABLE IF NOT EXISTS archived_memories (
     -- every memory_links.source_cid / target_cid mirror). Nullable on legacy
     -- rows archived pre-v90, which keep the re-mint fallback.
     cid                   TEXT,
-    cid_genesis           BYTEA
+    cid_genesis           BYTEA,
+    -- v1.1.0 (#10838, schema v110) — AuthorityOrigin mirror on archive.
+    authority_origin      TEXT NOT NULL DEFAULT 'agent_inference',
+    -- v1.1.0 (#10835, schema v110) — per-record falsifiers mirror on archive.
+    falsifiers            TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS archived_memories_namespace_idx  ON archived_memories (namespace);
@@ -1670,6 +1678,28 @@ CREATE TABLE IF NOT EXISTS embed_skip (
 );
 CREATE INDEX IF NOT EXISTS idx_embed_skip_fp
     ON embed_skip(key_fingerprint);
+
+-- v110 (#10837, v1.1.0) — agent-action governance_rules table with `pinned`
+-- column for PostgreSQL parity with SQLite. Existing databases receive this
+-- via `migrations/postgres/0066_v110_continuity_core.sql`.
+CREATE TABLE IF NOT EXISTS governance_rules (
+    id           TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL,
+    matcher      TEXT NOT NULL,
+    severity     TEXT NOT NULL CHECK (severity IN ('refuse', 'warn', 'log', 'escalate')),
+    reason       TEXT NOT NULL,
+    namespace    TEXT NOT NULL DEFAULT '*',
+    created_by   TEXT NOT NULL,
+    created_at   BIGINT NOT NULL,
+    enabled      BOOLEAN NOT NULL DEFAULT FALSE,
+    signature    BYTEA,
+    attest_level TEXT NOT NULL DEFAULT 'unsigned',
+    pinned       BOOLEAN NOT NULL DEFAULT FALSE
+);
+-- Note (guardrail-D RULE (f)): `idx_governance_rules_pinned` is created ONLY in
+-- `migrations/postgres/0066_v110_continuity_core.sql` (after `ALTER TABLE ...
+-- ADD COLUMN IF NOT EXISTS pinned`) so legacy PG DBs with an older
+-- `governance_rules` table never hit a bootstrap forward-reference error.
 
 -- #3493 — the function + memories trigger are ladder-owned at v96. Bootstrap
 -- runs before the ladder on every connect, including against pre-v96 table

@@ -67,6 +67,8 @@ fn seed(conn: &rusqlite::Connection, ns: &str, title: &str, content: &str) -> St
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).expect("seed insert must succeed")
 }

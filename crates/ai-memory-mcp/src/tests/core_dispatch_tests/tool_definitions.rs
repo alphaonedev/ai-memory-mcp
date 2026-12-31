@@ -128,8 +128,8 @@ fn families_overview_lists_all_eight_with_correct_loaded_flags() {
     assert_eq!(graph_row["loaded"], false);
     // v0.7 J7 — graph ships 11 tools (8 baseline + memory_replay
     // [I4] + memory_verify [H4] + memory_find_paths [J7]);
-    // v0.9.0 #1859 added memory_lineage → 12.
-    assert_eq!(graph_row["tool_count"], 12);
+    // v0.9.0 #1859 added memory_lineage → 12; v1.1.0 #10816 added memory_resolve → 13.
+    assert_eq!(graph_row["tool_count"], 13);
 
     let always_on = v["always_on"].as_array().unwrap();
     assert_eq!(always_on.len(), 1);
@@ -145,14 +145,15 @@ fn handle_capabilities_family_lists_tool_names() {
     let tools = v["tools"].as_array().unwrap();
     // v0.7 J7 — graph lists 11 tools (8 baseline + memory_replay
     // [I4] + memory_verify [H4] + memory_find_paths [J7]);
-    // v0.9.0 #1859 added memory_lineage → 12.
-    assert_eq!(tools.len(), 12);
+    // v0.9.0 #1859 added memory_lineage → 12; v1.1.0 #10816 added memory_resolve → 13.
+    assert_eq!(tools.len(), 13);
     // Spot-check known graph tool present.
     assert!(tools.iter().any(|t| t == "memory_kg_query"));
     assert!(tools.iter().any(|t| t == "memory_replay"));
     assert!(tools.iter().any(|t| t == "memory_verify"));
     assert!(tools.iter().any(|t| t == "memory_find_paths"));
     assert!(tools.iter().any(|t| t == "memory_lineage"));
+    assert!(tools.iter().any(|t| t == "memory_resolve"));
 }
 
 #[test]
@@ -169,8 +170,8 @@ fn handle_capabilities_family_include_schema_returns_full_definitions() {
     let tools = v["tools"].as_array().unwrap();
     // v0.7 J7 — graph ships 11 schemas (8 baseline + memory_replay
     // [I4] + memory_verify [H4] + memory_find_paths [J7]);
-    // v0.9.0 #1859 added memory_lineage → 12.
-    assert_eq!(tools.len(), 12);
+    // v0.9.0 #1859 added memory_lineage → 12; v1.1.0 #10816 added memory_resolve → 13.
+    assert_eq!(tools.len(), 13);
     // Each row must carry the full MCP tool definition shape.
     for tool in tools {
         assert!(tool.get("name").is_some(), "missing name");

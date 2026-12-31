@@ -95,6 +95,18 @@ pub struct UpdateRequest {
     #[serde(default)]
     pub lifecycle_state: Option<String>,
 
+    #[schemars(
+        description = "Authority origin (operator_directive|verified_evidence|agent_inference|peer_agent|external_untrusted)"
+    )]
+    #[serde(default)]
+    pub authority_origin: Option<String>,
+
+    #[schemars(
+        description = "Full-replacement falsifiers (max 16 objects: {condition, evidence_kind?, check_uri?, status?, source_ref?})"
+    )]
+    #[serde(default)]
+    pub falsifiers: Option<Vec<serde_json::Map<String, serde_json::Value>>>,
+
     // v0.9.0 G10.1 (#1827) — optional macaroon capability token. Plain `//`
     // so schemars emits only the concise attribute description.
     #[serde(default)]
@@ -109,6 +121,10 @@ pub struct UpdateRequest {
     /// posture (`AI_MEMORY_AGENT_ID` set) it is BOUND to the caller.
     #[serde(default)]
     pub agent_id: Option<String>,
+
+    #[serde(default)]
+    #[schemars(description = "#10817 RFC3339 parked-note review timestamp (empty clears).")]
+    pub review_due_at: Option<String>,
 }
 
 /// v0.7.0 #972 D1.6 (#987) — `McpTool` impl for `memory_update`.

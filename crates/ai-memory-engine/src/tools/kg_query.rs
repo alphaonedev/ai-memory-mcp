@@ -62,7 +62,7 @@ impl McpTool for KgQueryTool {
         crate::tool_schema::tool_names::MEMORY_KG_QUERY
     }
     fn description() -> &'static str {
-        "Outbound KG traversal from a source memory (<=5 hops)."
+        "Traverse outbound KG (<=5 hops)."
     }
     fn docs() -> &'static str {
         "Pillar 2 / Stream C: BFS/CTE traversal with cycle detection. Each row carries valid_from/valid_until/observed_by + target title/namespace. Filters chain across every hop. max_depth ceiling 5."
@@ -315,13 +315,20 @@ fn kg_query_from_source(
     // `db::kg_query`'s own `max_depth > KG_QUERY_MAX_SUPPORTED_DEPTH` refusal
     // rather than silently becoming a 1-hop walk.
 
-    let valid_at = params["valid_at"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(t) = valid_at {
-        validate::validate_expires_at_format(t).map_err(|e| e.to_string())?;
-    }
+    // `#9029` — validate `valid_at` with its own field name and reject empty
+    // or non-string values rather than silently dropping them to `None`.
+    let valid_at = match params.get("valid_at") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return Err("valid_at must be an RFC3339 timestamp (got empty string)".to_string());
+            }
+            validate::validate_rfc3339_timestamp("valid_at", t).map_err(|e| e.to_string())?;
+            Some(t)
+        }
+        Some(_) => return Err("valid_at must be an RFC3339 timestamp string".to_string()),
+    };
 
     let allowed_agents: Option<Vec<String>> = params["allowed_agents"].as_array().map(|arr| {
         arr.iter()

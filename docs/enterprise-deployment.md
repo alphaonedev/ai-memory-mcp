@@ -177,7 +177,7 @@ protocol design — a length-capped manual `read_until(b'\n')` reader
 (post-#1249 DoS guard, `MCP_MAX_LINE_BYTES`; the pre-#1249 form was
 `for line in stdin.lock().lines()`) in `src/mcp/mod.rs` — so there is
 no concurrent dispatch and no mutex is required. The HTTP daemon uses `Arc<Mutex<Connection>>`
-(the [`Db`](../src/federation/db_handle.rs) alias) protecting a single SQLite connection;
+(the [`Db`](../crates/ai-memory-federation/src/db_handle.rs) alias) protecting a single SQLite connection;
 lock contention is the bottleneck under concurrent HTTP load but at
 T1 scale (1 agent, single-host) the contention is unobservable.
 
@@ -229,10 +229,10 @@ Even a singleton should establish per-agent Ed25519 keypairs on the
 first session: `ai-memory identity generate --agent-id "alice@laptop"`.
 The `signed_events` per-row signature column is filled when the
 daemon resolves an `agent_id` with a `*.priv` keypair on disk
-([`load_daemon_signing_key`](../src/governance/audit/keys.rs)). Since #3354 a
+([`load_daemon_signing_key`](../crates/ai-memory-security/src/governance/audit/keys.rs)). Since #3354 a
 ledger-writing command generates that key at boot when it is absent
-([`ensure_daemon_signing_key`](../src/governance/audit/keys.rs)) and refuses to
-start ([`unsigned_ledger_refusal`](../src/governance/audit/keys.rs)) when it can
+([`ensure_daemon_signing_key`](../crates/ai-memory-security/src/governance/audit/keys.rs)) and refuses to
+start ([`unsigned_ledger_refusal`](../crates/ai-memory-security/src/governance/audit/keys.rs)) when it can
 neither load nor generate one, so a writer never runs keyless
 (a writer is every command outside the egress, remediation and read-only
 verbs enumerated by `ledger_writer` in `src/main.rs`; serve, mcp and
@@ -366,7 +366,7 @@ host — federation attestation is not in play.
 | Concurrent writers | Effectively 1 (mutex on daemon's `Connection`) |
 | Sustained write throughput (p95 <100 ms) | 15–25 stores/sec |
 | Sustained read throughput | 200–500 recalls/sec |
-| Lock-contention hotspot | [`Db`](../src/federation/db_handle.rs) `= Arc<Mutex<(Connection, …)>>` |
+| Lock-contention hotspot | [`Db`](../crates/ai-memory-federation/src/db_handle.rs) `= Arc<Mutex<(Connection, …)>>` |
 
 If you observe sustained write queues longer than 50 ms, graduate to
 T3. The Postgres path removes the mutex bottleneck via MVCC.
@@ -581,7 +581,7 @@ Operator overrides:
 
 The vector-clock merge handles concurrent writes via standard
 CRDT-lite semantics (`src/federation/vector_clock.rs`). The
-[`enforce_local_cap_on_derived`](../src/models/federation_store_dto.rs)
+[`enforce_local_cap_on_derived`](../crates/ai-memory-core/src/models/federation_store_dto.rs)
 function is the additional
 v0.7.0 guard against depth-cap laundering across peers — even if a
 sending peer's `max_reflection_depth` is higher, the receiving peer
@@ -725,13 +725,13 @@ ceiling (§10.2). PgBouncer is the middleman that decouples the two.
 
 #### 5.6.3 Minimal `pgbouncer.ini`
 
-> **Copy-deployable templates (v0.8.0 Pillar-4 4.B, #1736):**
+> **Copy-deployable templates (v0.8.0 Pillar-4 4.B, #1736; #4667/#5355):**
 > [`infra/pgbouncer/`](../infra/pgbouncer/) materializes this section into
 > runnable artifacts — `pgbouncer.ini`, `userlist.txt`, `role-defaults.sql`,
 > a `docker-compose.yml`, and a `smoke-test.sh` that proves an AGE cypher
-> transaction + the role-default timeouts survive transaction-mode pooling.
+> transaction + the role-default timeouts survive session-mode pooling.
 
-`transaction` pooling mode is **REQUIRED** (rationale in §5.6.4):
+`session` pooling mode is **REQUIRED** (rationale in §5.6.6):
 
 ```ini
 [databases]
@@ -742,10 +742,11 @@ listen_addr = 0.0.0.0
 listen_port = 6432
 auth_type = scram-sha-256
 auth_file = /etc/pgbouncer/userlist.txt
-pool_mode = transaction          ; REQUIRED — see 5.6.4
+pool_mode = session              ; REQUIRED (#4667/#5355) — see 5.6.6
+max_prepared_statements = 256    ; optional PgBouncer >= 1.21 compatibility
 max_client_conn = 1000           ; client-facing admission ceiling
-default_pool_size = 25           ; server conns per (user,db) pair
-reserve_pool_size = 5            ; burst headroom above default_pool_size
+default_pool_size = 16           ; server conns per (user,db) pair
+reserve_pool_size = 4            ; burst headroom above default_pool_size
 server_tls_sslmode = verify-full ; mTLS to the primary (§14)
 client_tls_sslmode = verify-full ; mTLS from the daemons (§14)
 ```
@@ -797,60 +798,34 @@ superuser_reserved_connections`. Violating the first starves daemons at
 connect time; violating the second makes Postgres itself refuse
 PgBouncer.
 
-#### 5.6.6 Why `transaction` mode is the only correct choice
+#### 5.6.6 Why `session` mode is the only supported choice (#4667, #5355)
 
-- **`session` mode** pins one server connection per client for the
-  client's whole session — that forfeits the entire fan-in benefit
-  (you get a 1:1 passthrough with extra latency). Pointless here.
-- **`statement` mode** forbids any multi-statement transaction — it
-  would break the daemon's few multi-statement reads (e.g. the AGE
-  Cypher projection consistency dance in §5.5 and the bulk-ingest
-  transaction in `src/store/postgres.rs`). It WILL produce runtime
-  errors. Never use it.
-- **`transaction` mode** returns the server connection to the pool at
-  each `COMMIT`/`ROLLBACK`. The daemon's transactions are short and
-  self-contained, so this is the correct, lossless mode. Confirm with
-  `SHOW POOLS;` on the PgBouncer admin console (`psql -p 6432
-  pgbouncer`) that `pool_mode` reads `transaction` after any config
-  reload.
+- **`session` mode (REQUIRED)** pins one server connection per client
+  session for the full lifetime of that client connection. This preserves
+  every session-scoped invariant the PostgreSQL adapter relies on:
+  `set_config('search_path', $1, false)`, session-level `SET
+  statement_timeout` and `SET lock_timeout`, `sqlx` per-connection named
+  prepared statements, and session-level migration advisory locks
+  (`pg_advisory_lock`). Confirm with `SHOW CONFIG;` on the PgBouncer
+  admin console (`psql -p 6432 pgbouncer`) that `pool_mode` reads
+  `session` after any config reload.
+- **`transaction` mode (UNSUPPORTED — #4667, #5355)** returns the server
+  connection to the pool at each `COMMIT`/`ROLLBACK` and multiplexes
+  different clients onto the same backend. Even on PgBouncer >= 1.21
+  with `max_prepared_statements > 0`, prepared-statement tracking does
+  **not** protect session-scoped `search_path`, session timeouts, or
+  session-scoped migration advisory locks — #4667 measured session-state
+  leakage across clients under `pool_mode = transaction`. Do **not** run
+  ai-memory behind `pool_mode = transaction`.
+- **`statement` mode (FORBIDDEN)** forbids any multi-statement
+  transaction and breaks AGE Cypher projection consistency (§5.5) and
+  bulk-ingest transactions. Never use it.
 
-> **Caveat — server-side prepared statements.** `transaction` mode
-> shares server connections across clients, so session-scoped
-> server-side prepared statements are not guaranteed to survive across
-> transactions. ai-memory's `sqlx` layer uses named prepared statements
-> (cached per connection by `sqlx` under names `sqlx_s_<n>`), so
-> PgBouncer >= 1.21 with `max_prepared_statements > 0` is required
-> (`infra/pgbouncer/pgbouncer.ini` sets `256`). With tracking disabled
-> (`max_prepared_statements = 0`, or PgBouncer < 1.21), a statement
-> prepared on one server connection is missing on the next one
-> PgBouncer assigns, and queries fail with "prepared statement does not
-> exist" errors. That is not the only outcome: `sqlx` names its
-> statements `sqlx_s_<n>` from a counter that starts at the same value
-> on every client connection, so two clients that share one server
-> connection also reuse the same names. Without tracking this can fail
-> with "prepared statement ... already exists", or run a same-named
-> statement that another client prepared, so a different query executes
-> instead of the request failing. Treat `max_prepared_statements > 0`
-> as mandatory wherever server connections are shared between clients,
-> not as tuning. If you add a custom query path, do not assume a named
-> prepared statement persists beyond its transaction under PgBouncer.
-
-> **Caveat — `statement_timeout` / `lock_timeout` under transaction
-> mode (REQUIRED ops step).** The daemon installs its query-safety
-> envelope through an `sqlx` `after_connect` hook
-> (`src/store/postgres.rs`) that issues a session-level `SET
-> statement_timeout = …; SET lock_timeout = …;` the moment a
-> connection is established (sized from `postgres_statement_timeout_secs`
-> / `DEFAULT_STATEMENT_TIMEOUT_SECS` + `DEFAULT_LOCK_TIMEOUT_SECS`).
-> That `SET` is correct for a **direct** Postgres connection and for
-> PgBouncer **session** mode. Under **transaction** mode it does NOT
-> persist — PgBouncer runs the standalone `SET` on whatever server
-> connection it assigns for that one statement, then returns the
-> connection to the pool, so the envelope is lost before the next
-> transaction. **Therefore, when you front the primary with a
-> transaction-mode PgBouncer, you MUST also pin the envelope at the
-> Postgres role level so every backend inherits it as its server
-> default:**
+> **Role-level timeout defaults (defense-in-depth ops step).** Even in
+> `session` mode, pinning `statement_timeout` and `lock_timeout` at the
+> Postgres role level ensures every backend connection starts with the
+> exact same safety envelope as `after_connect` (`DEFAULT_STATEMENT_TIMEOUT_SECS`
+> / `DEFAULT_LOCK_TIMEOUT_SECS`):
 
 ```sql
 ALTER ROLE aimemory SET statement_timeout = '30s';   -- match DEFAULT_STATEMENT_TIMEOUT_SECS
@@ -859,11 +834,7 @@ ALTER ROLE aimemory SET lock_timeout      = '5s';    -- match DEFAULT_LOCK_TIMEO
 
 > Keep the two values in lockstep with the compiled
 > `DEFAULT_STATEMENT_TIMEOUT_SECS` / `DEFAULT_LOCK_TIMEOUT_SECS` (or
-> your `postgres_statement_timeout_secs` override) so the direct-connect
-> path and the pooled path enforce the same ceiling. The role-level
-> setting is version-independent; do NOT rely on the libpq `options`
-> startup parameter for this — PgBouncer releases older than 1.21
-> reject it and the daemon would fail to connect. Set
+> your `postgres_statement_timeout_secs` override). Set
 > `postgres_statement_timeout_secs = 0` only if you are deliberately
 > disabling the envelope on BOTH layers.
 
@@ -936,13 +907,13 @@ x-peer-id: <peer-id>
 ```
 
 Receivers verify the signature against the enrolled peer key
-([`verify_header`](../src/federation/signing.rs)) and check the nonce
+([`verify_header`](../crates/ai-memory-federation/src/signing.rs)) and check the nonce
 freshness against a per-peer bounded LRU. Replay of a valid
 `(body, sig)` pair under a stale nonce produces
 `401 x_memory_nonce_replay`.
 
 The signature is bound to the nonce by `body || 0x00 || nonce`
-([`NONCE_DOMAIN_SEP`](../src/federation/signing.rs)` = 0x00`), so a
+([`NONCE_DOMAIN_SEP`](../crates/ai-memory-federation/src/signing.rs)` = 0x00`), so a
 captured signed body cannot be replayed under a fresh nonce without
 the private key.
 
@@ -974,7 +945,7 @@ writes. Three options:
 3. **Move to three DCs.** Three-of-three or three-of-five quorum;
    single-DC failure becomes tolerable.
 
-The [`FederationConfig`](../src/federation/mod.rs) `policy` field
+The [`FederationConfig`](../crates/ai-memory-federation/src/config.rs) `policy` field
 ([`QuorumPolicy`](../src/replication.rs), its `w` member) carries the
 quorum width; the operator chooses it explicitly.
 
@@ -997,7 +968,7 @@ Federation peers exchange data via two endpoints:
   archive and restore lanes (#1934 / #2447), so data-residency scope is
   enforced in both directions rather than on reads alone.
 
-The catchup loop ([`spawn_catchup_loop`](../src/federation/receive.rs))
+The catchup loop ([`spawn_catchup_loop`](../crates/ai-memory-federation/src/receive/mod.rs))
 drives the periodic pull; default
 cadence is operator-set via `FederationConfig`. For T5 deployments:
 60–120 s catchup cadence is the practical sweet-spot (small enough
@@ -1009,7 +980,7 @@ cost stays predictable).
 A push to a peer that fails (network error, peer down, peer-side
 refusal) is **durably queued** — it lands in the `federation_push_dlq`
 table (added schema v48; written through
-[`FederationDlqSink`](../src/federation/push_dlq.rs)). A
+[`FederationDlqSink`](../crates/ai-memory-federation/src/push_dlq/mod.rs)). A
 
 > ⚠️ **The queued payload can be replayed to the WRONG peer.** The
 > durable DLQ key is a **positional index**: peers are identified as
@@ -1124,7 +1095,7 @@ is where data-residency policy is enforced:
 Namespace globs are the load-bearing primitive — they let the operator
 constrain which regions can pull which rows. A pull of `shared/eu/**`
 from outside `eu-west-1` is refused at the `namespace_allowed` gate
-([`namespace_allowed`](../src/federation/peer_attestation.rs)), before any row crosses
+([`namespace_allowed`](../crates/ai-memory-federation/src/peer_attestation.rs)), before any row crosses
 the wire.
 
 ### 7.4 GDPR + data-residency callouts
@@ -1205,7 +1176,7 @@ write locally, and accept that cross-region peers see the write
 
 Every region runs its own Prometheus + Grafana + alert manager. The
 `/api/v1/metrics` endpoint exports the standard substrate metrics
-([`prometheus_metrics`](../src/handlers/transport.rs)). Region-local dashboards; per-region on-call.
+([`prometheus_metrics`](../crates/ai-memory-http/src/transport.rs)). Region-local dashboards; per-region on-call.
 
 Cross-region SLO monitoring lands at a higher layer — typically a
 central monitoring system that scrapes each region's `/metrics` over
@@ -1253,7 +1224,7 @@ Concurrent writes from different agents are merged via the substrate's
 CRDT-lite vector-clock merge (`src/federation/vector_clock.rs`). The
 v0.7.0 schema also carries a `version` column on the Memory struct
 (schema v45, Gap-1 optimistic concurrency for `memory_update`; field
-26 of the current 30-field struct, `docs/reference/ARCHITECTURE_REFERENCE.md §"Data Model"`).
+26 of the current 32-field struct, `docs/reference/ARCHITECTURE_REFERENCE.md §"Data Model"`).
 
 For the swarm topology:
 
@@ -1546,10 +1517,11 @@ v0.7.0 reference: the `PoolConfig` carrier + `DEFAULT_MIN_CONNECTIONS` /
 `AI_MEMORY_PG_POOL_MAX` / `AI_MEMORY_PG_ACQUIRE_TIMEOUT_SECS` (or the
 matching `postgres_pool_*` config fields). This is the **per-daemon**
 `sqlx` pool. For T4+ multi-daemon deployments, front the primary with a
-**server-side** PgBouncer pool (`pool_mode = transaction`, REQUIRED) so
-the summed daemon connections fan into a bounded server-connection set.
-Full config — `pgbouncer.ini`, `userlist.txt`, the two-pool
-reconciliation table, and the transaction-mode rationale — is in §5.6.
+**server-side** PgBouncer pool (`pool_mode = session`, REQUIRED per
+#4667/#5355) so the summed daemon connections are admitted cleanly while
+preserving session-scoped state. Full config — `pgbouncer.ini`,
+`userlist.txt`, the two-pool reconciliation table, and the session-mode
+rationale — is in §5.6.
 
 ### 10.5 Backup strategy
 
@@ -1783,7 +1755,7 @@ Six surfaces, each load-bearing for different ops scenarios:
    credentials.
 2. **`GET /api/v1/metrics`** (and the bare `/metrics` at the community
    convention path; both routes dispatch to
-   [`prometheus_metrics`](../src/handlers/transport.rs)) — Prometheus scrape
+   [`prometheus_metrics`](../crates/ai-memory-http/src/transport.rs)) — Prometheus scrape
    endpoint. Exports the substrate's metrics
    (`src/metrics.rs`).
 3. **Tracing on stderr** — an MCP `tools/call` request that reaches the
@@ -1794,7 +1766,7 @@ Six surfaces, each load-bearing for different ops scenarios:
    the span. Non-object `arguments`, an unresolvable caller authority, the
    record-stop gate, an unknown tool and an unrecognised wire format return
    inside the span without an `ok` or `err` event. Governance decisions are not tracing spans:
-   [`record_decision`](../src/governance/audit/sink_lifecycle.rs) records them as forensic
+   [`record_decision`](../crates/ai-memory-security/src/governance/audit/sink_lifecycle.rs) records them as forensic
    audit rows when the forensic audit sink is running and does nothing when
    it is not. Federation emits `tracing::info!` events on the push,
    DLQ-replay, receive and sync paths, not a span per event. The default
@@ -1928,7 +1900,7 @@ Restore-time chain workflow:
 ### 13.4 Federation re-sync after restore
 
 A restored peer in a federation cluster needs to catch up. The
-catchup loop ([`spawn_catchup_loop`](../src/federation/receive.rs))
+catchup loop ([`spawn_catchup_loop`](../crates/ai-memory-federation/src/receive/mod.rs))
 handles this automatically — the restored peer's `/sync/since`
 watermark is behind the live peers', and the next pull cycle fills
 in the gap.
@@ -1967,7 +1939,7 @@ for the single-instance baseline.
 - [ ] Every agent has its own Ed25519 keypair (`ai-memory identity generate`); private keys mode 0600 under the canonical key directory.
 - [ ] No keypair shared across agents.
 - [ ] Key rotation playbook documented; old keys preserved under `<id>.key.rotated-<timestamp>` for historical signature verification ([`signed-events-v4.md`](signed-events-v4.html)).
-- [ ] Daemon `agent_id` has a keypair on disk; a ledger writer that cannot load or generate the key refuses to start ([`unsigned_ledger_refusal`](../src/governance/audit/keys.rs)), so the T3-graduation check is that the `doctor` identity facts report `daemon_signing` as `ready` and `signing` as `ready (<agent id>)`; any other value is a graduation blocker.
+- [ ] Daemon `agent_id` has a keypair on disk; a ledger writer that cannot load or generate the key refuses to start ([`unsigned_ledger_refusal`](../crates/ai-memory-security/src/governance/audit/keys.rs)), so the T3-graduation check is that the `doctor` identity facts report `daemon_signing` as `ready` and `signing` as `ready (<agent id>)`; any other value is a graduation blocker.
 
 ### 14.2 Transport — mTLS + API key (T3+)
 
@@ -2048,7 +2020,7 @@ it, and flip it back.
 ### 14.8 Backup + tooling discipline
 
 - [ ] Backup cadence per §13.1; quarterly restore drill against a scratch host (§13.2).
-- [ ] Daemon binary version pinned per-host (no auto-update); AGE pinned to its source commit (v1.0.0 reference: 1.7.0 extversion at commit c6b043d plus the pinned upstream fix 06ce678d; upgrade procedure §10.6); PgBouncer version pinned with `pool_mode = transaction`.
+- [ ] Daemon binary version pinned per-host (no auto-update); AGE pinned to its source commit (v1.0.0 reference: 1.7.0 extversion at commit c6b043d plus the pinned upstream fix 06ce678d; upgrade procedure §10.6); PgBouncer version pinned with `pool_mode = session` (#4667/#5355).
 
 ### 14.9 One-command hardened posture + the certified-posture gate
 

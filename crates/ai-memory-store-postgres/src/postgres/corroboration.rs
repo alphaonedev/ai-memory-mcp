@@ -28,8 +28,9 @@ use super::{
 use ai_memory_core::models::{AttestLevel, LifecycleState, MemoryLinkRelation};
 use ai_memory_sal::sal_signals::{
     CorroborateInput, CorroborationError, CorroborationKeyBindings, CorroborationOutcome,
-    CorroborationRecord, ResolvedCorroborationConfig, collect_corroboration_author_identities,
-    corroboration_audit_payload, corroboration_content_sha256, corroboration_now,
+    CorroborationRecord, CorroborationSourceContext, ResolvedCorroborationConfig,
+    collect_corroboration_author_identities, corroboration_audit_payload,
+    corroboration_content_sha256, corroboration_now, extract_source_digests,
     lifecycle_allows_corroboration, normalize_model_family, pubkey_b64_sha256,
     validate_corroborate_input,
 };
@@ -68,7 +69,7 @@ impl PostgresStore {
             .map_err(|e| CorroborationError::Storage(e.to_string()))?;
 
         let row = sqlx::query(
-            "SELECT namespace, lifecycle_state, metadata, title, content, valid_from, valid_until, version \
+            "SELECT namespace, lifecycle_state, metadata, title, content, valid_from, valid_until, version, source_uri, citations \
              FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(&input.memory_id)
@@ -95,6 +96,8 @@ impl PostgresStore {
         let valid_from: Option<String> = row.try_get(5).ok().flatten();
         let valid_until: Option<String> = row.try_get(6).ok().flatten();
         let version: i64 = row.try_get(7).unwrap_or(1);
+        let target_source_uri: Option<String> = row.try_get(8).ok().flatten();
+        let target_citations_raw: Option<String> = row.try_get(9).ok().flatten();
 
         // Enforce caller visibility BEFORE lifecycle or corroboration checks
         // so non-readable/private rows return 404 MemoryNotFound with zero
@@ -114,12 +117,16 @@ impl PostgresStore {
             return Err(CorroborationError::MemoryNotCorroboratable { state });
         }
 
+        let mut src_mem_source_uri: Option<String> = None;
+        let mut src_mem_citations: Option<Vec<Value>> = None;
         if let Some(ref src_id) = source_memory_id {
-            let src_row = sqlx::query("SELECT namespace, metadata FROM memories WHERE id = $1")
-                .bind(src_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| CorroborationError::Storage(e.to_string()))?;
+            let src_row = sqlx::query(
+                "SELECT namespace, metadata, source_uri, citations FROM memories WHERE id = $1",
+            )
+            .bind(src_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| CorroborationError::Storage(e.to_string()))?;
             let Some(src_row) = src_row else {
                 return Err(CorroborationError::SourceMemoryNotFound);
             };
@@ -139,6 +146,13 @@ impl PostgresStore {
             ) {
                 return Err(CorroborationError::SourceMemoryNotFound);
             }
+            src_mem_source_uri = src_row.try_get(2).ok().flatten();
+            src_mem_citations = src_row
+                .try_get::<Option<String>, _>(3)
+                .ok()
+                .flatten()
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok());
         }
 
         let author_id = meta_val
@@ -229,12 +243,31 @@ impl PostgresStore {
         );
         let next_version = version.saturating_add(1);
 
-        let mut record = CorroborationRecord::from_metadata_bound(
+        let target_citations = target_citations_raw
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok());
+        let (_target_uri, author_source_digests) = extract_source_digests(
+            target_source_uri.as_deref(),
+            target_citations.as_deref(),
+            None,
+        );
+        let (corrob_primary_uri, corrob_source_digests) = extract_source_digests(
+            src_mem_source_uri.as_deref(),
+            src_mem_citations.as_deref(),
+            evidence.as_deref(),
+        );
+        let source_ctx = CorroborationSourceContext {
+            source_uri: corrob_primary_uri,
+            source_digests: corrob_source_digests,
+        };
+
+        let mut record = CorroborationRecord::from_metadata_bound_with_sources(
             &meta_val,
             policy,
             attested_author_model.as_deref(),
             Some(&current_sha),
             has_unresolved_contradictions,
+            &author_source_digests,
         );
         let mut prior_writer_pubkeys = Vec::new();
         for prior_w in &record.distinct_writers {
@@ -254,7 +287,7 @@ impl PostgresStore {
             author_pubkeys: &author_pubkeys,
             prior_writer_pubkeys: &prior_writer_pubkeys,
         };
-        let (previous_status, new_status) = record.apply_with_context(
+        let (previous_status, new_status) = record.apply_with_sources(
             author_id.as_deref(),
             &provenance_authors,
             key_bindings,
@@ -267,6 +300,7 @@ impl PostgresStore {
             has_unresolved_contradictions,
             Some(current_sha),
             Some(next_version),
+            &source_ctx,
         )?;
 
         let record_val = serde_json::to_value(&record)

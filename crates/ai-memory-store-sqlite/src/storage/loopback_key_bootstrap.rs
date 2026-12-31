@@ -10,9 +10,9 @@ use std::path::Path;
 
 use anyhow::Result;
 
+pub use crate::loopback_key_bootstrap::{LoopbackKeyOutcome, read_loopback_bootstrap_api_key};
 use crate::loopback_key_bootstrap::{
-    LoopbackKeyOutcome, bootstrap_keyless_loopback_api_key_with,
-    ensure_loopback_bootstrap_api_key_with,
+    bootstrap_keyless_loopback_api_key_with, ensure_loopback_bootstrap_api_key_with,
 };
 use crate::storage::snapshot_file::open_new_private_io;
 

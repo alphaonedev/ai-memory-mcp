@@ -8,5 +8,6 @@
 //! `crate::storage::error` and `crate::storage::*`.
 
 pub use crate::errors::storage_error::{
-    LINK_CYCLE_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX, LinkEnd, StorageError,
+    LINK_CYCLE_ERR_PREFIX, LINK_FORWARD_TIMESTAMP_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX,
+    LinkEnd, StorageError,
 };

@@ -228,6 +228,8 @@ fn memory_with(title: &str, content: &str, metadata: Value) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

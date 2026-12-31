@@ -166,7 +166,7 @@ Priority rationale: this is the acceptance gate for every other workstream's mit
 5. Same seeded row serialized via sqlite handler, pg-SAL handler, MCP dispatch, and boot yield identical values for boundary-safe seeds; xsession cells EMPTY on session-less surfaces (asserted).
 6. Unknown/legacy inputs degrade to EMPTY cells, never invented values (named tests per case).
 7. `WireFormat::parse_http` rejection behavior and 400 body unchanged; `format=full` still rejected.
-8. Docs gate: README/MCP docs updated; ~79% compaction claim either re-measured with knob on or explicitly scoped to knob-off.
+8. Docs gate: README and operator/developer guides updated; unpinned 79% compaction claim retired across docs/ in favour of the pinned <65% 5-memory fixture invariant (`test_toon_size_invariant_5_memories_under_threshold`).
 
 **Tests:** `w2_compact_header_exact_when_knob_off`; `w2_compact_applicability_columns_order_pinned` (extends :356 pin); `w2_vu_expired_three_state`; `w2_xsession_empty_when_unknown_or_surfaceless`; `w2_age_days_from_updated_at_quantized_as_of`; `w2_token_delta_measured_and_recorded`; `w2_rank_untouched_knob_on_off`; `w2_boot_toon_applicability_opt_in` (test_lock pattern); `w2_mcp_dispatch_default_stays_compact_and_identical`; PG LANE `w2_pg_sqlite_parity_applicability_values` (mTLS :5445); `w2_http_400_unchanged_for_unknown_format`.
 

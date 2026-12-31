@@ -12,13 +12,13 @@ timestamp inside a 300-second replay window, and the signature itself
 is consumed single-use to defeat replay within that window.
 
 - **Code paths:** [`src/approvals.rs`](../src/approvals.rs),
-  [`approvals_sse`](../src/handlers/approvals.rs)
+  [`approvals_sse`](../crates/ai-memory-http/src/approvals.rs)
   (the SSE handler),
-  [`verify_approver_bound_hmac`](../src/handlers/approvals.rs)
+  [`verify_approver_bound_hmac`](../crates/ai-memory-http/src/approvals.rs)
   (the decide verifier, signature layout v2; the layout-agnostic
-  [`verify_approval_hmac`](../src/handlers/approvals.rs) core remains only for
+  [`verify_approval_hmac`](../crates/ai-memory-http/src/approvals.rs) core remains only for
   the agent api-key approval route, #8550),
-  [`src/handlers/routes.rs`](../src/handlers/routes.rs)
+  [`src/handlers/routes.rs`](../crates/ai-memory-http/src/routes.rs)
   (`APPROVALS_STREAM = "/api/v1/approvals/stream"`),
   [`build_router_with_timeout`](../crates/ai-memory-http/src/router.rs) (route registration).
 - **Schema:** [`migrations/sqlite/0015_v07_pending_action_timeouts.sql`](../migrations/sqlite/0015_v07_pending_action_timeouts.sql)
@@ -39,7 +39,7 @@ printf 'header = "X-API-Key: %s"\n' "$API_KEY" |
 ```
 
 The stream emits one named event per state change. Frame names
-([`approvals_sse`](../src/handlers/approvals.rs)):
+([`approvals_sse`](../crates/ai-memory-http/src/approvals.rs)):
 
 | Event | Frame body | Fires on |
 |---|---|---|
@@ -48,21 +48,21 @@ The stream emits one named event per state change. Frame names
 | `lagged`             | `{"lagged": true}` (no per-event detail) | The subscriber dropped frames; reconnect to re-sync. |
 
 A keepalive comment line fires every 15s
-([`approvals_sse`](../src/handlers/approvals.rs)) to prevent
+([`approvals_sse`](../crates/ai-memory-http/src/approvals.rs)) to prevent
 intermediary timeouts. The stream is intentionally not HMAC-signed:
 beyond `api_key_auth` middleware it carries only the per-agent-key identity
-gate at stream open ([`enforce_idor_identity`](../src/handlers/identity_binding.rs),
+gate at stream open ([`enforce_idor_identity`](../crates/ai-memory-http/src/identity_binding.rs),
 #2154). That gate refuses a merely self-asserted named principal with
 `403 attested_identity_required` only under `enforce` AND once at least
 one per-agent key is enrolled; with zero enrolled keys it is inert in every
-mode, `enforce` included ([`enforce_for_request`](../src/handlers/identity_binding.rs),
+mode, `enforce` included ([`enforce_for_request`](../crates/ai-memory-http/src/identity_binding.rs),
 #1985, #3155) — SSE re-key handshakes are clunky,
 and the HMAC gate sits on the **write** side (the decide endpoint),
 not the read side.
 
 The `lagged` event carries **only the boolean flag**, never the
 per-event count — closing the K10 lagged-event-leak finding (commit
-`d1f6c9f`, the `Lagged` arm of [`approvals_sse`](../src/handlers/approvals.rs)).
+`d1f6c9f`, the `Lagged` arm of [`approvals_sse`](../crates/ai-memory-http/src/approvals.rs)).
 The count would leak cross-tenant traffic volume to a noisy-neighbour
 subscriber. Subscribers that see `lagged` must reconnect and re-fetch
 the pending list via `GET /api/v1/pending`.
@@ -71,8 +71,8 @@ the pending list via `GET /api/v1/pending`.
 
 The subscriber's `agent_id` is captured at subscribe time from the
 `X-Agent-Id` header
-([`approvals_sse`](../src/handlers/approvals.rs)) and every event
-is filtered through [`sse_event_visible_to`](../src/handlers/approvals.rs)
+([`approvals_sse`](../crates/ai-memory-http/src/approvals.rs)) and every event
+is filtered through [`sse_event_visible_to`](../crates/ai-memory-http/src/approvals.rs)
 before fan-out.
 Cross-tenant events are silently dropped — the subscriber sees only
 their own pending rows and decisions, plus rows in namespaces an
@@ -85,7 +85,7 @@ handshake. `host:` is the server-side fallback identifier produced by
 external client. A client passing `X-Agent-Id: host:…` is treated as
 anonymous (empty subscriber_agent → fail-closed; every event is
 filtered out). Pinned by
-[`tests/k10_approval_sse.rs`](../tests/k10_approval_sse.rs).
+[`tests/k10_approval_sse.rs`](../tests/it_sqlite_governance/k10_approval_sse.rs).
 
 ## HMAC binding on the decide path
 
@@ -104,7 +104,7 @@ requires two headers when the substrate has an
 - `X-AI-Memory-Timestamp: <unix seconds>` — request freshness clock.
 
 The canonical request that the HMAC covers is
-([`verify_approver_bound_hmac`](../src/handlers/approvals.rs)):
+([`verify_approver_bound_hmac`](../crates/ai-memory-http/src/approvals.rs)):
 
 ```text
 canonical = "<unix_ts>.<METHOD>.<n>:<pending_id>@<m>:<X-Agent-Id>.<body>"
@@ -147,12 +147,12 @@ even a single byte of the body invalidates the signature.
 - **Body binding** prevents post-hoc decision flipping. Captured
   signature must replay the exact body that was signed.
 - **Timestamp + 300s window**
-  ([`APPROVAL_HMAC_MAX_AGE_SECS`](../src/handlers/approvals.rs)) bounds the replay window. The 60s
+  ([`APPROVAL_HMAC_MAX_AGE_SECS`](../crates/ai-memory-http/src/approvals.rs)) bounds the replay window. The 60s
   future-skew tolerance
-  ([`APPROVAL_HMAC_MAX_SKEW_SECS`](../src/handlers/approvals.rs)) absorbs NTP drift without admitting
+  ([`APPROVAL_HMAC_MAX_SKEW_SECS`](../crates/ai-memory-http/src/approvals.rs)) absorbs NTP drift without admitting
   forged-future-dated signatures.
 - **Nonce single-use within window** (`a69325f`,
-  [`record_hmac_nonce`](../src/handlers/approvals.rs)) — the
+  [`record_hmac_nonce`](../crates/ai-memory-http/src/approvals.rs)) — the
   signature hex itself is recorded in a process-wide replay cache for
   600s (`APPROVAL_HMAC_MAX_AGE_SECS * 2`). A captured signature
   cannot be replayed even within the freshness window. Entries expire
@@ -160,14 +160,14 @@ even a single byte of the body invalidates the signature.
 
 When no `[hooks.subscription].hmac_secret` is configured, the decide
 endpoint **rejects every request** with 401
-([`verify_approver_bound_hmac`](../src/handlers/approvals.rs)). The K10
+([`verify_approver_bound_hmac`](../crates/ai-memory-http/src/approvals.rs)). The K10
 contract is strict by default — better to refuse a write than to
 accept an unauthenticated one.
 
-Pinned by [`tests/k10_approval_security.rs`](../tests/k10_approval_security.rs),
-[`tests/k10_approval_http.rs`](../tests/k10_approval_http.rs),
-[`tests/k10_approval_sse.rs`](../tests/k10_approval_sse.rs),
-[`tests/k10_remember_forever.rs`](../tests/k10_remember_forever.rs).
+Pinned by [`tests/k10_approval_security.rs`](../tests/it_sqlite_governance/k10_approval_security.rs),
+[`tests/k10_approval_http.rs`](../tests/it_sqlite_governance/k10_approval_http.rs),
+[`tests/k10_approval_sse.rs`](../tests/it_sqlite_governance/k10_approval_sse.rs),
+[`tests/k10_remember_forever.rs`](../tests/it_sqlite_core/k10_remember_forever.rs).
 
 ## Full HMAC binding walkthrough
 
@@ -219,8 +219,8 @@ Step 5. Verify with the SSE consumer — within one round-trip the
 stream emits an `approval_decided` frame whose `pending_id` matches.
 
 The mirror outbound construction
-([`src/subscriptions.rs`](../src/subscriptions.rs) `hmac_sha256_hex` /
-`sha256_hex`; config-key docs on [`HooksSubscriptionConfig`](../src/config/agent_sections.rs)) is what
+([`src/subscriptions.rs`](../crates/ai-memory-engine/src/subscriptions.rs) `hmac_sha256_hex` /
+`sha256_hex`; config-key docs on [`HooksSubscriptionConfig`](../crates/ai-memory-security/src/config/agent_sections.rs)) is what
 `[hooks.subscription]` peers use to sign their own requests; signers
 must produce byte-identical canonical strings or the verify will
 401.
@@ -230,8 +230,8 @@ must produce byte-identical canonical strings or the verify will
 The 300s / 60s constants are intentionally hardcoded — they mirror
 AWS SigV4 and Stripe webhook windows and have been validated against
 both NTP drift and exfiltration windows. They are NOT operator-tunable
-via config today. The constants are [`APPROVAL_HMAC_MAX_AGE_SECS`](../src/handlers/approvals.rs) and
-[`APPROVAL_HMAC_MAX_SKEW_SECS`](../src/handlers/approvals.rs).
+via config today. The constants are [`APPROVAL_HMAC_MAX_AGE_SECS`](../crates/ai-memory-http/src/approvals.rs) and
+[`APPROVAL_HMAC_MAX_SKEW_SECS`](../crates/ai-memory-http/src/approvals.rs).
 
 **Why 300s.** Long enough to absorb client-side retry jitter
 (network blip, queue lag), short enough that an exfiltrated
@@ -260,7 +260,7 @@ The MCP tools `memory_pending_list` / `memory_pending_approve` /
 `memory_pending_reject` are the stdio-side equivalents. The v0.7-alpha
 drafts named these `memory_approval_pending` /
 `memory_approval_decide`; **the shipped names are `memory_pending_*`**
-(see [`src/mcp/registry.rs`](../src/mcp/registry.rs)). The MCP stdio
+(see [`src/mcp/registry.rs`](../crates/ai-memory-engine/src/registry.rs)). The MCP stdio
 path is a local operator surface and does **not** carry the HTTP
 HMAC headers — the HMAC gate protects the network-reachable decide
 endpoint; stdio access is bounded by process-level access to the
@@ -322,7 +322,7 @@ is refused with a clear error (`REMEMBER_FOREVER_UNHONOURABLE`): the
 registry is not a durable store (lost on every MCP stdio exit, and
 never consulted by `enforce_governance`). Durable remembered decisions
 are #3580 (v1.1.0). Pinned by
-[`tests/k10_remember_forever.rs`](../tests/k10_remember_forever.rs).
+[`tests/k10_remember_forever.rs`](../tests/it_sqlite_core/k10_remember_forever.rs).
 
 `Remember` variants ([`Remember`](../src/approvals.rs)):
 

@@ -278,6 +278,39 @@ async fn run(
                 continue;
             }
         };
+        // #8932 / #8968 — cross-owner (title, namespace) owner_guard during
+        // cross-backend migrate: when `mem.id` is not already present at the
+        // destination, verify no different-owner row owns `(title, namespace)`.
+        if before.is_none()
+            && let Some(incoming_owner) = mem
+                .metadata
+                .get(crate::META_KEY_AGENT_ID)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let mut title_filter = crate::store::Filter::default();
+            title_filter.namespace = Some(mem.namespace.clone());
+            title_filter.limit = 1000;
+            if let Ok(existing_rows) = to.list(&ctx, &title_filter).await
+                && let Some(clash) = existing_rows
+                    .iter()
+                    .find(|r| r.id != mem.id && r.title == mem.title)
+                && let Some(existing_owner) = clash
+                    .metadata
+                    .get(crate::META_KEY_AGENT_ID)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                && existing_owner != incoming_owner
+            {
+                report.errors.push(format!(
+                    "owner_guard: refusing cross-owner (title, namespace) overwrite of {} by {} (#8932/#8968)",
+                    clash.id, mem.id
+                ));
+                continue;
+            }
+        }
         match to.store(&ctx, mem).await {
             Ok(stored_id) => {
                 report.memories_written += 1;
@@ -526,7 +559,171 @@ async fn run(
     )
     .await;
 
+    // ─────────────────────────────────────────────────────────────────
+    // Phase 4b — `archived_memory_links` (#10392 / #10639).
+    //
+    // Copies archived link snapshots in deterministic `(archived_at,
+    // source_id, target_id, relation)` order via `export_archived_links_page`
+    // and `import_archived_links` (`ON CONFLICT DO NOTHING`).
+    phase_archived_links(
+        from,
+        to,
+        page_size,
+        namespace_filter.as_deref(),
+        &mut report,
+    )
+    .await;
+
+    // ─────────────────────────────────────────────────────────────────
+    // Phase 5 — `governance_rules` (#2807).
+    //
+    // Copies all governance rule rows (preserving raw `enabled`, `signature`,
+    // `attest_level`, and `pinned` columns) idempotently into the destination
+    // via `import_governance_rules` (`ON CONFLICT (id) DO NOTHING`).
+    phase_governance_rules(from, to, namespace_filter.as_deref(), &mut report).await;
+
     report
+}
+
+/// Phase 5 of [`run`] — migrate `governance_rules` across backends (`#2807`).
+async fn phase_governance_rules(
+    from: &dyn MemoryStore,
+    to: Option<&dyn MemoryStore>,
+    namespace_filter: Option<&str>,
+    report: &mut MigrationReport,
+) {
+    let rules = match from.list_governance_rules(None, false).await {
+        Ok(r) => r,
+        Err(crate::store::StoreError::UnsupportedCapability { .. }) => return,
+        Err(e) => {
+            report
+                .errors
+                .push(format!("source list_governance_rules failed: {e}"));
+            return;
+        }
+    };
+    let filtered: Vec<_> = match namespace_filter {
+        Some(ns) => rules.into_iter().filter(|r| r.namespace == ns).collect(),
+        None => rules,
+    };
+    report.governance_rules_read = filtered.len();
+    if filtered.is_empty() {
+        return;
+    }
+    if let Some(dst) = to {
+        match dst.import_governance_rules(&filtered).await {
+            Ok((written, skipped)) => {
+                report.governance_rules_written = written;
+                report.governance_rules_skipped = skipped;
+            }
+            Err(crate::store::StoreError::UnsupportedCapability { .. }) => {}
+            Err(e) => {
+                report.errors.push(format!(
+                    "write governance_rules batch ({} rows) failed: {e}",
+                    filtered.len()
+                ));
+            }
+        }
+    }
+}
+
+/// Phase 4b of [`run`] — copy `archived_memory_links` in deterministic pages
+/// of `page_size`, preserving signatures, temporal windows, and CID pins.
+async fn phase_archived_links(
+    from: &dyn MemoryStore,
+    to: Option<&dyn MemoryStore>,
+    page_size: usize,
+    namespace_filter: Option<&str>,
+    report: &mut MigrationReport,
+) {
+    const MAX_ARCHIVED_LINK_ROWS: usize = 1_000_000;
+    let dry_run = to.is_none();
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    let mut offset: usize = 0;
+
+    loop {
+        let page = match from
+            .export_archived_links_page(namespace_filter, page_size, offset)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(crate::store::StoreError::UnsupportedCapability { .. }) => return,
+            Err(e) => {
+                report.errors.push(format!(
+                    "source export_archived_links_page failed at offset {offset}: {e}"
+                ));
+                return;
+            }
+        };
+        let page_len = page.len();
+        if page_len == 0 {
+            break;
+        }
+        let mut batch = Vec::with_capacity(page_len);
+        for row in page {
+            let key = (
+                row.source_id.clone(),
+                row.target_id.clone(),
+                row.relation.clone(),
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+            if report.archived_links_read >= MAX_ARCHIVED_LINK_ROWS {
+                report.errors.push(format!(
+                    "source exceeds the {MAX_ARCHIVED_LINK_ROWS}-archived-link migrate cap; \
+                     refusing to continue rather than risk silent truncation"
+                ));
+                return;
+            }
+            report.archived_links_read += 1;
+            batch.push(row);
+        }
+        if !batch.is_empty() {
+            report.batches += 1;
+            if let Some(dst) = to {
+                match dst.import_archived_links(&batch).await {
+                    Ok(outcome) => {
+                        report.archived_links_written += outcome.written;
+                        report.archived_links_skipped += outcome.skipped;
+                        if outcome.written + outcome.skipped != batch.len() {
+                            report.errors.push(format!(
+                                "incomplete archived_links batch write at offset {offset}: sent {} rows, \
+                                 destination reported written={} skipped={}",
+                                batch.len(),
+                                outcome.written,
+                                outcome.skipped
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        report.errors.push(format!(
+                            "write archived_links batch at offset {offset} ({} rows) failed: {e}",
+                            batch.len()
+                        ));
+                    }
+                }
+            }
+        }
+        if page_len < page_size {
+            break;
+        }
+        offset += page_len;
+    }
+
+    if !dry_run
+        && report.errors.is_empty()
+        && report.archived_links_written + report.archived_links_skipped
+            != report.archived_links_read
+    {
+        report.errors.push(format!(
+            "incomplete archived_links migrate: read {} rows but wrote {} and skipped {} \
+             with no recorded error — refusing to report success",
+            report.archived_links_read,
+            report.archived_links_written,
+            report.archived_links_skipped
+        ));
+    }
 }
 
 /// Phase 4 of [`run`] — copy `archived_memories` in deterministic pages of

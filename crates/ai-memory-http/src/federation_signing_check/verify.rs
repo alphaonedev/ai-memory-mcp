@@ -11,10 +11,71 @@ use axum::{
 };
 use ed25519_dalek::VerifyingKey;
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 
 use crate::federation::signing as fed_signing;
 
 use super::nonce::{self, NonceAuthority};
+
+/// `#10521` Phase 3 — resolved enrolled verifying key material for an inbound
+/// federation peer (`Ed25519`, `MlDsa87`, or `Hybrid`), sourced from a
+/// verified `v2=` `SuiteTaggedCredential`, a `v1` `SignedCredential`, or
+/// per-peer `.pub` / `.mldsa87.pub` files on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedPeerKey {
+    /// Classical Ed25519 verifying key.
+    Ed25519(VerifyingKey),
+    /// Post-quantum FIPS 204 ML-DSA-87 raw public key (2,592 bytes).
+    MlDsa87(Vec<u8>),
+    /// Hybrid strict-AND Ed25519 + ML-DSA-87 verifying keys.
+    Hybrid {
+        /// Classical Ed25519 verifying key.
+        ed25519: VerifyingKey,
+        /// Post-quantum ML-DSA-87 raw public key (2,592 bytes).
+        mldsa87: Vec<u8>,
+    },
+}
+
+impl ResolvedPeerKey {
+    /// Borrow as [`fed_signing::PeerVerifyingKey`] for enrolled-suite
+    /// `X-Memory-Sig` verification (with anti-downgrade enforcement).
+    #[must_use]
+    pub fn as_peer_verifying_key(&self) -> fed_signing::PeerVerifyingKey<'_> {
+        match self {
+            Self::Ed25519(vk) => fed_signing::PeerVerifyingKey::Ed25519(vk),
+            Self::MlDsa87(pq) => fed_signing::PeerVerifyingKey::MlDsa87(pq.as_slice()),
+            Self::Hybrid { ed25519, mldsa87 } => fed_signing::PeerVerifyingKey::Hybrid {
+                ed25519,
+                mldsa87: mldsa87.as_slice(),
+            },
+        }
+    }
+
+    /// 32-byte verifying-key binding for `NonceClaimKey::for_verifying_key`:
+    /// preserves the exact 32-byte Ed25519 public key for classical & hybrid
+    /// peers, and derives a deterministic SHA-256 fingerprint for pure ML-DSA-87.
+    #[must_use]
+    pub fn nonce_key_bytes(&self) -> [u8; 32] {
+        match self {
+            Self::Ed25519(vk) | Self::Hybrid { ed25519: vk, .. } => vk.to_bytes(),
+            Self::MlDsa87(pq) => {
+                let mut h = Sha256::new();
+                h.update(b"ai-memory/fed-nonce-key/mldsa87/v1\0");
+                h.update(pq);
+                h.finalize().into()
+            }
+        }
+    }
+
+    /// Return the classical Ed25519 key when present (legacy helper compatibility).
+    #[must_use]
+    pub fn ed25519_key(&self) -> Option<VerifyingKey> {
+        match self {
+            Self::Ed25519(vk) | Self::Hybrid { ed25519: vk, .. } => Some(*vk),
+            Self::MlDsa87(_) => None,
+        }
+    }
+}
 
 /// v0.7.0 #791 — verify the `X-Memory-Sig` header against the raw
 /// body bytes the receiver observed. Returns `Some(Response)` to
@@ -42,17 +103,23 @@ pub(super) async fn verify_push_signature_with_key(
     nonce_header: Option<&str>,
     body_bytes: &[u8],
     peer_id: Option<&str>,
-    pubkey: Option<&VerifyingKey>,
+    pubkey: Option<&ResolvedPeerKey>,
     nonce_authority: &NonceAuthority<'_>,
 ) -> Result<GetSignatureOutcome, Response> {
     match (sig_header, pubkey) {
         (Some(sig), Some(pk)) => {
-            // v0.7.0 #922 — nonce-bound signature verify when nonce
-            // header is present; legacy body-only verify otherwise.
+            // v0.7.0 #922 + #10521 Phase 3 — nonce-bound signature verify
+            // enforcing enrolled-suite authority (`Ed25519` / `MlDsa87` / `Hybrid`).
+            let enrolled = pk.as_peer_verifying_key();
             let verify_result = if let Some(nonce) = nonce_header {
-                fed_signing::verify_header_with_nonce(Some(sig), body_bytes, nonce, pk)
+                fed_signing::verify_header_with_nonce_for_enrolled(
+                    Some(sig),
+                    body_bytes,
+                    nonce,
+                    enrolled,
+                )
             } else {
-                fed_signing::verify_header(Some(sig), body_bytes, pk)
+                fed_signing::verify_header_for_enrolled(Some(sig), body_bytes, enrolled)
             };
             if let Err(e) = verify_result {
                 const M_VER_01: &str = "sync_push: X-Memory-Sig verification failed";
@@ -66,8 +133,15 @@ pub(super) async fn verify_push_signature_with_key(
                 )
                     .into_response());
             }
-            if let Some(rejection) =
-                nonce::nonce_freshness_gate(route, nonce_header, pk, peer_id, nonce_authority).await
+            let nonce_key = pk.nonce_key_bytes();
+            if let Some(rejection) = nonce::nonce_freshness_gate(
+                route,
+                nonce_header,
+                &nonce_key,
+                peer_id,
+                nonce_authority,
+            )
+            .await
             {
                 return Err(rejection);
             }
@@ -228,17 +302,23 @@ pub(super) async fn verify_get_signature_with_key(
     sig_header: Option<&str>,
     nonce_header: Option<&str>,
     peer_id: Option<&str>,
-    pubkey: Option<&VerifyingKey>,
+    pubkey: Option<&ResolvedPeerKey>,
     nonce_authority: &NonceAuthority<'_>,
 ) -> Result<GetSignatureOutcome, Response> {
     let canonical = canonical_get_bytes(method, path, query);
 
     match (sig_header, pubkey) {
         (Some(sig), Some(pk)) => {
+            let enrolled = pk.as_peer_verifying_key();
             let verify_result = if let Some(nonce) = nonce_header {
-                fed_signing::verify_header_with_nonce(Some(sig), &canonical, nonce, pk)
+                fed_signing::verify_header_with_nonce_for_enrolled(
+                    Some(sig),
+                    &canonical,
+                    nonce,
+                    enrolled,
+                )
             } else {
-                fed_signing::verify_header(Some(sig), &canonical, pk)
+                fed_signing::verify_header_for_enrolled(Some(sig), &canonical, enrolled)
             };
             if let Err(e) = verify_result {
                 const M_VER_06: &str = "sync_since: X-Memory-Sig verification failed";
@@ -252,8 +332,15 @@ pub(super) async fn verify_get_signature_with_key(
                 )
                     .into_response());
             }
-            match nonce::nonce_freshness_gate(route, nonce_header, pk, peer_id, nonce_authority)
-                .await
+            let nonce_key = pk.nonce_key_bytes();
+            match nonce::nonce_freshness_gate(
+                route,
+                nonce_header,
+                &nonce_key,
+                peer_id,
+                nonce_authority,
+            )
+            .await
             {
                 Some(refusal) => Err(refusal),
                 None => Ok(GetSignatureOutcome::Verified),

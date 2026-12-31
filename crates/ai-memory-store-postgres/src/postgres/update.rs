@@ -92,89 +92,6 @@ impl PostgresStore {
     }
 
     /// v1.0.0 R19/A3 (#1948, decision `560c8007`) — system-only RAW
-    /// dequarantine (postgres twin of [`crate::storage::dequarantine`]);
-    /// the body of the [`MemoryStore::dequarantine`] trait impl below. Clears
-    /// a [`crate::models::LifecycleState::Quarantined`] row back to
-    /// [`crate::models::LifecycleState::Open`] via a raw UPDATE that bypasses
-    /// the transition gate (`Quarantined` is terminal + absent from
-    /// `can_transition_to`). The `AND lifecycle_state = 'quarantined'` guard
-    /// makes it idempotent and a no-op on non-quarantined rows.
-    ///
-    /// # Errors
-    /// [`StoreError::BackendUnavailable`] on any sqlx error.
-    pub(super) async fn dequarantine_raw(&self, id: &str) -> StoreResult<bool> {
-        // Wave-2 B8 — sqlite `dequarantine` gates; this inner is reached
-        // from the trait method AND from other pg callers (ERRORS-09).
-        self.gate_record_stop().await?;
-        // #9150 / #10830 (`SEC-P1-7`) — lift only a row whose stored attest
-        // level is `agent_attested` (sqlite twin: `crate::storage::dequarantine`),
-        // and transition `Quarantined -> Contaminated` whenever
-        // `metadata.contamination` is stamped.
-        if let Some(rt) = self.row_attest_runtime() {
-            let mut tx = self
-                .pool
-                .begin()
-                .await
-                .map_err(|e| to_store_err("dequarantine begin", e))?;
-            Self::mark_tx_row_attest_armed(&mut tx).await?;
-            let old_mem = row_attest_pg::read_pg_row_by_text_pk_in_tx(
-                &mut tx,
-                ai_memory_sal::row_attest::TABLE_MEMORIES,
-                &[id],
-            )
-            .await?;
-            let res = sqlx::query(
-                "UPDATE memories SET lifecycle_state = CASE \
-                 WHEN jsonb_typeof(metadata) = 'object' AND metadata ? $6 \
-                      AND metadata->$6 IS DISTINCT FROM 'null'::jsonb THEN $7 \
-                 ELSE $1 END, updated_at = NOW(), version = version + 1 \
-                 WHERE id = $2 AND lifecycle_state = $3 AND metadata->>$4 = $5",
-            )
-            .bind(ai_memory_core::models::LifecycleState::Open.as_str())
-            .bind(id)
-            .bind(ai_memory_core::models::LifecycleState::Quarantined.as_str())
-            .bind(ai_memory_core::models::field_names::ATTEST_LEVEL)
-            .bind(ai_memory_security::identity::verify::AttestLevel::AgentAttested.as_str())
-            .bind(ai_memory_core::models::vocab::CONTAMINATION_METADATA_KEY)
-            .bind(ai_memory_core::models::LifecycleState::Contaminated.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("dequarantine", e))?;
-            if res.rows_affected() > 0 {
-                row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
-                    &rt,
-                    &mut tx,
-                    ai_memory_sal::row_attest::TABLE_MEMORIES,
-                    old_mem,
-                    &[id],
-                )
-                .await?;
-            }
-            tx.commit()
-                .await
-                .map_err(|e| to_store_err("dequarantine commit", e))?;
-            return Ok(res.rows_affected() > 0);
-        }
-        let res = sqlx::query(
-            "UPDATE memories SET lifecycle_state = CASE \
-             WHEN jsonb_typeof(metadata) = 'object' AND metadata ? $6 \
-                  AND metadata->$6 IS DISTINCT FROM 'null'::jsonb THEN $7 \
-             ELSE $1 END, updated_at = NOW(), version = version + 1 \
-             WHERE id = $2 AND lifecycle_state = $3 AND metadata->>$4 = $5",
-        )
-        .bind(ai_memory_core::models::LifecycleState::Open.as_str())
-        .bind(id)
-        .bind(ai_memory_core::models::LifecycleState::Quarantined.as_str())
-        .bind(ai_memory_core::models::field_names::ATTEST_LEVEL)
-        .bind(ai_memory_security::identity::verify::AttestLevel::AgentAttested.as_str())
-        .bind(ai_memory_core::models::vocab::CONTAMINATION_METADATA_KEY)
-        .bind(ai_memory_core::models::LifecycleState::Contaminated.as_str())
-        .execute(&self.pool)
-        .await
-        .map_err(|e| to_store_err("dequarantine", e))?;
-        Ok(res.rows_affected() > 0)
-    }
-
     /// #1641 — single gate-CAS attempt. Returns `Ok(Some(new_version))`
     /// on success, `Ok(None)` when the guarded UPDATE matched 0 rows
     /// (version drifted / row vanished — the caller decides retry vs
@@ -254,7 +171,7 @@ impl PostgresStore {
             // so the row is held until commit (the owner gate may be bypassed).
             "SELECT version, namespace, tier, title, memory_kind, metadata, content, \
                     priority, confidence, tags, expires_at, source_uri, valid_from, \
-                    valid_until, lifecycle_state \
+                    valid_until, lifecycle_state, authority_origin, falsifiers \
              FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(id)
@@ -321,6 +238,42 @@ impl PostgresStore {
                     .as_str()
                     .to_string()
             });
+        let cur_authority_origin = row
+            .try_get::<String, _>(ai_memory_core::models::field_names::AUTHORITY_ORIGIN)
+            .ok()
+            .and_then(|s| ai_memory_core::models::AuthorityOrigin::parse_str(&s))
+            .unwrap_or_default();
+        let is_operator = patch.authority_origin_operator_verified.unwrap_or_else(|| {
+            ctx.bypass_visibility || ai_memory_security::identity::is_admin_agent(&ctx.agent_id)
+        });
+        let eff_authority_origin = if let Some(req_origin) = patch.authority_origin {
+            ai_memory_core::models::validate_authority_origin_update(
+                cur_authority_origin,
+                req_origin,
+                is_operator,
+            )
+            .map_err(|reason| StoreError::PermissionDenied {
+                action: ai_memory_core::models::ACTION_UPDATE_AUTHORITY_ORIGIN.to_string(),
+                target: id.to_string(),
+                reason,
+            })?
+        } else {
+            cur_authority_origin
+        };
+        let cur_falsifiers: Vec<ai_memory_core::models::Falsifier> = row
+            .try_get::<String, _>(ai_memory_core::models::field_names::FALSIFIERS)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let patch_falsifiers_json = patch
+            .falsifiers
+            .as_ref()
+            .map(|list| {
+                serde_json::to_string(list).map_err(|e| StoreError::IntegrityFailed {
+                    detail: serialize_err(field_names::FALSIFIERS, e),
+                })
+            })
+            .transpose()?;
         // #1823 G6 — capture the COW SUPERSEDE leaf's identity fields now,
         // before the governance builder below consumes `cur_meta` / `cur_ns`.
         let leaf_agent_id = cur_meta
@@ -524,6 +477,11 @@ impl PostgresStore {
                 valid_from: cur_valid_from.as_deref().map(std::borrow::Cow::Borrowed),
                 valid_until: cur_valid_until.as_deref().map(std::borrow::Cow::Borrowed),
                 lifecycle_state: cur_lifecycle.as_str(),
+                authority_origin: cur_authority_origin.as_str(),
+                falsifiers_sha256:
+                    ai_memory_security::identity::attest::SignedEnvelopeFields::falsifiers_sha256_for(
+                        &cur_falsifiers,
+                    ),
             },
             ai_memory_security::identity::attest::SignedEnvelopeFields {
                 agent_id: leaf_agent_id.as_deref().unwrap_or(""),
@@ -550,6 +508,11 @@ impl PostgresStore {
                 valid_from: cur_valid_from.as_deref().map(std::borrow::Cow::Borrowed),
                 valid_until: after_valid_until.map(std::borrow::Cow::Borrowed),
                 lifecycle_state: after_lifecycle,
+                authority_origin: eff_authority_origin.as_str(),
+                falsifiers_sha256:
+                    ai_memory_security::identity::attest::SignedEnvelopeFields::falsifiers_sha256_for(
+                        patch.falsifiers.as_deref().unwrap_or(&cur_falsifiers),
+                    ),
             },
         );
         let attest_reconciled = ai_memory_security::identity::attest::apply_entitled_attestation(
@@ -591,7 +554,8 @@ impl PostgresStore {
         let upd_agent_id = retained_seal_agent_id
             .as_deref()
             .unwrap_or_else(|| metadata_agent_id_slot(&governed.metadata).unwrap_or_default());
-        let upd_sealed = seal_content_guarded(tx, upd_effective_content, upd_agent_id).await?;
+        let upd_sealed =
+            seal_content_guarded_bound(tx, upd_effective_content, upd_agent_id, id).await?;
         // When sealing, write the placeholder verbatim into `content`
         // (Some); when not sealing, bind None so the SQL COALESCE keeps the
         // patch-or-stored plaintext exactly as before.
@@ -712,6 +676,8 @@ impl PostgresStore {
                 -- ($14). valid_from is IMMUTABLE (absent from this SET), so the
                 -- genesis assertion instant is always preserved. TEXT RFC3339.
                 valid_until = COALESCE($14, valid_until),
+                authority_origin = $17,
+                falsifiers = COALESCE($18, falsifiers),
                 -- #1628/#1626/#3230 — If-Match PUTs route through this
                 -- method on postgres, so it must mirror the trait `update`'s
                 -- expires_at semantics including the #1626 tier→long
@@ -775,6 +741,8 @@ impl PostgresStore {
         ))
         .bind(content_changed)
         .bind(clear_expires_at)
+        .bind(eff_authority_origin.as_str())
+        .bind(patch_falsifiers_json)
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("update_with_expected_version", e))?

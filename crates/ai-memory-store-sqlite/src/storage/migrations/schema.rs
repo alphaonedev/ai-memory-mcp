@@ -143,7 +143,14 @@ CREATE TABLE IF NOT EXISTS memories (
     -- `created_at` (when the row was written) — these bound when the
     -- CLAIM is valid in the world. Additive nullable; NULL = unbounded.
     valid_from            TEXT,
-    valid_until           TEXT
+    valid_until           TEXT,
+    -- v1.1.0 (#10838, schema v110) — first-class AuthorityOrigin provenance.
+    authority_origin      TEXT NOT NULL DEFAULT 'agent_inference',
+    -- v1.1.0 (#10835, schema v110) — first-class per-record falsifiers JSON array.
+    falsifiers            TEXT NOT NULL DEFAULT '[]',
+    -- v1.1.0 (#10817, schema v113) — denormalised parked-note review timestamp
+    -- (populated directly by Rust SQLite write paths, never via AFTER triggers).
+    review_due_at         TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_memories_tier ON memories(tier);

@@ -926,3 +926,77 @@ async fn build_for_init_legacy_arm_when_env_unset_1143() {
     );
     assert_eq!(client.model, "gemma4:e4b");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cov_llm_root_branches_backend_name_pinned_generate_and_budget_none() {
+    // 1. `with_backend_name` non-empty and whitespace-only + `backend_name`.
+    let base = OllamaClient::new_with_url_no_health_check("http://127.0.0.1:11434", "m").unwrap();
+    let renamed = base.with_backend_name("openrouter");
+    assert_eq!(renamed.backend_name(), "openrouter");
+    let unchanged = renamed.with_backend_name("   ");
+    assert_eq!(unchanged.backend_name(), "openrouter");
+
+    // 2. `check_outbound` fallback when `base_url` is unparseable as a URL.
+    let bad_url_client = OllamaClient::new_with_url_no_health_check("not a url", "m").unwrap();
+    let _ = bad_url_client.check_outbound();
+
+    // 3. `new_with_url_async_pinned` success path against a MockServer.
+    let server = MockServer::start().await;
+    mount_tags_ok(&server, json!({"models": []})).await;
+    Mock::given(method("POST"))
+        .and(path("/api/generate"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/embed"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"embeddings": [[0.25, 0.75]]})),
+        )
+        .mount(&server)
+        .await;
+
+    let addr = *server.address();
+    let pinned_url = format!("http://pinned.local:{}", addr.port());
+    let pinned = OllamaClient::new_with_url_async_pinned(&pinned_url, "m", "pinned.local", &[addr])
+        .await
+        .expect("pinned constructor succeeds against mounted /api/tags");
+    assert_eq!(pinned.provider_label(), "ollama");
+
+    // 4. `generate_with_body_async` 500 server error marks failure.
+    let gen_500 = pinned
+        .generate_with_body_async(&json!({"model": "m", "prompt": "hi", "stream": false}))
+        .await
+        .expect_err("500 response must error");
+    assert!(!gen_500.to_string().is_empty());
+
+    // 5. `generate_with_body_async` transport error against a closed loopback port.
+    let closed_port = TcpListener::bind("127.0.0.1:0")
+        .expect("bind ephemeral")
+        .local_addr()
+        .expect("local_addr")
+        .port();
+    let dead_client =
+        OllamaClient::new_with_url_no_health_check(&format!("http://127.0.0.1:{closed_port}"), "m")
+            .unwrap();
+    let transport_err = dead_client
+        .generate_with_body_async(&json!({"model": "m", "prompt": "hi", "stream": false}))
+        .await
+        .expect_err("closed port must produce transport error");
+    assert!(
+        transport_err
+            .to_string()
+            .contains("Failed to send generate request"),
+        "got: {transport_err}"
+    );
+
+    // 6. `embed_text_with_budget` with `budget = None` delegates to `embed_text`.
+    let uri = server.uri();
+    let vec = bridge_call(move || {
+        let c = OllamaClient::new_with_url_no_health_check(&uri, "m").unwrap();
+        c.embed_text_with_budget("hello world", "nomic-embed-text", None)
+            .expect("embed_text_with_budget(None) succeeds")
+    })
+    .await;
+    assert_eq!(vec, vec![0.25_f32, 0.75_f32]);
+}

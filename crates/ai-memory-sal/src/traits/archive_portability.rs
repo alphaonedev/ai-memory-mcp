@@ -380,6 +380,54 @@ pub trait MemoryStoreArchivePortability: Send + Sync {
         })
     }
 
+    // ------------------------------------------------------------------
+    // #10813 (v1.1.0, CV-A3 Option B) - content-free A2A delivery events.
+    // Every read is scoped to the AUTHENTICATED caller's `recipient_agent_id`.
+    // ------------------------------------------------------------------
+
+    /// Append one content-free delivery event and return the persisted row
+    /// with its server-assigned monotonic `seq`.
+    async fn a2a_delivery_append(
+        &self,
+        _event: &crate::sal_a2a::NewA2aDeliveryEvent,
+    ) -> StoreResult<crate::sal_a2a::A2aDeliveryEvent> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_DELIVERY_APPEND".to_string(),
+        })
+    }
+
+    /// Replay delivery events for `recipient_agent_id` strictly after
+    /// `since_seq`, ascending by `seq`. Reports `lagged = true` when
+    /// `since_seq < min_retained_seq`.
+    async fn a2a_delivery_query_since(
+        &self,
+        _recipient_agent_id: &str,
+        _since_seq: i64,
+        _namespace: Option<&str>,
+        _limit: usize,
+    ) -> StoreResult<crate::sal_a2a::A2aDeliveryPage> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_DELIVERY_QUERY_SINCE".to_string(),
+        })
+    }
+
+    /// Return the current bounded-retention watermark `min_retained_seq`
+    /// (`0` when no events have been evicted).
+    async fn a2a_delivery_min_retained_seq(&self) -> StoreResult<i64> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_DELIVERY_MIN_RETAINED_SEQ".to_string(),
+        })
+    }
+
+    /// Delete delivery events with `seq < cutoff_seq` and monotonically
+    /// advance `a2a_delivery_meta.min_retained_seq` to at least `cutoff_seq`.
+    /// Returns the number of deleted rows.
+    async fn a2a_delivery_prune_before(&self, _cutoff_seq: i64) -> StoreResult<usize> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_DELIVERY_PRUNE_BEFORE".to_string(),
+        })
+    }
+
     /// #8444 - `notify` plus caller-built system metadata stamped onto the
     /// inbox memory AT FORMATION (the A2A standard binding stamps
     /// `content_principal` / `a2a_role` here so the provenance is part of the
@@ -522,6 +570,37 @@ pub trait MemoryStoreArchivePortability: Send + Sync {
     ) -> StoreResult<ArchiveImportOutcome> {
         Err(StoreError::UnsupportedCapability {
             capability: "IMPORT_ARCHIVED".to_string(),
+        })
+    }
+
+    /// `#10392` / `#10639` — Paged full-row read of `archived_memory_links`
+    /// ordered deterministically by `(archived_at ASC, source_id ASC,
+    /// target_id ASC, relation ASC)`.
+    ///
+    /// # Errors
+    /// Returns `Backend` or `UnsupportedCapability` on failure.
+    async fn export_archived_links_page(
+        &self,
+        _namespace: Option<&str>,
+        _limit: usize,
+        _offset: usize,
+    ) -> StoreResult<Vec<crate::ArchivedMemoryLinkRow>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "EXPORT_ARCHIVED_LINKS_PAGE".to_string(),
+        })
+    }
+
+    /// `#10392` / `#10639` — Idempotent full-row write of `archived_memory_links`
+    /// rows using `ON CONFLICT (source_id, target_id, relation) DO NOTHING`.
+    ///
+    /// # Errors
+    /// Returns `InvalidInput`, `Stopped`, or `Backend` on failure.
+    async fn import_archived_links(
+        &self,
+        _rows: &[crate::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "IMPORT_ARCHIVED_LINKS".to_string(),
         })
     }
 

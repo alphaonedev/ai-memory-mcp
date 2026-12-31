@@ -9,22 +9,22 @@ substrate lifecycle point. Hooks return one of `Allow`,
 Default off — a v0.7.0 install with no `hooks.toml` behaves
 identically to v0.6.4 at the lifecycle layer.
 
-- **Code paths:** [`src/hooks/mod.rs`](../src/hooks/mod.rs),
-  [`src/hooks/chain.rs`](../src/hooks/chain.rs),
-  [`src/hooks/config.rs`](../src/hooks/config.rs),
-  [`src/hooks/decision.rs`](../src/hooks/decision.rs),
-  [`src/hooks/events.rs`](../src/hooks/events.rs),
-  [`src/hooks/executor.rs`](../src/hooks/executor.rs),
-  [`src/hooks/recall.rs`](../src/hooks/recall.rs),
-  [`src/hooks/timeouts.rs`](../src/hooks/timeouts.rs),
-  pre-store hook subtree under [`src/hooks/pre_store/`](../src/hooks/pre_store/),
-  post-reflect hook subtree under [`src/hooks/post_reflect/`](../src/hooks/post_reflect/).
+- **Code paths:** [`src/hooks/mod.rs`](../crates/ai-memory-engine/src/hooks/mod.rs),
+  [`src/hooks/chain.rs`](../crates/ai-memory-engine/src/hooks/chain.rs),
+  [`src/hooks/config.rs`](../crates/ai-memory-engine/src/hooks/config.rs),
+  [`src/hooks/decision.rs`](../crates/ai-memory-engine/src/hooks/decision.rs),
+  [`src/hooks/events.rs`](../crates/ai-memory-engine/src/hooks/events.rs),
+  [`src/hooks/executor.rs`](../crates/ai-memory-engine/src/hooks/executor.rs),
+  [`src/hooks/recall.rs`](../crates/ai-memory-engine/src/hooks/recall.rs),
+  [`src/hooks/timeouts.rs`](../crates/ai-memory-engine/src/hooks/timeouts.rs),
+  pre-store hook subtree under [`src/hooks/pre_store/`](../crates/ai-memory-engine/src/hooks/pre_store/),
+  post-reflect hook subtree under [`src/hooks/post_reflect/`](../crates/ai-memory-engine/src/hooks/post_reflect/).
 - **Helper binary:** [`tools/auto-link-detector/`](../tools/auto-link-detector/)
   is the R3 reference `pre_link` hook (~775 LoC).
-- **Capability registry entry:** [`CapabilityHooks`](../src/config/capabilities_core.rs).
+- **Capability registry entry:** [`CapabilityHooks`](../crates/ai-memory-security/src/config/capabilities_core.rs).
 - **Config file:** `~/.config/ai-memory/hooks.toml` — read at startup.
   A `SIGHUP` reload task exists
-  ([`spawn_reload_task`](../src/hooks/config.rs)) but no shipped
+  ([`spawn_reload_task`](../crates/ai-memory-engine/src/hooks/config.rs)) but no shipped
   command starts it yet ([#9779](https://github.com/alphaonedev/ai-memory-mcp/issues/9779)):
   restart the process to pick up a changed file.
 
@@ -42,28 +42,28 @@ namespace = "team/*"     # "*", exact, or "prefix/*" (see matches_namespace)
 fail_mode = "open"       # open (default) | closed
 ```
 
-Fields ([`HookConfig`](../src/hooks/config.rs)):
+Fields ([`HookConfig`](../crates/ai-memory-engine/src/hooks/config.rs)):
 
 - **`event`** — one of the 22 events below.
 - **`command`** — absolute path to the helper binary.
 - **`priority`** — higher fires first; first `Deny` short-circuits the chain.
 - **`timeout_ms`** — wall-clock budget per call; capped at
-  `MAX_TIMEOUT_MS = 30_000` ([`MAX_TIMEOUT_MS`](../src/hooks/config.rs)).
+  `MAX_TIMEOUT_MS = 30_000` ([`MAX_TIMEOUT_MS`](../crates/ai-memory-engine/src/hooks/config.rs)).
   Exceeded → executor returns `Timeout`; chain converts per `fail_mode`.
 - **`mode`** — `daemon` (long-lived subprocess, stdin JSON-RPC) or
   `exec` (one-shot fork+exec; the helper MUST drain its stdin to EOF
   before exiting — see the exec stdin contract in §"Operator workflow",
   or it can be denied under load on `fail_mode = "closed"`). Optional in
   TOML; missing values resolve
-  via [`default_mode_for_event`](../src/hooks/config.rs)
+  via [`default_mode_for_event`](../crates/ai-memory-engine/src/hooks/config.rs)
   — daemon for hot-path events (`post_recall`, `post_search`,
   `pre_recall_expand`), exec otherwise.
 - **`enabled`** — soft-disable without removing the row.
 - **`namespace`** — namespace pattern (`*`, exact, or `prefix/*`); chain is filtered before invocation.
-  `*` matches every namespace (the field is required: [`validate_hook`](../src/hooks/config.rs) rejects an empty value); otherwise the
+  `*` matches every namespace (the field is required: [`validate_hook`](../crates/ai-memory-engine/src/hooks/config.rs) rejects an empty value); otherwise the
   pattern matches EXACTLY, or as a `prefix/*` glob covering the prefix itself
   and any child under it. Validation is shape-only; the runtime matcher is
-  [`HookConfig::matches_namespace`](../src/hooks/config.rs). See
+  [`HookConfig::matches_namespace`](../crates/ai-memory-engine/src/hooks/config.rs). See
   §"Namespace scoping on pre-* events" below for how the in-flight namespace is
   resolved.
 - **`fail_mode`** — `open` (default; executor errors → chain logs
@@ -71,7 +71,7 @@ Fields ([`HookConfig`](../src/hooks/config.rs)):
   chain `Deny` and short-circuit). Use `closed` only for
   compliance-critical hooks (PII redaction, regulated-tenant access
   control) where silent fail-open is worse than a hard refusal.
-  Defined as [`FailMode`](../src/hooks/config.rs).
+  Defined as [`FailMode`](../crates/ai-memory-engine/src/hooks/config.rs).
 
 ## Namespace scoping on pre-\* events (#2390)
 
@@ -204,15 +204,15 @@ The 2 v0.8.0 Pillar-1 additions:
 | `post_signal_ack` | v0.8.0 #1709 | Write (notify-only) | after a coordination signal is acknowledged (`memory_signal_ack`) |
 
 The discriminator strings (snake_case of the variant names via
-`#[serde(rename_all = "snake_case")]`) and the [`HookEvent`](../src/models/config_section_types.rs)
+`#[serde(rename_all = "snake_case")]`) and the [`HookEvent`](../crates/ai-memory-core/src/models/config_section_types.rs)
 enum live in `src/models/config_section_types.rs` (re-exported from `src/hooks/events.rs`); the canonical wire
 shapes for every event's payload (`MemoryDelta`, `RecallExpandQuery`,
 `SearchResult`, `ReflectDelta`, `CompactionDelta`, …) start with
-[`MemoryDelta`](../src/models/memory_delta.rs) (re-exported from `src/hooks/events.rs`), with the remaining payload structs spanning the rest of `src/hooks/events.rs`.
+[`MemoryDelta`](../crates/ai-memory-core/src/models/memory_delta.rs) (re-exported from `src/hooks/events.rs`), with the remaining payload structs spanning the rest of `src/hooks/events.rs`.
 
 ## Decision-class semantics
 
-Every hook returns a [`HookDecision`](../src/hooks/decision.rs):
+Every hook returns a [`HookDecision`](../crates/ai-memory-engine/src/hooks/decision.rs):
 
 - **`Allow`** — chain proceeds to the next hook (or to the substrate
   if this was the last one).
@@ -230,15 +230,15 @@ Every hook returns a [`HookDecision`](../src/hooks/decision.rs):
   default is applied if the K10 sweeper expires the row before an
   operator answers.
 
-[`is_pre_event`](../src/hooks/decision.rs)
+[`is_pre_event`](../crates/ai-memory-engine/src/hooks/decision.rs)
 is the canonical predicate for "may this event return `Modify`" — the
 chain runner rejects `Modify` decisions on `post_*` events.
 
 ## Per-class deadline budgets
 
-The chain runner reads [`event_class`](../src/hooks/timeouts.rs) at fire
+The chain runner reads [`event_class`](../crates/ai-memory-engine/src/hooks/timeouts.rs) at fire
 entry and computes a wall-clock ceiling on the *entire* chain. Per-hook
-budgets are derived by [`per_hook_budget_ms`](../src/hooks/timeouts.rs) and shrink
+budgets are derived by [`per_hook_budget_ms`](../crates/ai-memory-engine/src/hooks/timeouts.rs) and shrink
 monotonically as earlier hooks consume time:
 
 | Class | Deadline | Events |
@@ -258,7 +258,7 @@ When `per_hook_budget_ms` returns `None`, the chain has already
 exhausted its class deadline before this hook even fired. The runner
 increments the process-wide
 `timeout_violations_total` counter
-([`record_timeout_violation`](../src/hooks/timeouts.rs)) and
+([`record_timeout_violation`](../crates/ai-memory-engine/src/hooks/timeouts.rs)) and
 handles the missed hook per its `fail_mode` (`open` → treated as
 `Allow`; `closed` → chain `Deny`). The doctor surface reads this
 counter for the "did we trip a budget since boot" panel.
@@ -266,7 +266,7 @@ counter for the "did we trip a budget since boot" panel.
 ## Hot-path constraint
 
 `post_recall` and `post_search` default to `mode = "daemon"`
-([`default_mode_for_event`](../src/hooks/config.rs)). The v0.6.3
+([`default_mode_for_event`](../crates/ai-memory-engine/src/hooks/config.rs)). The v0.6.3
 recall p95 budget is 50 ms; the daemon subprocess keeps the hook
 chain off the synchronous fork/exec path. `mode = "exec"` is
 permitted for these events but requires the explicit setting — the
@@ -288,14 +288,14 @@ reload task yet; wiring it is
 Until then a `SIGHUP` does not reload hooks and a changed `hooks.toml`
 takes effect on restart. This section describes the task as built.
 
-[`spawn_reload_task`](../src/hooks/config.rs)
+[`spawn_reload_task`](../crates/ai-memory-engine/src/hooks/config.rs)
 listens for `SIGHUP` on Linux/macOS and atomically swaps the chain's
 config snapshot (a shared `Arc<HookConfigSnapshot>`, i.e.
 `RwLock<Vec<HookConfig>>`). Read-side dispatch resolves the
 snapshot once per fire, so a reload mid-fire never tears: any
 in-flight chain finishes against the old config; new chains see the
 new config. On non-Unix targets the function is a no-op
-(the `#[cfg(not(unix))]` stub of [`spawn_reload_task`](../src/hooks/config.rs)).
+(the `#[cfg(not(unix))]` stub of [`spawn_reload_task`](../crates/ai-memory-engine/src/hooks/config.rs)).
 
 **Race window discussion.** Between the operator's `kill -HUP <pid>`
 and the chain snapshot swap there is a sub-millisecond window where a
@@ -310,12 +310,12 @@ the operator wants strict observability they grep for the line
 before treating the reload as effective.
 
 Each reload reads the file through the same loader as startup,
-[`HookConfig::try_load_from_optional`](../src/hooks/config.rs), so every
+[`HookConfig::try_load_from_optional`](../crates/ai-memory-engine/src/hooks/config.rs), so every
 file startup refuses is refused here too. Only a file that loads in full
 replaces the snapshot. On any refusal (TOML or schema error, validation
 error, read error, non-regular file, oversize file) and on a missing
 file the reload task logs an error and **keeps the previous config**
-([`spawn_reload_task`](../src/hooks/config.rs)). It
+([`spawn_reload_task`](../crates/ai-memory-engine/src/hooks/config.rs)). It
 never reloads to an empty config because of an operator typo — silent
 hook removal would be a security regression.
 
@@ -323,7 +323,7 @@ hook removal would be a security regression.
 
 At startup `ai-memory serve`, `ai-memory mcp` and `ai-memory curator`
 (when it installs the enforcement gate) load the hooks file through one
-loader, [`HookConfig::load_for_boot`](../src/hooks/config.rs). Only a
+loader, [`HookConfig::load_for_boot`](../crates/ai-memory-engine/src/hooks/config.rs). Only a
 path that does not exist (no file and no symlink) means zero hooks; an
 empty file is valid with zero hooks. A file that exists but cannot be
 honoured stops startup with exit code 78 (`EX_CONFIG`) and
@@ -362,15 +362,15 @@ launchd) with a broken file exits 78 on every start and restart-loops.
 
 - **Stderr redaction** — the executor unconditionally scrubs the
   captured stderr tail through a keyword/shape-based pass
-  ([`redact_stderr_tail`](../src/hooks/executor/types_and_registry.rs)) before
+  ([`redact_stderr_tail`](../crates/ai-memory-engine/src/hooks/executor/types_and_registry.rs)) before
   forwarding to the daemon log — conservative, favouring
   over-redaction over leaking. Pinned by
-  [`tests/g3_hooks_stderr_drain.rs`](../tests/g3_hooks_stderr_drain.rs).
+  [`tests/g3_hooks_stderr_drain.rs`](../tests/it_sqlite_a2a_coord/g3_hooks_stderr_drain.rs).
 - **Timeout enforcement** — hooks past their `timeout_ms` surface
   `ExecutorError::Timeout`; the child process is reaped via tokio's
   `kill_on_drop(true)` (hard kill — no graceful-shutdown window).
   Pinned by
-  [`tests/hooks_timeout_budget.rs`](../tests/hooks_timeout_budget.rs).
+  [`tests/hooks_timeout_budget.rs`](../tests/it_sqlite_a2a_coord/hooks_timeout_budget.rs).
 - **Substrate authority** — hook decisions are advisory unless the
   substrate explicitly elevates them (e.g., the 7th-form
   `storage::insert` pre-write hook gates on the rule corpus, not on
@@ -378,12 +378,12 @@ launchd) with a broken file exits 78 on every start and restart-loops.
 
 ## Tests
 
-Pinned by [`tests/hooks_executor_test.rs`](../tests/hooks_executor_test.rs),
-[`tests/hooks_hot_reload.rs`](../tests/hooks_hot_reload.rs),
-[`tests/hooks_pre_recall.rs`](../tests/hooks_pre_recall.rs),
-[`tests/hooks_timeout_budget.rs`](../tests/hooks_timeout_budget.rs),
-[`tests/g3_hooks_stderr_drain.rs`](../tests/g3_hooks_stderr_drain.rs),
-[`tests/g11_auto_link_detector.rs`](../tests/g11_auto_link_detector.rs).
+Pinned by [`tests/hooks_executor_test.rs`](../tests/it_sqlite_a2a_coord/hooks_executor_test.rs),
+[`tests/hooks_hot_reload.rs`](../tests/it_sqlite_a2a_coord/hooks_hot_reload.rs),
+[`tests/hooks_pre_recall.rs`](../tests/it_sqlite_a2a_coord/hooks_pre_recall.rs),
+[`tests/hooks_timeout_budget.rs`](../tests/it_sqlite_a2a_coord/hooks_timeout_budget.rs),
+[`tests/g3_hooks_stderr_drain.rs`](../tests/it_sqlite_a2a_coord/g3_hooks_stderr_drain.rs),
+[`tests/g11_auto_link_detector.rs`](../tests/it_sqlite_kg_engine/g11_auto_link_detector.rs).
 
 ## Operator workflow
 
@@ -407,10 +407,10 @@ Pinned by [`tests/hooks_executor_test.rs`](../tests/hooks_executor_test.rs),
    author to drain stdin. The drain is one line in `sh`: `cat >/dev/null`
    (or a `read`-to-EOF loop) before emitting the decision. The shipped
    exec-mode test helpers do exactly this
-   ([`tests/hooks_executor_test.rs`](../tests/hooks_executor_test.rs),
-   [`tests/hooks_hot_reload.rs`](../tests/hooks_hot_reload.rs)); the
+   ([`tests/hooks_executor_test.rs`](../tests/it_sqlite_a2a_coord/hooks_executor_test.rs),
+   [`tests/hooks_hot_reload.rs`](../tests/it_sqlite_a2a_coord/hooks_hot_reload.rs)); the
    executor side is `drive_exec_child` in
-   [`src/hooks/executor.rs`](../src/hooks/executor.rs). (`mode = "daemon"`
+   [`src/hooks/executor.rs`](../crates/ai-memory-engine/src/hooks/executor.rs). (`mode = "daemon"`
    helpers already read stdin by construction — they loop reading framed
    requests — so the contract binds `exec` helpers specifically.)
 2. **Drop the binary on `PATH`** and `chmod +x`.
@@ -468,10 +468,10 @@ For deployment sizes:
 | Symptom | Likely cause | Diagnostic recipe |
 |---|---|---|
 | Hook not firing | Namespace mismatch, `enabled = false`, or config not loaded | Confirm `ai-memory doctor --hooks` lists the hook, and restart after editing the file (no `SIGHUP` reload yet, #9779). Then `RUST_LOG=ai_memory::hooks=debug` and watch the chain's per-hook warn/debug lines. |
-| Hook fires but result ignored | Returned `Modify` on a `post_*` event | Check [`is_pre_event`](../src/hooks/decision.rs) — `Modify` is only valid on pre-events. Daemon log carries the rejection reason. |
+| Hook fires but result ignored | Returned `Modify` on a `post_*` event | Check [`is_pre_event`](../crates/ai-memory-engine/src/hooks/decision.rs) — `Modify` is only valid on pre-events. Daemon log carries the rejection reason. |
 | No hook log lines on any write | No `hooks.toml`, or zero matching rows (an empty chain is a silent no-op returning `Allow`) | This is the **expected v0.6.4-equivalent behavior**. Confirms hooks aren't quietly firing. |
 | Recall p95 regressed after enabling hook | Hook is `mode = "exec"` on a hot-path event | Switch to `mode = "daemon"`. If already daemon, reduce `timeout_ms` and inspect helper-binary tracing for the slow path. |
-| `timeout_violations_total` growing | A hook's class deadline tripping | Compare to per-hook [`ExecutorMetrics`](../src/hooks/executor/types_and_registry.rs) to identify the slow hook; widen its `timeout_ms` (cap is 30s) or migrate work off the synchronous path. |
+| `timeout_violations_total` growing | A hook's class deadline tripping | Compare to per-hook [`ExecutorMetrics`](../crates/ai-memory-engine/src/hooks/executor/types_and_registry.rs) to identify the slow hook; widen its `timeout_ms` (cap is 30s) or migrate work off the synchronous path. |
 | Daemon-mode hook respawn loop | Helper binary panics on framed stdin | Inspect daemon log for the `hook spawn failed for <command>` error. Fix the helper, redeploy, restart. The chain fails open in the meantime (per `fail_mode = "open"` default). |
 | `mode = "exec"` hook intermittently DENIED under load (or spuriously fails-open) | The helper emits its decision and exits WITHOUT reading stdin, so the executor's envelope write hits `EPIPE` → `ExecutorError::Io` ("an I/O error occurred talking to the hook") | Make the exec helper drain stdin to EOF before writing its decision (`cat >/dev/null` in `sh`, or a `read`-to-EOF loop). See the exec stdin contract in §"Operator workflow". Daemon-mode helpers already read stdin and are unaffected. |
 | Daemon or MCP server exits 78 at startup with `hooks file <path> cannot be loaded` | The hooks file exists but does not read, parse or validate (#9637) | Run `ai-memory doctor --hooks` for the same reason, fix the file (or remove it to run with zero hooks), then start again. |

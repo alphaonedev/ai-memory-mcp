@@ -76,7 +76,9 @@ pub use timestamp::{
     ATTEST_CREATED_AT_SKEW_SECS, canonicalize_attested_created_at,
     consolidate_edge_audit_payload_hash, created_at_is_storage_stable, now_attestable_rfc3339,
 };
-pub(crate) use write_sign::{build_write_v2_attrs, canonical_write_temporal_fields};
+pub(crate) use write_sign::{
+    build_write_v2_attrs, canonical_falsifiers_hash_opt, canonical_write_temporal_fields,
+};
 pub use write_sign::{
     content_sha256, prepare_signed_store, redact_before_sign,
     resolve_historical_write_attest_level, resolve_write_attest_level, sign_memory_write,

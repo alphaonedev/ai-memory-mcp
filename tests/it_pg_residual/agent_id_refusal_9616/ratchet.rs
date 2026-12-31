@@ -534,6 +534,12 @@ const ALLOW: &[Allow] = &[
         Exactly(1),
         "message text",
     ),
+    allow(
+        "crates/ai-memory-http/src/v110_surfaces/tests.rs",
+        HeaderName,
+        AnyNonZero,
+        "cfg(test) request header builders for v1.1.0 HTTP surfaces",
+    ),
 ];
 
 /// The explicit source roots the ratchet walks: tracked `.rs` files under
@@ -556,6 +562,10 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "tests",
         "integration tests are HTTP clients of the daemon: they write the header on \
          requests, and no file there is compiled into the served binary",
+    ),
+    (
+        "sdk",
+        "standalone client SDK crates (HTTP clients that send X-Agent-Id); never compiled into the served daemon",
     ),
     (
         "vendor",
@@ -1654,7 +1664,7 @@ fn the_walk_opens_only_the_listed_source_roots_9616() {
         ]
     );
     let left_out: Vec<&str> = LEFT_OUT.iter().map(|(root, _)| *root).collect();
-    assert_eq!(left_out, ["tests", "vendor"]);
+    assert_eq!(left_out, ["tests", "sdk", "vendor"]);
     let inside = [
         "src/a.rs",
         "crates/a/src/lib.rs",
@@ -1665,7 +1675,7 @@ fn the_walk_opens_only_the_listed_source_roots_9616() {
         "loadtest/src/main.rs",
         "tools/t/src/main.rs",
     ];
-    let skipped = ["tests/a.rs", "vendor/v/src/lib.rs"];
+    let skipped = ["tests/a.rs", "sdk/rust/src/lib.rs", "vendor/v/src/lib.rs"];
     let outside = [
         "benchmarks/notes.rs",
         "benchmarks/other/src/main.rs",

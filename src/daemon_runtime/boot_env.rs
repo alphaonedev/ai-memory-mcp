@@ -62,6 +62,8 @@ pub fn is_write_command(cmd: &Command) -> bool {
             | Command::Subscribe(_)
             | Command::Unsubscribe(_)
             | Command::Notify(_)
+            | Command::A2a(_)
+            | Command::ReSeal(_)
             // v1.0.0 #3587 U4 — `capture-turn` writes `memories` +
             // `transcript_line_dedup` + `signed_events`, so it trips the
             // post-run WAL checkpoint.
@@ -126,6 +128,14 @@ pub fn apply_startup_env(cli: &Cli, app_config: &AppConfig) -> Result<()> {
     crate::encryption::set_config_at_rest(
         app_config.encryption.as_ref().and_then(|e| e.at_rest) == Some(true),
     );
+    // #10521 Phase 1 — parse & seed `[tls].profile` (fail-closed on typo) and
+    // validate any `AI_MEMORY_TLS_PROFILE` env override before binding sockets.
+    let seeded_tls_profile = match app_config.tls.as_ref().and_then(|t| t.profile.as_deref()) {
+        Some(raw) => Some(crate::tls::TlsProfile::parse(raw)?),
+        None => None,
+    };
+    crate::tls::set_config_tls_profile(seeded_tls_profile);
+    let _ = crate::tls::resolve_tls_profile()?;
     apply_anonymize_default(app_config);
     Ok(())
 }

@@ -41,7 +41,7 @@ Each pressure is observed independently:
 ## Precedence
 
 A single row can be under more than one pressure at once. The classifier
-[`classify_lifecycle_transition`](../src/storage/lifecycle.rs) resolves this
+[`classify_lifecycle_transition`](../crates/ai-memory-store-sqlite/src/storage/lifecycle.rs) resolves this
 with a fixed precedence — **EXPIRE > DISTILL > EVICT**:
 
 1. **EXPIRE first.** An elapsed TTL is definitive: the row's declared
@@ -55,7 +55,7 @@ with a fixed precedence — **EXPIRE > DISTILL > EVICT**:
    deterministic victim order — least-durable tier first (`short → mid →
    long`), then lowest `priority`, then lowest `access_count`, then oldest
    `last_accessed_at` — is a separate ranking
-   ([`eviction_victim_key`](../src/storage/lifecycle.rs), mirroring
+   ([`eviction_victim_key`](../crates/ai-memory-store-sqlite/src/storage/lifecycle.rs), mirroring
    `SQL_SIZE_GC_NEXT_VICTIM`). A high-value long-tier frequently-accessed
    row is evicted last, only if the corpus is still over cap after every
    cheaper victim is gone.

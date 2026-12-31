@@ -190,6 +190,22 @@ fn row_to_memory_with_policy(
         },
         None => Vec::new(),
     };
+    let falsifiers = match row.get::<_, String>(field_names::FALSIFIERS).ok() {
+        Some(s) => match serde_json::from_str::<Vec<crate::models::Falsifier>>(&s) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(
+                    row_id = %row_id,
+                    column = field_names::FALSIFIERS,
+                    error = %e,
+                    "corrupt falsifiers JSON in DB row, defaulting to []"
+                );
+                crate::metrics::record_corrupt_provenance(field_names::FALSIFIERS);
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
     let source_span: Option<SourceSpan> = row
         .get::<_, Option<String>>(field_names::SOURCE_SPAN)
         .unwrap_or(None)
@@ -320,6 +336,14 @@ fn row_to_memory_with_policy(
             .get::<_, Option<String>>(field_names::VALID_UNTIL)
             .ok()
             .flatten(),
+        // v1.1.0 #10838 — schema v110 first-class AuthorityOrigin provenance.
+        authority_origin: row
+            .get::<_, String>(field_names::AUTHORITY_ORIGIN)
+            .ok()
+            .and_then(|s| crate::models::AuthorityOrigin::parse_str(&s))
+            .unwrap_or_default(),
+        // v1.1.0 #10835 — schema v110 first-class per-record falsifiers.
+        falsifiers,
     };
 
     // #228 Commit B — at-rest content decryption. The decrypt branch is
@@ -350,11 +374,15 @@ fn row_to_memory_with_policy(
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 Some(
-                    crate::encryption::open_content(&bytes, agent_id)
-                        // #3718 — an ABSENT key renders as its class, never
-                        // as a wrong-recipient "decrypt failed", never with a
-                        // path.
-                        .map_err(|e| crate::encryption::read_failure_detail(&e)),
+                    crate::encryption::open_content_bound(
+                        &bytes,
+                        agent_id,
+                        crate::encryption::RecordBinding::new(&memory.id, &memory.namespace),
+                    )
+                    // #3718 — an ABSENT key renders as its class, never
+                    // as a wrong-recipient "decrypt failed", never with a
+                    // path.
+                    .map_err(|e| crate::encryption::read_failure_detail(&e)),
                 )
             }
             EnvelopeColumn::Malformed(kind) => Some(Err(malformed_envelope_detail(kind))),
@@ -402,6 +430,19 @@ fn row_to_memory_with_policy(
 pub use crate::models::sal_pure::{
     extract_kind_provenance, extract_mentioned_entity_id, memory_agent_id,
 };
+
+/// `#10817` / `#9273` — extract the denormalised `memories.review_due_at`
+/// column value from `metadata.review_due_at` so every SQLite Rust write path
+/// keeps the indexed column in lockstep without an `AFTER` trigger that
+/// rewrites `memories` (which corrupts FTS5 `memories_fts`).
+pub(crate) fn extract_review_due_at(metadata: &serde_json::Value) -> Option<String> {
+    metadata
+        .get(crate::models::review_due::META_REVIEW_DUE_AT)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
 
 /// Resolve a `serde_json` `metadata` object's `agent_id` the way the SQL
 /// `json_patch(<base>, <existing provenance>)` overlay + `row_to_memory`
@@ -472,6 +513,31 @@ impl UpsertSeal {
 /// # Errors
 /// The sealed-rows refusal above, the key directory being unreadable, or the
 /// seal itself failing.
+/// `#10521` Phase 2 — row-bound twin of [`seal_content_guarded`]: routes
+/// through [`crate::encryption::seal_content_bound`] so `AI_MEMORY_ENVELOPE_VERSION=v3`
+/// produces AAD-bound Envelope v3 (`0x06`, ML-KEM-1024 + AES-256-GCM) rows.
+///
+/// # Errors
+/// Same fail-closed errors as [`seal_content_guarded`].
+pub fn seal_content_guarded_bound(
+    conn: &Connection,
+    content: &str,
+    agent_id: &str,
+    memory_id: &str,
+) -> Result<Option<(Vec<u8>, String)>> {
+    let preflight = crate::encryption::seal_preflight_bound(content, agent_id)?;
+    if preflight.would_mint() {
+        let sealed_rows = sealed_row_count_for_agent(conn, agent_id)?;
+        if sealed_rows > 0 {
+            return Err(crate::encryption::seal_refusal_for_sealed_rows(
+                agent_id,
+                sealed_rows,
+            ));
+        }
+    }
+    crate::encryption::seal_content_with_preflight(preflight, content, agent_id, memory_id)
+}
+
 pub fn seal_content_guarded(
     conn: &Connection,
     content: &str,
@@ -553,7 +619,7 @@ pub(super) fn seal_content_for_upsert(conn: &Connection, mem: &Memory) -> Result
     // Fail-closed: an enabled gate over a row that will retain NO agent id
     // has no recipient key, and `seal_content` refuses rather than silently
     // storing plaintext.
-    let sealed = seal_content_guarded(conn, &mem.content, &sealed_under)?;
+    let sealed = seal_content_guarded_bound(conn, &mem.content, &sealed_under, &mem.id)?;
     Ok(match sealed {
         Some((envelope, placeholder)) => UpsertSeal {
             content_to_store: placeholder,
@@ -623,7 +689,7 @@ pub(super) fn reconcile_envelope_owner(
     // Re-seal the SAME plaintext under the retained identity. `seal_content`
     // fails closed when the retained id is empty, which rolls the enclosing
     // transaction back rather than leaving an unreadable row on disk.
-    let repaired = seal_content_guarded(conn, plaintext, &retained)?;
+    let repaired = seal_content_guarded_bound(conn, plaintext, &retained, id)?;
     let Some((repaired_envelope, placeholder)) = repaired else {
         // Encryption was disabled between the seal and this check. Nothing
         // safe to write here; leave the row untouched and surface loudly.

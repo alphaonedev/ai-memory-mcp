@@ -62,6 +62,64 @@ pub(super) fn verify_cert_x509_validity(
     Ok(())
 }
 
+/// `#10521` Phase 1 (`#1678` extension) — typed certificate pin supporting both
+/// legacy SHA-256 (`sha256:<64-hex>` or bare 64-hex) and CNSA 2.0 SHA-384
+/// (`sha384:<96-hex>`) DER digests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CertPin {
+    /// 32-byte SHA-256 digest of the leaf certificate DER.
+    Sha256([u8; 32]),
+    /// 48-byte SHA-384 digest of the leaf certificate DER (required under `cnsa2`).
+    Sha384([u8; 48]),
+}
+
+impl CertPin {
+    /// True iff this pin uses SHA-384.
+    #[must_use]
+    pub const fn is_sha384(self) -> bool {
+        matches!(self, Self::Sha384(_))
+    }
+
+    /// Compute the SHA-256 [`CertPin`] of a certificate DER slice.
+    #[must_use]
+    pub fn sha256_of_der(der: &[u8]) -> Self {
+        use sha2::{Digest as _, Sha256};
+        Self::Sha256(Sha256::digest(der).into())
+    }
+
+    /// Compute the SHA-384 [`CertPin`] of a certificate DER slice.
+    #[must_use]
+    pub fn sha384_of_der(der: &[u8]) -> Self {
+        use sha2::{Digest as _, Sha384};
+        Self::Sha384(Sha384::digest(der).into())
+    }
+}
+
+/// Parse the allowlist file: one SHA-256 or SHA-384 certificate pin per line
+/// (`#10521` Phase 1). Empty lines and `#` comments (including trailing inline
+/// comments) are skipped.
+pub async fn load_cert_pin_allowlist(path: &Path) -> Result<HashSet<CertPin>> {
+    let path_owned = path.to_path_buf();
+    let text = tokio::task::spawn_blocking(move || read_pin_file_capped(&path_owned))
+        .await
+        .context("join mTLS allowlist read")?
+        .with_context(|| format!("failed to read mTLS allowlist from {}", path.display()))?;
+    let mut set = HashSet::new();
+    for (lineno, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let pin = parse_cert_pin_token(line, "mTLS allowlist", lineno + 1)?;
+        set.insert(pin);
+    }
+    Ok(set)
+}
+
 /// Parse the allowlist file: one SHA-256 fingerprint per line, case-insensitive
 /// hex with optional `:` separators. Empty lines and `#` comments are skipped.
 pub async fn load_fingerprint_allowlist(path: &Path) -> Result<HashSet<[u8; 32]>> {
@@ -90,6 +148,61 @@ pub async fn load_fingerprint_allowlist(path: &Path) -> Result<HashSet<[u8; 32]>
     Ok(set)
 }
 
+/// Decode `expected_bytes` raw bytes from `hex_part` (allowing optional `:`
+/// separators, rejecting any non-hex/non-colon char including whitespace).
+fn decode_hex_pin_bytes(
+    hex_part: &str,
+    expected_bytes: usize,
+    label: &str,
+    lineno: usize,
+) -> Result<Vec<u8>> {
+    let expected_hex = expected_bytes * 2;
+    if let Some(bad) = hex_part
+        .chars()
+        .find(|c| !c.is_ascii_hexdigit() && *c != ':')
+    {
+        anyhow::bail!(
+            "{label} line {lineno}: unexpected character {bad:?} — \
+             entries must be {expected_hex} hex chars with optional `:` separators"
+        );
+    }
+    let hex_clean: String = hex_part.chars().filter(|c| *c != ':').collect();
+    if hex_clean.len() != expected_hex {
+        anyhow::bail!(
+            "{label} line {lineno}: expected {expected_hex} hex chars (optionally with `:` separators), got {}",
+            hex_clean.len()
+        );
+    }
+    let mut bytes = Vec::with_capacity(expected_bytes);
+    for i in 0..expected_bytes {
+        let byte = u8::from_str_radix(&hex_clean[i * 2..i * 2 + 2], 16)
+            .with_context(|| format!("{label} line {lineno}: invalid hex"))?;
+        bytes.push(byte);
+    }
+    Ok(bytes)
+}
+
+/// Parse one SHA-256 or SHA-384 certificate pin token (`#10521` Phase 1).
+///
+/// Grammar:
+/// - `sha384:<96-hex>` (optional `:` separators, case-insensitive) -> [`CertPin::Sha384`]
+/// - `sha256:<64-hex>` or bare `<64-hex>` (optional `:` separators) -> [`CertPin::Sha256`]
+/// - Any other prefix (e.g. `sha1:`, `md5:`, `sha512:`), embedded whitespace,
+///   non-hex character, or wrong length -> fail-closed `Err`.
+///
+/// # Errors
+/// Returns an error if the prefix, character set, or digest length is invalid.
+pub fn parse_cert_pin_token(token: &str, label: &str, lineno: usize) -> Result<CertPin> {
+    if let Some(hex_part) = token.strip_prefix("sha384:") {
+        let vec = decode_hex_pin_bytes(hex_part, 48, label, lineno)?;
+        let mut bytes = [0u8; 48];
+        bytes.copy_from_slice(&vec);
+        return Ok(CertPin::Sha384(bytes));
+    }
+    let bytes = parse_fingerprint_token(token, label, lineno)?;
+    Ok(CertPin::Sha256(bytes))
+}
+
 /// Parse one SHA-256 fingerprint token into 32 raw bytes. Shared by the
 /// inbound mTLS client-cert allowlist parser and the outbound peer
 /// server-cert pin-map parser (#1678) so the strict-hex grammar lives in
@@ -102,27 +215,9 @@ pub async fn load_fingerprint_allowlist(path: &Path) -> Result<HashSet<[u8; 32]>
 /// rather than silently stripped, so copy-paste artefacts fail loudly.
 pub fn parse_fingerprint_token(token: &str, label: &str, lineno: usize) -> Result<[u8; 32]> {
     let hex_part = token.strip_prefix("sha256:").unwrap_or(token);
-    if let Some(bad) = hex_part
-        .chars()
-        .find(|c| !c.is_ascii_hexdigit() && *c != ':')
-    {
-        anyhow::bail!(
-            "{label} line {lineno}: unexpected character {bad:?} — \
-             entries must be 64 hex chars with optional `:` separators"
-        );
-    }
-    let hex_clean: String = hex_part.chars().filter(|c| *c != ':').collect();
-    if hex_clean.len() != 64 {
-        anyhow::bail!(
-            "{label} line {lineno}: expected 64 hex chars (optionally with `:` separators), got {}",
-            hex_clean.len()
-        );
-    }
+    let vec = decode_hex_pin_bytes(hex_part, 32, label, lineno)?;
     let mut bytes = [0u8; 32];
-    for i in 0..32 {
-        bytes[i] = u8::from_str_radix(&hex_clean[i * 2..i * 2 + 2], 16)
-            .with_context(|| format!("{label} line {lineno}: invalid hex"))?;
-    }
+    bytes.copy_from_slice(&vec);
     Ok(bytes)
 }
 
@@ -220,7 +315,7 @@ pub fn peer_url_host_key(raw_url: &str) -> Result<String> {
 /// with their own reason.
 pub fn load_peer_fingerprint_map(path: &Path) -> Result<PinnedFingerprints> {
     let text = read_pin_file_capped(path)?;
-    let mut map: HashMap<String, HashSet<[u8; 32]>> = HashMap::new();
+    let mut map: HashMap<String, HashSet<CertPin>> = HashMap::new();
     for (idx, raw) in text.lines().enumerate() {
         let lineno = idx + 1;
         let line = raw.trim();
@@ -233,8 +328,8 @@ pub fn load_peer_fingerprint_map(path: &Path) -> Result<PinnedFingerprints> {
         }
         let (host, fp_token) =
             two_whitespace_fields(line, PEER_FP_LABEL, "`<host> <sha256-hex>`", lineno)?;
-        let fp = parse_fingerprint_token(fp_token, PEER_FP_LABEL, lineno)?;
-        map.entry(normalize_host_key(host)).or_default().insert(fp);
+        let pin = parse_cert_pin_token(fp_token, PEER_FP_LABEL, lineno)?;
+        map.entry(normalize_host_key(host)).or_default().insert(pin);
     }
     if map.is_empty() {
         anyhow::bail!(
@@ -244,26 +339,40 @@ pub fn load_peer_fingerprint_map(path: &Path) -> Result<PinnedFingerprints> {
             path.display()
         );
     }
-    PinnedFingerprints::try_from_map(map)
+    PinnedFingerprints::try_from_pin_map(map)
 }
 
-/// A parsed, NON-EMPTY outbound peer server-cert pin set (#9954, CBC-03).
+/// A parsed, NON-EMPTY outbound peer server-cert pin set (#9954, #10521, CBC-03).
 ///
-/// The field is private and the only constructors refuse an empty map, so
-/// "pinning on with zero pins" (which would reject every peer) cannot be
-/// represented. Both the runtime verifier and the doctor row hold this type.
+/// Supports both SHA-256 and SHA-384 ([`CertPin`]) pins. The field is private
+/// and the only constructors refuse an empty map, so "pinning on with zero
+/// pins" (which would reject every peer) cannot be represented. Both the
+/// runtime verifier and the doctor row hold this type.
 #[derive(Debug, Clone)]
 pub struct PinnedFingerprints {
-    map: HashMap<String, HashSet<[u8; 32]>>,
+    map: HashMap<String, HashSet<CertPin>>,
 }
 
 impl PinnedFingerprints {
-    /// Build from an already-parsed host map (keys must already be
-    /// normalized host keys). Refuses an empty map and a host with no pin.
+    /// Build from an already-parsed host map of SHA-256 pins (keys must already
+    /// be normalized host keys). Refuses an empty map and a host with no pin.
     ///
     /// # Errors
     /// The map is empty, or a host maps to an empty fingerprint set.
     pub fn try_from_map(map: HashMap<String, HashSet<[u8; 32]>>) -> Result<Self> {
+        let converted = map
+            .into_iter()
+            .map(|(h, s)| (h, s.into_iter().map(CertPin::Sha256).collect()))
+            .collect();
+        Self::try_from_pin_map(converted)
+    }
+
+    /// Build from an already-parsed host map of typed [`CertPin`] entries
+    /// (SHA-256 and/or SHA-384). Refuses an empty map and a host with no pin.
+    ///
+    /// # Errors
+    /// The map is empty, or a host maps to an empty pin set.
+    pub fn try_from_pin_map(map: HashMap<String, HashSet<CertPin>>) -> Result<Self> {
         if map.is_empty() {
             anyhow::bail!("{PEER_FP_LABEL} pin set is empty");
         }
@@ -273,9 +382,9 @@ impl PinnedFingerprints {
         Ok(Self { map })
     }
 
-    /// The pinned fingerprints of a normalized host key.
+    /// The pinned certificate digests of a normalized host key.
     #[must_use]
-    pub fn get(&self, host: &str) -> Option<&HashSet<[u8; 32]>> {
+    pub fn get(&self, host: &str) -> Option<&HashSet<CertPin>> {
         self.map.get(host)
     }
 
@@ -367,13 +476,46 @@ pub fn rustls_pki_pem_parse_private_key(
 }
 
 pub fn hex_short(fp: &[u8; 32]) -> String {
+    hex_short_bytes(fp)
+}
+
+pub fn hex_short_bytes(fp: &[u8]) -> String {
     use std::fmt::Write as _;
-    let mut s = String::with_capacity(12);
-    for b in &fp[..6] {
+    let mut s = String::with_capacity(13);
+    for b in fp.iter().take(6) {
         let _ = write!(s, "{b:02x}");
     }
     s.push('…');
     s
+}
+
+/// Constant-time membership check for a [`CertPin`] set against the leaf cert's
+/// SHA-256 and SHA-384 digests (`#10521` Phase 1).
+///
+/// When `require_sha384` is `true` (enforced under [`super::TlsProfile::Cnsa2`]),
+/// only [`CertPin::Sha384`] entries are accepted; SHA-256 pins never satisfy the
+/// check (fail-closed).
+pub(super) fn allowlist_pins_contains_ct(
+    allowlist: &HashSet<CertPin>,
+    sha256_fp: &[u8; 32],
+    sha384_fp: &[u8; 48],
+    require_sha384: bool,
+) -> bool {
+    use subtle::ConstantTimeEq as _;
+    let mut found = subtle::Choice::from(0);
+    for entry in allowlist {
+        match entry {
+            CertPin::Sha384(expected) => {
+                found |= expected.ct_eq(sha384_fp);
+            }
+            CertPin::Sha256(expected) => {
+                if !require_sha384 {
+                    found |= expected.ct_eq(sha256_fp);
+                }
+            }
+        }
+    }
+    bool::from(found)
 }
 
 /// v0.7.0 M1 — constant-time allowlist membership check.

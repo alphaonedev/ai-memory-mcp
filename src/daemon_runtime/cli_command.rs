@@ -37,6 +37,7 @@ use crate::cli::verify_signed_events::VerifySignedEventsChainArgs;
 use crate::cli::wake_hub::WakeHubArgs;
 use crate::cli::wake_listen::WakeListenArgs;
 use crate::cli::watch::WatchArgs;
+use crate::cli::witness::WitnessArgs;
 use crate::cli::wrap::WrapArgs;
 
 #[cfg(feature = "bench-cli")]
@@ -683,6 +684,8 @@ pub enum Command {
     /// v1.0.0 #3323 (G-12) — `ai-memory cost`. Live per-namespace and
     /// per-lineage token/cost rollups + optional LLM spend attribution.
     Cost(crate::cli::commands::cost::CostArgs),
+    /// #10813 (v1.1.0, Wave 2) — `ai-memory a2a <send|inbox|watch|ack|card>`.
+    A2a(crate::cli::commands::a2a::A2aArgs),
     /// #2676 / Gate 3 — report cargo features compiled into this binary.
     ///
     /// Prints `version:` + `features:` (comma-separated, sorted). Use
@@ -690,4 +693,14 @@ pub enum Command {
     /// MUST assert the feature set (e.g. `sal-postgres` when certifying
     /// Postgres), not merely `--version` success.
     Features,
+    /// v1.1.0 (#10837) — Operator Identity Bootstrap & 1-command hardened preset
+    /// initialization (`ai-memory init --preset workstation|team|enterprise-fed`).
+    Init(crate::cli::init::InitArgs),
+    /// v1.1.0 #10841 — off-box scheduled witness push & verification
+    /// (`witness push` / `witness verify`) for Tier 1 / Tier 2 workstations.
+    Witness(WitnessArgs),
+    /// v1.1.0 #10521 Phase 2 — migrate at-rest classical `0x02`/`0x03`
+    /// envelopes to post-quantum Envelope v3 (`0x06`: ML-KEM-1024 + AES-256-GCM).
+    #[command(name = "re-seal")]
+    ReSeal(crate::cli::reseal::ReSealArgs),
 }

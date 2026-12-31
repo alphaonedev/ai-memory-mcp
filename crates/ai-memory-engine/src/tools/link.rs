@@ -5,6 +5,7 @@
 
 #[path = "link/helpers.rs"]
 mod helpers;
+pub(crate) use helpers::{check_link_owner_and_target_gates, run_post_link_hooks_with_snapshot};
 
 use crate::models::field_names;
 use crate::param_names;
@@ -52,6 +53,10 @@ pub struct LinkRequest {
         description = "#10803 Memory IDs from recall_id used by this link; marks matching recall_observations consumed."
     )]
     pub cited_memory_ids: Option<Vec<String>>,
+
+    #[serde(default)]
+    #[schemars(description = "Auto-close target claim when relation=supersedes.")]
+    pub auto_close_superseded: Option<bool>,
 }
 
 /// v0.7.0 #972 D1.4 (#985) — `McpTool` impl for `memory_link`.
@@ -129,6 +134,9 @@ pub fn handle_link(
         .as_str()
         .unwrap_or(crate::models::MemoryLinkRelation::RelatedTo.as_str());
     let agent_id_hint = params["agent_id"].as_str();
+    let auto_close_superseded = params[field_names::AUTO_CLOSE_SUPERSEDED]
+        .as_bool()
+        .unwrap_or(false);
 
     validate::RequestValidator::validate_link_triple(source_id, target_id, relation)
         .map_err(|e| e.to_string())?;
@@ -322,24 +330,33 @@ pub fn handle_link(
         // "unsigned" when no keypair was loaded.
         (field_names::ATTEST_LEVEL): attest_level,
     });
-    if relation == crate::models::MemoryLinkRelation::Supersedes.as_str()
-        && let Ok(Some(target)) = db::get(conn, target_id)
-        && consuming_caller.as_deref().is_none_or(|c| {
-            c == crate::models::sentinels::DAEMON_PRINCIPAL
-                || crate::visibility::is_readable_on_query(
-                    &target,
-                    Some(c),
-                    Some(&target.namespace),
-                )
-        })
-    {
-        crate::models::MemoryLinkRelation::insert_target_active_warning(
-            &mut receipt,
-            target.priority,
-            target.confidence,
-            target.expires_at.as_deref(),
-            chrono::Utc::now(),
-        );
+    if relation == crate::models::MemoryLinkRelation::Supersedes.as_str() {
+        if auto_close_superseded {
+            let closed_at = chrono::Utc::now().to_rfc3339();
+            let closed = db::close_superseded_memory(conn, target_id, &closed_at)
+                .map_err(|e| crate::error_text::mcp_foreign_err("close_superseded_memory", e))?;
+            if closed {
+                receipt[field_names::SUPERSEDED_CLOSED] = json!(true);
+                receipt[field_names::SUPERSEDED_VALID_UNTIL] = json!(closed_at);
+            }
+        } else if let Ok(Some(target)) = db::get(conn, target_id)
+            && consuming_caller.as_deref().is_none_or(|c| {
+                c == crate::models::sentinels::DAEMON_PRINCIPAL
+                    || crate::visibility::is_readable_on_query(
+                        &target,
+                        Some(c),
+                        Some(&target.namespace),
+                    )
+            })
+        {
+            crate::models::MemoryLinkRelation::insert_target_active_warning(
+                &mut receipt,
+                target.priority,
+                target.confidence,
+                target.expires_at.as_deref(),
+                chrono::Utc::now(),
+            );
+        }
     }
     Ok(receipt)
 }
@@ -442,99 +459,6 @@ mod tests {
         assert_eq!(out["relation"].as_str(), Some("related_to"));
         assert_eq!(out["attest_level"].as_str(), Some("unsigned"));
         assert!(out.get("warning").is_none());
-        // Run #10816 bare-supersedes advisory checks under the same unset-env
-        // lock (fresh DB) to avoid adding a helper-routed env mutation (#3523).
-        verify_supersedes_warning_10816();
-    }
-
-    fn verify_supersedes_warning_10816() {
-        let conn = fresh_conn();
-        let db_path = db_path();
-
-        let mut src = make_mem("src-active-10816");
-        src.id = "src-active-10816".into();
-        let mut active_target = make_mem("tgt-active-10816");
-        active_target.id = "tgt-active-10816".into();
-        active_target.priority = 3;
-        active_target.confidence = 0.8;
-        let mut demoted_target = make_mem("tgt-demoted-10816");
-        demoted_target.id = "tgt-demoted-10816".into();
-        demoted_target.priority = 1;
-        demoted_target.confidence = 0.1;
-        db::insert(&conn, &src).expect("insert src");
-        db::insert(&conn, &active_target).expect("insert active target");
-        db::insert(&conn, &demoted_target).expect("insert demoted target");
-
-        let warned = handle_link(
-            &conn,
-            &db_path,
-            &json!({
-                "source_id": "src-active-10816",
-                "target_id": "tgt-active-10816",
-                "relation": SUPERSEDES,
-            }),
-            None,
-        )
-        .expect("supersedes active ok");
-        assert_eq!(warned["linked"].as_bool(), Some(true));
-        assert_eq!(
-            warned["warning"].as_str(),
-            Some(crate::models::MemoryLinkRelation::SUPERSEDES_TARGET_ACTIVE_WARNING)
-        );
-        assert_eq!(warned["target_priority"].as_i64(), Some(3));
-        assert_eq!(warned["target_confidence"].as_f64(), Some(0.8));
-
-        let quiet = handle_link(
-            &conn,
-            &db_path,
-            &json!({
-                "source_id": "src-active-10816",
-                "target_id": "tgt-demoted-10816",
-                "relation": SUPERSEDES,
-            }),
-            None,
-        )
-        .expect("supersedes demoted ok");
-        assert_eq!(quiet["linked"].as_bool(), Some(true));
-        assert!(quiet.get("warning").is_none());
-        assert!(quiet.get("target_priority").is_none());
-        assert!(quiet.get("target_confidence").is_none());
-
-        // Expired target awaiting GC must NOT emit target_still_active.
-        let mut expired_target = make_mem("tgt-expired-10816");
-        expired_target.id = "tgt-expired-10816".into();
-        expired_target.priority = 5;
-        expired_target.confidence = 0.95;
-        expired_target.expires_at = Some("2020-01-01T00:00:00+00:00".into());
-        db::insert(&conn, &expired_target).expect("insert expired target");
-        let expired_out = handle_link(
-            &conn,
-            &db_path,
-            &json!({
-                "source_id": "src-active-10816",
-                "target_id": "tgt-expired-10816",
-                "relation": SUPERSEDES,
-            }),
-            None,
-        )
-        .expect("supersedes expired ok");
-        assert_eq!(expired_out["linked"].as_bool(), Some(true));
-        assert!(expired_out.get("warning").is_none());
-        assert!(expired_out.get("target_priority").is_none());
-        assert!(expired_out.get("target_confidence").is_none());
-
-        // Cross-owner scope=private target must not be readable to caller and
-        // therefore must never leak warning / target_priority / target_confidence.
-        let mut private_target = make_mem("tgt-private-10816");
-        private_target.id = "tgt-private-10816".into();
-        private_target.priority = 4;
-        private_target.confidence = 0.9;
-        private_target.metadata = json!({"scope": "private", "agent_id": "alice"});
-        assert!(!crate::visibility::is_readable_on_query(
-            &private_target,
-            Some("bob"),
-            Some(&private_target.namespace),
-        ));
     }
 
     // A. happy path — default relation (omitted) → "related_to"

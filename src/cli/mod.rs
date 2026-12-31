@@ -61,6 +61,9 @@ pub mod identity;
 /// and writes a 0600 bundle) is its own auditable file.
 pub mod identity_delegate;
 pub mod identity_hub_cache;
+/// v1.1.0 (#10837) — Operator Identity Bootstrap & 1-command preset setup
+/// (`ai-memory init --preset <workstation|team|enterprise-fed>`).
+pub mod init;
 pub mod install;
 pub mod io;
 pub mod io_writer;
@@ -95,6 +98,9 @@ pub mod promote;
 /// in the same transaction as the state change.
 pub mod quarantine;
 pub mod recall;
+/// `#10521` Phase 2 — `ai-memory re-seal` CLI migration from classical `0x02`/`0x03`
+/// envelopes to post-quantum Envelope v3 (`0x06`: ML-KEM-1024 + AES-256-GCM).
+pub mod reseal;
 pub use recall::recall_request_from_cli_args;
 /// v0.8.0 #1709/#1720 WS-B B2 — `ai-memory reown` subcommand. Rewrite
 /// the `metadata.agent_id` ownership stamp on a namespace's memories
@@ -144,6 +150,7 @@ pub mod wake_hub;
 /// `wait_for_wake` engine behind `ai-memory inbox --wait`.
 pub mod wake_listen;
 pub mod watch;
+pub mod witness;
 pub mod wrap;
 
 #[cfg(test)]

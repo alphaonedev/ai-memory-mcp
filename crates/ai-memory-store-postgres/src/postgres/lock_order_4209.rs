@@ -123,6 +123,23 @@ pub(super) fn replay_endpoint_share_locks<'a>(
     [(source, RowLock::Share), (target, RowLock::Share)]
 }
 
+/// #9299 — the `memories` row locks a vertical promote acquires up front in
+/// canonical ascending bytewise id order: the source row (`FOR KEY SHARE`,
+/// matching the `derived_from` link target) and, when a live row already holds
+/// the destination `(title, namespace)` slot, that destination row (`FOR
+/// UPDATE`, matching the upsert target and link source gate).
+pub(super) fn promote_lock_targets<'a>(
+    source_id: &'a str,
+    existing_dest_id: Option<&'a str>,
+) -> Vec<(&'a str, RowLock)> {
+    let mut rows = Vec::with_capacity(2);
+    rows.push((source_id, RowLock::KeyShare));
+    if let Some(dest_id) = existing_dest_id {
+        rows.push((dest_id, RowLock::Update));
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +178,25 @@ mod tests {
         assert_eq!(plan, vec![("x", RowLock::Share)]);
         let plan = canonical_lock_plan(&[("x", RowLock::Share), ("x", RowLock::Update)]);
         assert_eq!(plan, vec![("x", RowLock::Update)]);
+    }
+
+    #[test]
+    fn promote_lock_plan_is_ascending_bytewise_regardless_of_direction_9299() {
+        let forward = canonical_lock_plan(&promote_lock_targets("a-src", Some("z-dst")));
+        assert_eq!(
+            forward,
+            vec![("a-src", RowLock::KeyShare), ("z-dst", RowLock::Update)]
+        );
+        let reverse = canonical_lock_plan(&promote_lock_targets("z-src", Some("a-dst")));
+        assert_eq!(
+            reverse,
+            vec![("a-dst", RowLock::Update), ("z-src", RowLock::KeyShare)]
+        );
+    }
+
+    #[test]
+    fn promote_lock_plan_without_existing_dest_locks_source_only_9299() {
+        let plan = canonical_lock_plan(&promote_lock_targets("only-src", None));
+        assert_eq!(plan, vec![("only-src", RowLock::KeyShare)]);
     }
 }

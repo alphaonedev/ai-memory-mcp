@@ -142,6 +142,8 @@ mod tests {
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: crate::models::AuthorityOrigin::AgentInference,
+            falsifiers: Vec::new(),
             id: "row-8758".to_string(),
             tier: crate::models::Tier::Long,
             namespace: "proj8758/key".to_string(),

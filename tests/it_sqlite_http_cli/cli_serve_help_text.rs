@@ -622,6 +622,12 @@ fn serve_command(setup: Setup, root: &Path, port: u16) -> std::process::Command 
     };
     cmd.args(["serve", "--host", host, "--port", &port.to_string()]);
     match setup {
+        Setup::KeylessLoopback => {
+            // #2046 — v1.1.0 adopts `<key_dir>/loopback-api-key` by default;
+            // explicit `AI_MEMORY_REQUIRE_API_KEY=0` exercises the keyless
+            // loopback opt-out warning contract.
+            cmd.env("AI_MEMORY_REQUIRE_API_KEY", "0");
+        }
         Setup::RequireApiKey => {
             cmd.env("AI_MEMORY_REQUIRE_API_KEY", "1");
         }

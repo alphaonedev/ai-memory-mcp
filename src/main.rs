@@ -139,6 +139,40 @@ fn init_boot_policies(app_config: &config::AppConfig) {
     ai_memory::corroboration::set_boot_corroboration_config(app_config.corroboration.as_ref());
 }
 
+/// `#8258` (HIGH) — refuse boot on unknown `AI_MEMORY_*` environment variables
+/// (a misspelled security knob must never silently leave the daemon in a
+/// permissive default). `doctor` stays runnable and emits a warning so it can
+/// still render its full diagnostic report.
+fn enforce_unknown_env_boot_gate_8258(
+    boot_env: &ai_memory::effective_policy::EnvSnapshot,
+    is_doctor: bool,
+) -> Result<()> {
+    match ai_memory::effective_policy::check_unknown_ai_memory_env_vars(boot_env) {
+        Ok(findings) if !findings.is_empty() => {
+            for f in &findings {
+                if let Some(hint) = f.nearest_known {
+                    eprintln!(
+                        "ai-memory: WARN unknown env {} (did you mean {}?; allowed via AI_MEMORY_ALLOW_UNKNOWN_ENV=1)",
+                        f.name, hint
+                    );
+                } else {
+                    eprintln!(
+                        "ai-memory: WARN unknown env {} (allowed via AI_MEMORY_ALLOW_UNKNOWN_ENV=1)",
+                        f.name
+                    );
+                }
+            }
+            Ok(())
+        }
+        Ok(_) => Ok(()),
+        Err(msg) if is_doctor => {
+            eprintln!("ai-memory: WARN {msg}");
+            Ok(())
+        }
+        Err(msg) => anyhow::bail!("{msg}"),
+    }
+}
+
 fn main() -> Result<()> {
     // #10421 / #3516 — identify this process as the shipped CLI binary before
     // any config or witness resolution runs so the `test-support` feature
@@ -279,6 +313,7 @@ fn main() -> Result<()> {
     // (zero `std::env::set_var` mutation). `doctor` still runs on a shape
     // refusal so it can render its diagnostic report.
     let boot_env = ai_memory::effective_policy::EnvSnapshot::from_process();
+    enforce_unknown_env_boot_gate_8258(&boot_env, is_doctor)?;
     let shape_ok = match ai_memory::config::shape::enforce_at_boot_pre_runtime(&app_config) {
         Ok(_) => true,
         // `doctor` reports a shape refusal in its "Deployment shape"
@@ -789,6 +824,7 @@ fn is_key_provisioning_verb(cmd: &daemon_runtime::Command) -> bool {
                 | KeysAction::RotateRecovery { .. },
             ..
         })
+        | daemon_runtime::Command::Init(_)
     )
 }
 
@@ -836,7 +872,10 @@ fn boot_key_setup(cmd: &daemon_runtime::Command) -> BootKeySetup {
     {
         return BootKeySetup::Skip;
     }
-    if is_key_provisioning_verb(cmd) || is_anchor_reading_verb(cmd) {
+    if is_key_provisioning_verb(cmd)
+        || is_anchor_reading_verb(cmd)
+        || matches!(cmd, daemon_runtime::Command::Witness(_))
+    {
         BootKeySetup::LoadOnly
     } else {
         BootKeySetup::Ensure
@@ -893,6 +932,7 @@ fn ledger_writer(cmd: &daemon_runtime::Command) -> bool {
                 | daemon_runtime::Command::Man
                 | daemon_runtime::Command::Identity(_)
                 | daemon_runtime::Command::Keys(_)
+                | daemon_runtime::Command::Init(_)
                 | daemon_runtime::Command::Tls(_)
                 | daemon_runtime::Command::Stats
                 | daemon_runtime::Command::Cost(_)
@@ -908,6 +948,7 @@ fn ledger_writer(cmd: &daemon_runtime::Command) -> bool {
                 | daemon_runtime::Command::VerifySignedEventsChain(_)
                 | daemon_runtime::Command::VerifyAuditTrail(_)
                 | daemon_runtime::Command::VerifyForensicBundle(_)
+                | daemon_runtime::Command::Witness(_)
         ))
 }
 
@@ -1231,6 +1272,7 @@ mod tests {
         ("namespaces", false),
         ("namespace", false),
         ("config", false),
+        ("init", false),
         ("export", false),
         ("import", true),
         ("resolve", false),
@@ -1300,6 +1342,7 @@ mod tests {
         ("subscription-replay", false),
         ("subscription-dlq-list", false),
         ("notify", false),
+        ("a2a", false),
         ("capture-turn", true),
         ("inbox", false),
         ("ingest-multistep", false),
@@ -1312,6 +1355,8 @@ mod tests {
         ("reflection-origin", false),
         ("quota-status", false),
         ("features", false),
+        ("witness", false),
+        ("re-seal", false),
     ];
 
     /// Verbs that exist only behind the `sal` feature.
@@ -1369,6 +1414,7 @@ mod tests {
                 "sqlite:///y.db",
             ],
         ),
+        ("witness", &["witness", "push", "--sink-file", "x.jsonl"]),
     ];
 
     fn parse_verb(sub: &clap::Command) -> Option<daemon_runtime::Command> {

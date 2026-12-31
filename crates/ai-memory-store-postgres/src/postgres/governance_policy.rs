@@ -113,6 +113,29 @@ impl PostgresStore {
         Ok(row.and_then(|(standard_id, parent)| standard_id.map(|s| (s, parent))))
     }
 
+    pub(super) async fn get_namespace_standard_state_inner(
+        &self,
+        _ctx: &CallerContext,
+        namespace: &str,
+    ) -> StoreResult<ai_memory_sal::traits::NamespaceStandardState> {
+        use ai_memory_sal::traits::NamespaceStandardState;
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT standard_id, parent_namespace FROM namespace_meta WHERE namespace = $1",
+        )
+        .bind(namespace)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| to_store_err("get_namespace_standard_state", e))?;
+        Ok(match row {
+            None => NamespaceStandardState::Unbound,
+            Some((None, parent_namespace)) => NamespaceStandardState::Severed { parent_namespace },
+            Some((Some(standard_id), parent_namespace)) => NamespaceStandardState::Bound {
+                standard_id,
+                parent_namespace,
+            },
+        })
+    }
+
     pub(super) async fn resolve_governance_policy_inner(
         &self,
         namespace: &str,

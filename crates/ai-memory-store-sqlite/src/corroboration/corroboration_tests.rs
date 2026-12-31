@@ -119,7 +119,7 @@ fn self_corroboration_and_duplicate_writer_rejected() {
 #[test]
 fn same_model_family_discount_blocks_monoculture_established() {
     let mut rec = CorroborationRecord::initial(Some("ai:a1"), Some("claude-opus"), 2, 0.5);
-    // Same-family corroborator: weight = 1.0 + 0.5 = 1.5, families = [claude] -> Corroborated only.
+    // CV-B1 / M-13: same-family corroborator adds 0.0 effective weight (1.0 + 0.0 = 1.0).
     let (_, s1) = rec
         .apply(
             Some("ai:a1"),
@@ -132,9 +132,9 @@ fn same_model_family_discount_blocks_monoculture_established() {
         )
         .expect("a2 corroborates");
     assert_eq!(s1, CorroborationStatus::Corroborated);
-    assert!((rec.effective_weight - 1.5).abs() < 1e-6);
+    assert!((rec.effective_weight - 1.0).abs() < 1e-6);
 
-    // Even a third same-family writer (weight 2.0) stays Corroborated because distinct_model_families < 2.
+    // Even a third same-family writer keeps weight 1.0 and distinct_model_families == 1.
     let (_, s2) = rec
         .apply(
             Some("ai:a1"),
@@ -147,10 +147,10 @@ fn same_model_family_discount_blocks_monoculture_established() {
         )
         .expect("a3 corroborates");
     assert_eq!(s2, CorroborationStatus::Corroborated);
-    assert!((rec.effective_weight - 2.0).abs() < 1e-6);
+    assert!((rec.effective_weight - 1.0).abs() < 1e-6);
     assert_eq!(rec.distinct_model_families.len(), 1);
 
-    // A distinct model family writer pushes distinct_model_families == 2 and weight 3.0 -> Established!
+    // A distinct model family writer pushes distinct_model_families == 2 and weight 2.0 -> Established!
     let (prev, s3) = rec
         .apply(
             Some("ai:a1"),
@@ -164,8 +164,22 @@ fn same_model_family_discount_blocks_monoculture_established() {
         .expect("b1 corroborates");
     assert_eq!(prev, CorroborationStatus::Corroborated);
     assert_eq!(s3, CorroborationStatus::Established);
-    assert!((rec.effective_weight - 3.0).abs() < 1e-6);
+    assert!((rec.effective_weight - 2.0).abs() < 1e-6);
     assert_eq!(rec.distinct_model_families.len(), 2);
+}
+
+#[test]
+fn missing_author_model_family_earns_zero_weight_m13() {
+    let init = CorroborationRecord::initial(Some("ai:no-fam"), None, 2, 0.5);
+    assert_eq!(init.effective_weight, 0.0);
+    assert!(init.distinct_model_families.is_empty());
+
+    let boot = CorroborationRecord::from_metadata_or_bootstrap(
+        &json!({ "agent_id": "ai:no-fam" }),
+        ResolvedCorroborationConfig::default(),
+    );
+    assert_eq!(boot.effective_weight, 0.0);
+    assert!(boot.distinct_model_families.is_empty());
 }
 
 #[test]
@@ -353,7 +367,8 @@ fn std2_nhi_p0_1_from_metadata_or_bootstrap_recomputes_aggregates_deterministica
         "forged operator_endorsed must reset"
     );
     assert_eq!(rec.distinct_writers, vec!["ai:alice".to_string()]);
-    assert!((rec.effective_weight - 1.0).abs() < 1e-6);
+    // CV-B1 / M-13 (#10765): unattested/missing author model_family earns 0.0 weight.
+    assert!(rec.effective_weight.abs() < 1e-6);
 }
 
 #[test]
@@ -371,9 +386,10 @@ fn std2_nhi_p0_1_model_family_none_receives_same_model_family_discount() {
         )
         .expect("bob corroborates with model_family=None");
     assert_eq!(status, CorroborationStatus::Corroborated);
+    // CV-B1 / M-13 (#10765): missing model_family earns weight 0.0 everywhere (author's 1.0 + 0.0 = 1.0).
     assert!(
-        (rec.effective_weight - 1.5).abs() < 1e-6,
-        "model_family=None must receive same_model_family_discount (0.5), got {}",
+        (rec.effective_weight - 1.0).abs() < 1e-6,
+        "model_family=None must earn 0.0 weight under CV-B1 / M-13, got {}",
         rec.effective_weight
     );
 }
@@ -542,7 +558,7 @@ fn std2_nhi_p0_1_spoofed_model_family_ignored_and_attested_family_derived() {
         }),
     );
 
-    // 1. Bob is enrolled as `claude`, tries to spoof `gemini` -> server derives `claude` (discounted 0.5).
+    // 1. Bob is enrolled as `claude`, tries to spoof `gemini` -> server derives `claude` (CV-B1/M-13 collapses same family to 0.0).
     let b_out = corroborate_sqlite(
         &conn,
         &CorroborateInput {
@@ -558,9 +574,9 @@ fn std2_nhi_p0_1_spoofed_model_family_ignored_and_attested_family_derived() {
     .expect("bob corroborates");
     assert_eq!(b_out.status, CorroborationStatus::Corroborated);
     assert_eq!(b_out.record.distinct_model_families, vec!["claude"]);
-    assert!((b_out.record.effective_weight - 1.5).abs() < 1e-6);
+    assert!((b_out.record.effective_weight - 1.0).abs() < 1e-6);
 
-    // 2. Carol is NOT enrolled, tries to spoof `gpt-5` -> server derives `None` (discounted 0.5).
+    // 2. Carol is NOT enrolled, tries to spoof `gpt-5` -> server derives `None` (CV-B1/M-13 earns 0.0).
     let c_out = corroborate_sqlite(
         &conn,
         &CorroborateInput {
@@ -576,7 +592,7 @@ fn std2_nhi_p0_1_spoofed_model_family_ignored_and_attested_family_derived() {
     .expect("carol corroborates");
     assert_eq!(c_out.status, CorroborationStatus::Corroborated);
     assert_eq!(c_out.record.distinct_model_families, vec!["claude"]);
-    assert!((c_out.record.effective_weight - 2.0).abs() < 1e-6);
+    assert!((c_out.record.effective_weight - 1.0).abs() < 1e-6);
 
     // 3. Dave IS enrolled as `gemini` -> reaches `Established` with 2 attested families!
     let d_out = corroborate_sqlite(

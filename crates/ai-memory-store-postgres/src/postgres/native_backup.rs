@@ -41,10 +41,11 @@ use ai_memory_sal::{StoreError, StoreResult};
 const COPY_IN_CONTEXT: &str = "native restore: copy in";
 
 /// Column types with a backup handler (binary COPY round-trips each exactly).
-pub(crate) const HANDLED_TYPES: [&str; 9] = [
+pub(crate) const HANDLED_TYPES: [&str; 10] = [
     "bool",
     "bytea",
     "float8",
+    "int2",
     "int4",
     "int8",
     "jsonb",
@@ -67,6 +68,9 @@ pub(crate) const REASON_LEDGER: &str =
 /// Exclusion reason: the node-local `sync_seq` counter and epoch (#9082).
 pub(crate) const REASON_SYNC_SEQ_COUNTER: &str =
     "node-local sync_seq counter and epoch; restore advances head and re-mints epoch (#9082)";
+/// Exclusion reason: the node-local A2A SSE retention watermark singleton (#10813 v111).
+pub(crate) const REASON_A2A_DELIVERY_META: &str =
+    "node-local A2A delivery retention watermark singleton (#10813 v111)";
 /// Exclusion reason: a generated column.
 pub(crate) const REASON_GENERATED: &str = "generated; recomputed";
 
@@ -77,6 +81,12 @@ const LEDGER_TABLE: &str = "schema_version";
 /// Node-local `sync_seq` counter/epoch singleton (#9082), pre-populated by v107
 /// migration and never dumped; restore advances `head` and re-mints `epoch`.
 const SYNC_SEQ_COUNTER_TABLE: &str = "sync_seq_counter";
+/// Node-local A2A delivery retention watermark singleton (#10813 v111),
+/// pre-populated by v111 migration and never dumped.
+const A2A_DELIVERY_META_TABLE: &str = "a2a_delivery_meta";
+/// Transaction-local admin GUC enabling backup/restore over FORCE RLS tables
+/// such as `a2a_delivery_events` (#10813 v111).
+const SQL_LOCAL_SET_IS_ADMIN: &str = "SELECT set_config('app.is_admin', 'true', true)";
 /// Table whose `sync_seq` watermark drives `sync_seq_counter.head` after restore.
 const MEMORIES_TABLE_NAME: &str = "memories";
 /// The AGE extension's own catalog schema.
@@ -299,6 +309,8 @@ async fn read_catalog(
             Some(REASON_LEDGER)
         } else if schema == store_schema && name == SYNC_SEQ_COUNTER_TABLE {
             Some(REASON_SYNC_SEQ_COUNTER)
+        } else if schema == store_schema && name == A2A_DELIVERY_META_TABLE {
+            Some(REASON_A2A_DELIVERY_META)
         } else if kind == "v" || kind == "m" {
             Some(REASON_VIEW)
         } else {
@@ -495,6 +507,10 @@ pub(super) async fn native_backup_pg(
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("native backup: clear lock_timeout", e))?;
+    sqlx::query(SQL_LOCAL_SET_IS_ADMIN)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("native backup: set app.is_admin", e))?;
     let store_schema = active_store_schema(&mut tx).await?;
     let version = schema_version(&mut tx, &store_schema).await?;
     let catalog = read_catalog(&mut tx, &store_schema).await?;
@@ -913,6 +929,10 @@ pub(super) async fn native_restore_pg(
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("native restore: clear lock_timeout", e))?;
+        sqlx::query(SQL_LOCAL_SET_IS_ADMIN)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("native restore: set app.is_admin", e))?;
 
         let store_schema = active_store_schema(&mut tx).await?;
         let target_version = schema_version(&mut tx, &store_schema).await?;

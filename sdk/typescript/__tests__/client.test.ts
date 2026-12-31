@@ -37,7 +37,7 @@ const describeIntegration = DAEMON_ENABLED ? describe : describe.skip;
 // RUST signer.
 
 // ---------------------------------------------------------------------------
-// #2834 — the `Memory` interface types all 30 server-side fields. This is a
+// #2834 — the `Memory` interface types all 32 server-side fields. This is a
 // typing-completeness assertion, not a data-loss fix: the v0.7.0+ fields
 // already survived a round trip via structural typing before they were
 // declared. The `Memory`-typed object literals below only compile if every
@@ -76,6 +76,16 @@ describe("Memory typed fields (#2834)", () => {
       cid: "b3:deadbeef",
       valid_from: "2026-04-01T00:00:00Z",
       valid_until: "2026-05-01T00:00:00Z",
+      authority_origin: "verified_evidence",
+      falsifiers: [
+        {
+          condition: "p99 latency exceeds 25ms",
+          evidence_kind: "benchmark",
+          check_uri: "https://ci.example.invalid/bench",
+          status: "active",
+          source_ref: "git:abc1234",
+        },
+      ],
     };
     expect(m.reflection_depth).toBe(2);
     expect(m.memory_kind).toBe("reflection");
@@ -84,6 +94,9 @@ describe("Memory typed fields (#2834)", () => {
     expect(m.cid).toBe("b3:deadbeef");
     expect(m.source_span).toEqual({ start: 0, end: 10 });
     expect(m.valid_until).toBe("2026-05-01T00:00:00Z");
+    expect(m.authority_origin).toBe("verified_evidence");
+    expect(m.falsifiers).toHaveLength(1);
+    expect(m.falsifiers?.[0]?.source_ref).toBe("git:abc1234");
   });
 
   test("a legacy row without the v0.7.0+ fields still type-checks", () => {

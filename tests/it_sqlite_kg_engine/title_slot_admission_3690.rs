@@ -61,6 +61,8 @@ fn mem(id: &str, ns: &str, title: &str, content: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -110,7 +112,10 @@ fn sqlite_schema_tip_carries_the_partial_title_slot_index_3690() {
     // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
     // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
     // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
-    assert_eq!(ai_memory::storage::current_schema_version_for_tests(), 109);
+    // #10835/#10837/#10838: tip pin moved 109 -> 110 with v1.1.0 continuity core.
+    // #10765/#10806: tip pin moved 111 -> 112 with CV-B2/CV-B5/CV-B6 storage.
+    // #10817/#10765: tip pin moved 112 -> 113 with memories.review_due_at + raw_f32_le.
+    assert_eq!(ai_memory::storage::current_schema_version_for_tests(), 113);
     let ddl: String = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_memories_title_ns'",

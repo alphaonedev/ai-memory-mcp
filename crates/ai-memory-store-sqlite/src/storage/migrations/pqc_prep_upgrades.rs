@@ -221,3 +221,82 @@ pub(crate) fn ensure_pqc_prep_schema_upgrades(conn: &Connection) -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pqc_prep_upgrades_rebuilds_legacy_tables_and_is_idempotent_cov() {
+        let conn =
+            crate::storage::connection::open_unarmed_for_test(std::path::Path::new(":memory:"));
+        // 1. Empty DB -> no-op
+        ensure_pqc_prep_schema_upgrades(&conn).expect("empty db noop");
+
+        // 2. Legacy pre-PQC schema lacking suite_id on all 4 tables.
+        conn.execute_batch(
+            "CREATE TABLE agent_pubkey_history (
+                 agent_id      TEXT    NOT NULL,
+                 version       INTEGER NOT NULL,
+                 pubkey_b64    TEXT    NOT NULL,
+                 bind_authority TEXT   NOT NULL,
+                 proof_nonce   TEXT,
+                 bound_at      TEXT    NOT NULL,
+                 superseded_at TEXT,
+                 PRIMARY KEY (agent_id, version)
+             );
+             CREATE TABLE agent_pubkey_challenges (
+                 challenge_id     TEXT NOT NULL PRIMARY KEY,
+                 agent_id         TEXT NOT NULL,
+                 pubkey_b64       TEXT NOT NULL,
+                 nonce            TEXT NOT NULL UNIQUE,
+                 issued_at        TEXT NOT NULL,
+                 expires_at       TEXT NOT NULL,
+                 consumed_at      TEXT,
+                 issuer_daemon_id TEXT NOT NULL
+             );
+             CREATE TABLE signed_events (
+                 id TEXT PRIMARY KEY,
+                 sequence INTEGER NOT NULL
+             );
+             CREATE TABLE agent_lineage (
+                 id TEXT PRIMARY KEY,
+                 parent_agent_id TEXT NOT NULL
+             );",
+        )
+        .expect("create legacy tables");
+
+        // Insert a valid 43-char Ed25519 pubkey_b64 row to verify data preservation.
+        let valid_ed_pk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ";
+        conn.execute(
+            "INSERT INTO agent_pubkey_history \
+             (agent_id, version, pubkey_b64, bind_authority, bound_at) \
+             VALUES ('ai:legacy', 1, ?1, 'self', '2026-01-01T00:00:00Z')",
+            [valid_ed_pk],
+        )
+        .expect("seed legacy pkh");
+        conn.execute(
+            "INSERT INTO agent_pubkey_challenges \
+             (challenge_id, agent_id, pubkey_b64, nonce, issued_at, expires_at, issuer_daemon_id) \
+             VALUES ('c1', 'ai:legacy', ?1, 'n1', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 'd1')",
+            [valid_ed_pk],
+        )
+        .expect("seed legacy pkc");
+
+        ensure_pqc_prep_schema_upgrades(&conn).expect("upgrade legacy tables");
+        for tbl in [
+            TABLE_PUBKEY_HISTORY,
+            TABLE_PUBKEY_CHALLENGES,
+            TABLE_SIGNED_EVENTS,
+            TABLE_LINEAGE,
+        ] {
+            let cols = table_columns(&conn, tbl).expect("cols");
+            assert!(
+                cols.iter().any(|c| c == COL_SUITE_ID),
+                "missing suite_id on {tbl}"
+            );
+        }
+        // Second call is an idempotent no-op.
+        ensure_pqc_prep_schema_upgrades(&conn).expect("idempotent second pass");
+    }
+}

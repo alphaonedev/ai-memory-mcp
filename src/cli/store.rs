@@ -77,7 +77,36 @@ pub(crate) fn run_with_curator(
         write_v2,
         capability,
         capability_file,
+        on_conflict,
     } = input::prepare_store(args, &resolved_ttl, cli_agent_id)?;
+
+    // `#3035` — Apply `--on-conflict` (`merge` | `error` | `version`) BEFORE
+    // attestation signing so `--on-conflict version` signs the actual versioned
+    // title and `--on-conflict error` fails fast on existing `(title, namespace)`.
+    match on_conflict {
+        crate::mcp::tools::OnConflictMode::Error => {
+            if let Some(existing_id) =
+                db::find_by_title_namespace(&conn, &mem.title, &mem.namespace, None)?
+            {
+                anyhow::bail!(
+                    "CONFLICT: memory with title '{}' already exists in namespace '{}' (existing id: {existing_id})",
+                    mem.title,
+                    mem.namespace
+                );
+            }
+        }
+        crate::mcp::tools::OnConflictMode::Version => {
+            let versioned = db::next_versioned_title(&conn, &mem.title, &mem.namespace)?;
+            if write_v2.is_some() && versioned != mem.title {
+                anyhow::bail!(
+                    "{}",
+                    crate::identity::signed_store_policy::SIGNED_VERSION_CONFLICT_REFUSAL
+                );
+            }
+            mem.title = versioned;
+        }
+        crate::mcp::tools::OnConflictMode::Merge => {}
+    }
 
     // #626 Layer-3 (Task 1.3 / C5) — agent attestation gate. When
     // `--sign` is set, load the agent's local keypair and sign the
@@ -179,7 +208,12 @@ pub(crate) fn run_with_curator(
     // read lane.
     let contradictions =
         db::find_contradictions(&conn, &mem.title, &mem.namespace, None).unwrap_or_default();
-    let actual_id = db::insert(&conn, &mem)?;
+    let actual_id = match on_conflict {
+        crate::mcp::tools::OnConflictMode::Error => db::insert_no_overwrite(&conn, &mem)?,
+        crate::mcp::tools::OnConflictMode::Merge | crate::mcp::tools::OnConflictMode::Version => {
+            db::insert(&conn, &mem)?
+        }
+    };
 
     // PR-5 (issue #487): security audit trail. No-op when disabled.
     // Built once so both arms share the same actor (the write already

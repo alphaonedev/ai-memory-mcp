@@ -35,14 +35,14 @@ agents and humans always know exactly what's loaded and what's configured.
 ```text
 # ai-memory boot: ok
 #   version:    1.0.1
-#   db:         /home/u/.claude/ai-memory.db (schema=v109, 161 memories)
+#   db:         /home/u/.claude/ai-memory.db (schema=v113, 161 memories)
 #   tier:       autonomous (embedder=nomic-ai/nomic-embed-text-v1.5, reranker=ms-marco-MiniLM-L-6-v2, llm=gemma3:4b)
 #   latency:    12ms
 #   namespace:  ai-memory-mcp/v1.0.0-release (loaded 3 memories)
 ```
 
 > DOC-4 (med/low review batch) — example version + schema bumped to
-> match the current v1.0.1 substrate (`CURRENT_SCHEMA_VERSION = 109`).
+> match the current v1.0.1 substrate (`CURRENT_SCHEMA_VERSION = 113`).
 > The pre-v0.7.0 example showed v0.6.3 / schema v19, which was many
 > migrations behind the substrate and major releases behind the
 > daemon binary integrators land on today.
@@ -165,8 +165,10 @@ recipe's snippets and `ai-memory wrap <agent>` (PR-6).
 | [`claude-agent-sdk.md`](claude-agent-sdk.md) | Claude Agent SDK | 3 (programmatic) | n/a (programmatic) | recipe (TS + Python) |
 | [`openai-apps-sdk.md`](openai-apps-sdk.md) | OpenAI Apps SDK / Assistants / Responses | 3 (programmatic) | n/a (programmatic) | recipe |
 | [`grok-and-xai.md`](grok-and-xai.md) | xAI Grok | 3 (programmatic) | n/a (programmatic) | recipe |
+| [`grok-bot.md`](grok-bot.md) | X Grok Bot ("My Computer") Track 1 setup (#10783, #10836) | 2 (MCP stdio / HTTPS daemon + signed rules) | n/a | recipe |
 | [`grok-build.md`](grok-build.md) | xAI Grok Build / Grok Shell (`grok` CLI) | 1+2 hybrid (MCP stdio + session-boot hooks + permission gates) | yes (--config) | reference recipe |
 | [`local-models.md`](local-models.md) | Hermes, Llama, Mistral, etc. via LM Studio / Ollama / vLLM | 3 (programmatic) | n/a (programmatic) | recipe |
+| [`mcp-directories.md`](mcp-directories.md) | External MCP registries & directory metadata SSOT (`server.json`, `glama.json`, `#10740`, `#7252`) | n/a | n/a | reference |
 | [`platforms.md`](platforms.md) | macOS / Linux / Docker / Kubernetes / ARM Linux / commercial Unix / embedded Linux / BSD platform notes | n/a | n/a | reference |
 | [`networking.md`](networking.md) | macOS + Tailscale / VPN per-app intercept gotchas (#704) and tailnet-IP workarounds | n/a | n/a | reference |
 | [`global-claude-md-template.md`](global-claude-md-template.md) | `~/.claude/CLAUDE.md` belt-and-suspenders snippet | 1 fallback | n/a | reference |

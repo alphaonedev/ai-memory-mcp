@@ -46,6 +46,7 @@ fn deny_rule() -> Rule {
         enabled: true,
         signature: None,
         attest_level: "unsigned".to_string(),
+        pinned: false,
     }
 }
 

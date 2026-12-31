@@ -199,7 +199,7 @@ impl McpTool for AgentRegisterTool {
         crate::tool_schema::tool_names::MEMORY_AGENT_REGISTER
     }
     fn description() -> &'static str {
-        "Register an agent in the reserved _agents namespace."
+        "Register agent in _agents."
     }
     fn docs() -> &'static str {
         "Register agent (agent_type, capabilities) in _agents. Refreshes last_seen_at; preserves registered_at. agent_id is CLAIMED, not attested — pair with attestation for security boundary."

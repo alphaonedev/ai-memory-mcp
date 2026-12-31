@@ -1,7 +1,8 @@
 # ai-memory — PgBouncer per-module pooler (deploy templates)
 
-v0.8.0 Pillar-4 **4.B** (#1736). Copy-deployable templates that front a
-postgres+AGE **module backbone** with a transaction-mode PgBouncer pooler.
+v0.8.0 Pillar-4 **4.B** (#1736; updated per #4667/#5355). Copy-deployable
+templates that front a postgres+AGE **module backbone** with a session-mode
+PgBouncer pooler.
 This materializes the config-only guidance in
 [`docs/enterprise-deployment.md`](../../docs/enterprise-deployment.md) §5.6 —
 read §5.6 for the full rationale; this directory is the runnable artifact.
@@ -15,11 +16,11 @@ concurrency (that is bounded by the postgres+AGE backbone — see 4.D).
 
 | File | Purpose |
 |---|---|
-| `pgbouncer.ini` | Pooler config. **`pool_mode = transaction` is required**; `max_prepared_statements = 256` (PgBouncer ≥ 1.21) preserves sqlx's prepared statements (Fix #4). Sizing reconciled to `AI_MEMORY_PG_POOL_MAX` (`DEFAULT_MAX_CONNECTIONS = 16`). |
+| `pgbouncer.ini` | Pooler config. **`pool_mode = session` is required** (#4667/#5355); preserves session-scoped `search_path`, `statement_timeout`/`lock_timeout`, named prepared statements, and migration advisory locks. Sizing reconciled to `AI_MEMORY_PG_POOL_MAX`. |
 | `userlist.txt` | Auth template holding the role's **SCRAM-SHA-256** verifier (`pg_authid.rolpassword`). Render from your secret store at deploy (mode 0400); never commit a real credential. `pgbouncer.ini` pins `auth_type = scram-sha-256`: an md5 entry is refused, but the live pooler still accepts a plain-text entry, so the pin does not refuse it. The generator only ever writes the SCRAM verifier and the smoke's verifier check refuses any other row; never store anything but the verifier (guarded). |
 | `role-defaults.sql` | `ALTER ROLE ai_memory SET statement_timeout = '30s'; SET lock_timeout = '5s';` — the session GUCs ai-memory sets in `after_connect` do **not** survive PgBouncer's inter-transaction `DISCARD ALL`, so they must be role defaults. Values quote `DEFAULT_STATEMENT_TIMEOUT_SECS=30` / `DEFAULT_LOCK_TIMEOUT_SECS=5`. |
 | `docker-compose.yml` | postgres+AGE + pgbouncer, wired (clients → `pgbouncer:6432`). |
-| `smoke-test.sh` | Infra test: proves an AGE cypher transaction + the role-default timeouts survive transaction-mode pooling. |
+| `smoke-test.sh` | Infra test: proves an AGE cypher transaction + the role-default timeouts survive session-mode pooling. |
 
 ## Wire ai-memory at the pooler
 
@@ -29,16 +30,16 @@ Point the daemon's store URL at the pooler's port (`6432`), not postgres (`5432`
 AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store-url ai-memory serve
 ```
 
-## Why `pool_mode = transaction` is mandatory
+## Why `pool_mode = session` is mandatory (#4667, #5355)
 
-`session` mode forfeits the fan-in benefit; **`statement` mode is forbidden.**
-The AGE cypher path issues `LOAD 'age'` + `SET LOCAL search_path` + the
-`cypher()` call as multiple statements that **must run on the same backend
-within one transaction**. statement-mode pooling can route each statement to a
-different backend — the `cypher()` call then lands on a backend where
-`search_path`/`LOAD` never ran, breaking graph paths and risking
-partially-applied multi-statement graph writes. transaction mode pins the whole
-transaction to one backend, which is exactly what AGE needs.
+**Both `statement` and `transaction` modes are unsupported** with the current
+PostgreSQL adapter. The adapter sets session-scoped state on connect
+(`set_config('search_path', $1, false)`, `SET statement_timeout`,
+`SET lock_timeout`), caches named `sqlx` prepared statements, and acquires
+session-scoped migration advisory locks (`pg_advisory_lock`). Even with
+`max_prepared_statements > 0`, `transaction` mode drops or leaks non-statement
+session state across multiplexed clients (#4667, #5355). `session` mode pins
+one backend per client session so every session invariant holds losslessly.
 
 ## Validate
 
@@ -81,7 +82,7 @@ recreate each other's containers. Other smokes are found by the stable prefix
 `ai-memory-pgbouncer-` (`docker ps --filter name=ai-memory-pgbouncer-`). The pooler still publishes
 the fixed host port `127.0.0.1:6432`, so a second concurrent run fails closed at the bind
 instead of touching the first. `smoke-test.sh` exit codes: 1 a property failed (AGE round trip,
-`statement_timeout`, or the `[4/4]` `SHOW CONFIG` check of `pool_mode = transaction` and
+`statement_timeout`, or the `[4/4]` `SHOW CONFIG` check of `pool_mode = session` and
 `auth_type = scram-sha-256`), the stack bring-up failed (including that concurrent-run bind failure) or the
 teardown failed, 64 run as root, 65 bad `AI_MEMORY_SMOKE_RUN` (outside `[a-z0-9_-]` or over 64 characters), 73 no SCRAM-SHA-256
 verifier, 74 the pooled URL carries a password (refused; the password only travels as the inherited
@@ -91,7 +92,7 @@ History: an earlier revision of this PR re-stored the smoke role as an md5
 verifier; that downgrade is gone.
 
 The smoke test brings the stack up, runs an AGE cypher MERGE+MATCH **through
-the pooler on 6432** in one transaction (asserting transaction-mode pinning
+the pooler on 6432** in one transaction (asserting session-mode pinning
 holds), confirms the role-default `statement_timeout` is visible through the
 pooler after `DISCARD ALL`, and tears down. Exit 0 = validated.
 

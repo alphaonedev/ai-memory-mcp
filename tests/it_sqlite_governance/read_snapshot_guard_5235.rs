@@ -68,6 +68,7 @@ fn make_rule(id: &str, kind: &str, enabled: bool) -> rules_store::Rule {
         enabled,
         signature: None,
         attest_level: "unsigned".to_string(),
+        pinned: false,
     }
 }
 use anyhow::Result;

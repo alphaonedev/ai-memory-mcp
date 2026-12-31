@@ -24,6 +24,18 @@ use crate::signed_events::{self, SignedEvent};
 /// field (`namespace`, `agent_id`, `timestamp_iso`, `tool_calls`, `metadata`).
 pub const CAPTURE_TURN_V2_DST: &str = "ai-memory/capture-turn/v2";
 
+/// #10843 — closed set of accepted `memory_capture_turn.role` wire values.
+/// Shared by both runtime validation (`prepare_capture_turn_with_options`) and
+/// the MCP JSON Schema inline `enum` (`schema_enum::capture_turn_role`).
+pub const VALID_CAPTURE_TURN_ROLES: [&str; 6] = [
+    crate::recover::parsers::TurnRole::User.as_str(),
+    crate::recover::parsers::TurnRole::Assistant.as_str(),
+    crate::recover::parsers::TurnRole::ToolUse.as_str(),
+    crate::recover::parsers::TurnRole::ToolResult.as_str(),
+    "system",
+    crate::recover::parsers::TurnRole::Other.as_str(),
+];
+
 /// #10830 (`NHI-P1-2`) — optional environment override for `memory_capture_turn`
 /// retention TTL in seconds (`0` disables expiry; unset defaults to
 /// [`DEFAULT_CAPTURE_TURN_TTL_SECS`]).
@@ -202,6 +214,7 @@ pub struct MemoryCaptureTurnRequest {
     /// `tool_result` / `system` / `other`. Drives downstream
     /// memory_kind assignment in the v0.8 decision-detector
     /// classifier.
+    #[schemars(schema_with = "crate::schema_enum::capture_turn_role")]
     pub role: String,
 
     /// Verbatim turn text. The substrate preserves this byte-for-byte;
@@ -314,6 +327,16 @@ pub(super) fn prepare_capture_turn_with_options(
     is_operator: bool,
     is_enrolled: impl Fn(&[u8; 32]) -> bool,
 ) -> Result<crate::models::CaptureTurnWrite, String> {
+    // #10843 — validate `role` against the closed vocabulary before signature
+    // verification or storage writes (covers MCP, HTTP, and CLI surfaces).
+    if !VALID_CAPTURE_TURN_ROLES.contains(&req.role.as_str()) {
+        return Err(format!(
+            "INVALID_INPUT: invalid role {:?}; expected one of: {}",
+            req.role,
+            VALID_CAPTURE_TURN_ROLES.join(", ")
+        ));
+    }
+
     // #1413 — agent_id agreement. A caller-stamped `metadata.agent_id`
     // MUST equal the resolved caller, else an attacker with access to
     // the surface could forge memories attributed to other identities.

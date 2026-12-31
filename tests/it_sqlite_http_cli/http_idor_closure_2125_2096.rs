@@ -563,6 +563,8 @@ fn seed_observation(db_path: &std::path::Path, namespace: &str, title: &str) -> 
         lifecycle_state: LifecycleState::Open,
         valid_from: None,
         valid_until: None,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     ai_memory::db::insert(&conn, &mem).expect("insert observation")
 }

@@ -90,9 +90,7 @@ pub fn list_active_governance_policies(
 /// table. Used by `handle_capabilities` as a proxy for "registered
 /// hooks" — the hook pipeline itself is v0.7 Bucket 0 work.
 pub fn count_subscriptions(conn: &Connection) -> Result<usize> {
-    let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM subscriptions", [], |r| r.get(0))
-        .unwrap_or(0);
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM subscriptions", [], |r| r.get(0))?;
     Ok(usize::try_from(count.max(0)).unwrap_or(0))
 }
 
@@ -416,20 +414,11 @@ pub fn doctor_over_depth_chains(
 ///
 /// Returns `Err` only on hard SQLite failures.
 pub fn doctor_webhook_delivery_totals(conn: &Connection) -> Result<(u64, u64)> {
-    let dispatched: i64 = conn
-        .query_row(
-            "SELECT COALESCE(SUM(dispatch_count), 0) FROM subscriptions",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let failed: i64 = conn
-        .query_row(
-            "SELECT COALESCE(SUM(failure_count), 0) FROM subscriptions",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let (dispatched, failed): (i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(dispatch_count), 0), COALESCE(SUM(failure_count), 0) FROM subscriptions",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     Ok((
         u64::try_from(dispatched.max(0)).unwrap_or(0),
         u64::try_from(failed.max(0)).unwrap_or(0),
@@ -909,15 +898,13 @@ pub fn doctor_reflection_depth_exceeded_count(
     conn: &Connection,
     since_rfc3339: &str,
 ) -> Result<i64> {
-    let n: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM signed_events
-             WHERE event_type = 'reflection.depth_exceeded'
-               AND timestamp >= ?1",
-            params![since_rfc3339],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM signed_events
+         WHERE event_type = 'reflection.depth_exceeded'
+           AND timestamp >= ?1",
+        params![since_rfc3339],
+        |r| r.get(0),
+    )?;
     Ok(n)
 }
 

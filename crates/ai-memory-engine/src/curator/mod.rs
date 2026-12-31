@@ -67,6 +67,8 @@ pub mod decorrelation_probe;
 pub mod issue_8758_tests;
 mod passes;
 pub mod reflection_pass;
+/// #10817 (v1.1.0) — deterministic zero-LLM parked-note review trigger sweep.
+pub mod review_due;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -184,6 +186,28 @@ fn run_once_inner(
     // cap.is_some() && !dry_run). Best-effort: per-namespace errors land
     // in report.errors, never aborting the cycle.
     passes::run_size_gc_pass(conn, &candidates, cfg, &mut report);
+
+    // v1.1.0 (#10817) — zero-LLM proactive parked-note review trigger sweep.
+    // Runs on every cycle regardless of LLM availability.
+    {
+        let db_path = conn
+            .path()
+            .filter(|p| !p.is_empty())
+            .map_or_else(|| PathBuf::from(":memory:"), PathBuf::from);
+        let review_cfg = review_due::ReviewDueSweepConfig {
+            max_per_cycle: cfg.max_ops_per_cycle.max(1),
+            dry_run: cfg.dry_run,
+            ..review_due::ReviewDueSweepConfig::default()
+        };
+        if let Err(e) = review_due::execute_review_due_sweep_sqlite(
+            conn,
+            &db_path,
+            chrono::Utc::now(),
+            &review_cfg,
+        ) {
+            report.errors.push(format!("review_due sweep failed: {e}"));
+        }
+    }
 
     let Some(llm_client) = llm else {
         report.errors.push("no LLM client configured".to_string());

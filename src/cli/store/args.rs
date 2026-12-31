@@ -38,6 +38,9 @@ pub struct StoreArgs {
     /// Explicit expiry timestamp (RFC3339). Overrides tier default.
     #[arg(long)]
     pub expires_at: Option<String>,
+    /// v1.1.0 #10817 — RFC 3339 parked-note proactive review trigger timestamp.
+    #[arg(long)]
+    pub review_due_at: Option<String>,
     /// TTL in seconds. Overrides tier default.
     #[arg(long)]
     pub ttl_secs: Option<i64>,
@@ -126,4 +129,18 @@ pub struct StoreArgs {
     /// Conflicts with `--capability`.
     #[arg(long, conflicts_with = "capability")]
     pub capability_file: Option<std::path::PathBuf>,
+    /// v1.1.0 (`#10838`) — first-class authority origin & sticky taint provenance:
+    /// `operator_directive`, `verified_evidence`, `agent_inference` (default),
+    /// `peer_agent`, or `external_untrusted`.
+    #[arg(long = "authority-origin", value_name = "ORIGIN")]
+    pub authority_origin: Option<String>,
+    /// v1.1.0 (`#10835`) — JSON array of structured falsifier objects
+    /// `[{condition, evidence_kind?, check_uri?, status?, source_ref?}]`.
+    #[arg(long = "falsifiers", value_name = "JSON")]
+    pub falsifiers: Option<String>,
+    /// `#3035` — Conflict strategy when a memory with the same `(title, namespace)`
+    /// already exists: `merge` (default on CLI — upsert), `error` (refuse), or
+    /// `version` (store under the next versioned title).
+    #[arg(long = "on-conflict")]
+    pub on_conflict: Option<String>,
 }

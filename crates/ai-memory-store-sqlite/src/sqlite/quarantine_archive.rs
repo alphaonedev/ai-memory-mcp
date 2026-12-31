@@ -39,18 +39,6 @@ impl SqliteStore {
         .await
     }
 
-    /// v1.0.0 R19/A3 (#1948) — route-OUT dequarantine (delegates to the raw
-    /// [`crate::storage::dequarantine`] primitive).
-    pub(super) async fn dequarantine_impl(&self, id: &str) -> StoreResult<bool> {
-        // Wave-2 B5 — route-OUT dequarantine is a record-plane mutation.
-        let id = id.to_string();
-        self.with_write(move |conn| {
-            let id = id.as_str();
-            db::dequarantine(conn, id).map_err(box_err)
-        })
-        .await
-    }
-
     /// #4208 — evidence-bound route-OUT (see the trait doc).
     pub(super) async fn dequarantine_verified_impl(
         &self,
@@ -883,6 +871,32 @@ impl SqliteStore {
         self.with_write(move |conn| {
             let rows = rows.as_slice();
             archive_migrate_9946::import_archived_sqlite(conn, rows)
+        })
+        .await
+    }
+
+    pub(super) async fn export_archived_links_page_impl(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::store::ArchivedMemoryLinkRow>> {
+        let namespace = namespace.map(str::to_string);
+        self.with_read(move |conn| {
+            let namespace = namespace.as_deref();
+            archive_migrate_9946::export_archived_links_page_sqlite(conn, namespace, limit, offset)
+        })
+        .await
+    }
+
+    pub(super) async fn import_archived_links_impl(
+        &self,
+        rows: &[crate::store::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        let rows = rows.to_vec();
+        self.with_write(move |conn| {
+            let rows = rows.as_slice();
+            archive_migrate_9946::import_archived_links_sqlite(conn, rows)
         })
         .await
     }

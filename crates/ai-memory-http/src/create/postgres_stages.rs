@@ -62,12 +62,48 @@ pub(super) async fn store_and_broadcast_pg(
             );
             let mem_echo = mem.clone();
             let shipped = shipped_embedding(app, &mem.id, embedding);
+            // v1.1.0 CV-B5 (#10765): resolve persisted `memories.sovereign_class`
+            // (when an existing row is being updated) and pass a real
+            // `E1ExportContext` into the quorum broadcast.
+            #[cfg(feature = "sal-postgres")]
+            let (db_class, persisted_explicit) = match app
+                .store
+                .as_any()
+                .downcast_ref::<crate::store::postgres::PostgresStore>(
+            ) {
+                Some(pg) => pg
+                    .memory_sovereign_classification(&mem_echo.id)
+                    .await
+                    .unwrap_or((
+                        ai_memory_core::models::sovereign_class::ClassificationLevel::Restricted,
+                        false,
+                    )),
+                None => (
+                    ai_memory_core::models::sovereign_class::ClassificationLevel::Restricted,
+                    false,
+                ),
+            };
+            #[cfg(not(feature = "sal-postgres"))]
+            let (db_class, persisted_explicit) = (
+                ai_memory_core::models::sovereign_class::ClassificationLevel::Restricted,
+                false,
+            );
+            let owned_e1 =
+                crate::federation::sovereign_gate_e1::build_e1_export_context_if_applicable(
+                    &mem_echo,
+                    &fed.sender_agent_id,
+                    db_class,
+                    persisted_explicit,
+                );
+            let mut peer_buf = Vec::new();
+            let borrowed_e1 = owned_e1.as_ref().map(|o| o.borrow_into(&mut peer_buf));
             let (store_res, quorum_res) = tokio::join!(
                 store_fut,
-                crate::federation::broadcast_store_quorum_with_embedding(
+                crate::federation::broadcast_store_quorum_with_sovereign_context(
                     fed,
                     &mem_echo,
                     shipped.as_ref(),
+                    borrowed_e1.as_ref(),
                 )
             );
             store_res.map(|id| (id, Some(quorum_res)))
@@ -132,7 +168,6 @@ pub(super) async fn enforce_pg_governance(
                 "status": "pending",
                 (field_names::PENDING_ID): pending_id,
                 "namespace": mem.namespace,
-                (field_names::STORAGE_BACKEND): "postgres",
             })),
         )
             .into_response()),

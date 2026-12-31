@@ -151,7 +151,7 @@ pub(super) fn init_banner_hooks_and_reload(
     addr: &str,
     bootstrap: &mut ServeBootstrap,
     tls_reload_slot: TlsReloadSlot,
-) {
+) -> Result<()> {
     // Round-2 F8 + Round-3 F12 — startup banner. Surfaces the effective
     // permissions mode (and the v0.7.0 enforce-default migration warning
     // when the operator has no `[permissions]` block in config) plus the
@@ -233,6 +233,21 @@ pub(super) fn init_banner_hooks_and_reload(
 
     // #8444 r2: the Agent Card URL is configured or daemon-derived, never from headers.
     crate::a2a::init_card_base_url(tls_explicit, addr);
+    // #10813 (v1.1.0, CV-A4 Option B): honor `[a2a].public_agent_card` (default true, false = 404).
+    crate::handlers::a2a::set_public_agent_card_enabled(app_config.effective_public_agent_card());
+    // #10813 (v1.1.0, CV-A2 / CV-A4): wire daemon Ed25519 keypair for live public
+    // Agent Card JWS signing and attestation verifying-key enrollment before the
+    // fail-closed `asi-hard` / cross-org sovereign startup check.
+    if let Some(kp) = bootstrap.app_state.active_keypair.as_ref() {
+        let kid = kp.agent_id.clone();
+        if let Some(sk) = kp.private.clone() {
+            crate::handlers::a2a::set_agent_card_signing_key(kid.clone(), sk);
+        }
+        crate::handlers::a2a::enroll_attestation_verifying_key(kid.clone(), kid, kp.public);
+    }
+    // #10813 (v1.1.0, CV-A2 Option B): fail closed under asi-hard / cross-org sovereign without keys.
+    crate::handlers::a2a::validate_a2a_attestation_startup()
+        .map_err(|e| anyhow::anyhow!("A2A attestation startup refused: {e}"))?;
     crate::write_events::ensure_store_notify_hooks_installed();
     tracing::info!("database: {}", db_path_display(db_path));
 
@@ -330,19 +345,21 @@ pub(super) fn init_banner_hooks_and_reload(
             }
         }));
     }
+    Ok(())
 }
 
-/// Prepared TLS / mTLS listener configuration ready for `axum_server::bind`.
+/// Prepared TLS / mTLS listener configuration with an ALREADY-BOUND TCP socket
+/// ready for `axum_server::from_tcp` (`#3042`).
 pub(super) struct PreparedTlsListener {
     pub(super) tls_config: axum_server::tls_rustls::RustlsConfig,
     pub(super) cert_peer_bindings: Option<std::collections::HashMap<[u8; 32], String>>,
     pub(super) agent_table: Option<Arc<crate::mtls_agent_binding::AgentBindingTable>>,
-    pub(super) socket_addr: std::net::SocketAddr,
+    pub(super) listener: std::net::TcpListener,
 }
 
-/// Load TLS/mTLS rustls config, certificate-to-agent binding table, spawn the
-/// daily managed-certificate renewal task when `material.managed`, and emit
-/// mTLS cert-peer binding boot warnings.
+/// Load TLS/mTLS rustls config, verify cert-peer bindings, bind the TCP
+/// listener FIRST (`#3042`), spawn managed-certificate renewal if active, and
+/// only THEN log `"ai-memory listening on https://{bound_addr}"`.
 pub(super) async fn prepare_tls_listener(
     material: &TlsMaterial,
     host: &str,
@@ -364,33 +381,7 @@ pub(super) async fn prepare_tls_listener(
         tls::load_rustls_config(cert, key).await?
     };
     let agent_table = crate::mtls_agent_binding::boot_from_env(mtls_allowlist).await?;
-    tracing::info!("ai-memory listening on https://{addr}");
     let socket_addr: std::net::SocketAddr = addr.parse()?;
-
-    if material.managed {
-        let reload = tls_config.clone();
-        let host = host.to_string();
-        let renewal_task = tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(
-                    crate::tls_bootstrap::RENEWAL_CHECK_INTERVAL_SECS,
-                ))
-                .await;
-                let key_dir = match crate::identity::keypair::default_key_dir() {
-                    Ok(d) => d,
-                    Err(e) => {
-                        tracing::error!(target: crate::transit_encryption::TRACING_TARGET, error = %e, "#3709: certificate renewal check FAILED (key directory); the listener keeps its current certificate — fix before it expires: {}", crate::transit_encryption::REMEDY_TLS_RENEW);
-                        continue;
-                    }
-                };
-                let _tick = crate::tls_bootstrap::renewal_tick(&reload, &key_dir, &host).await;
-            }
-        });
-        server_aux_tasks_for_run
-            .lock()
-            .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
-            .push(renewal_task);
-    }
 
     let cert_peer_bindings = if mtls_allowlist.is_some() {
         tls::cert_peer_binding_map_from_env()?
@@ -418,12 +409,141 @@ pub(super) async fn prepare_tls_listener(
         let (n, m) = (bindings.len(), tls::cert_peer_binding_mode());
         tracing::info!(bound_fingerprints = n, "{M_SRV_BND} {m:?}");
     }
+
+    // `#3042` — Bind the TCP socket BEFORE spawning background renewal tasks or
+    // logging `"ai-memory listening on https://..."` so an EADDRINUSE / bind
+    // failure never emits a false listening INFO line.
+    let listener = std::net::TcpListener::bind(socket_addr)?;
+    listener.set_nonblocking(true)?;
+    let bound_addr = listener.local_addr()?;
+
+    if material.managed {
+        let reload = tls_config.clone();
+        let host = host.to_string();
+        let renewal_task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(
+                    crate::tls_bootstrap::RENEWAL_CHECK_INTERVAL_SECS,
+                ))
+                .await;
+                let key_dir = match crate::identity::keypair::default_key_dir() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        tracing::error!(target: crate::transit_encryption::TRACING_TARGET, error = %e, "#3709: certificate renewal check FAILED (key directory); the listener keeps its current certificate — fix before it expires: {}", crate::transit_encryption::REMEDY_TLS_RENEW);
+                        continue;
+                    }
+                };
+                let _tick = crate::tls_bootstrap::renewal_tick(&reload, &key_dir, &host).await;
+            }
+        });
+        server_aux_tasks_for_run
+            .lock()
+            .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
+            .push(renewal_task);
+    }
+
+    tracing::info!("ai-memory listening on https://{bound_addr}");
     Ok(PreparedTlsListener {
         tls_config,
         cert_peer_bindings,
         agent_table,
-        socket_addr,
+        listener,
     })
+}
+
+/// `#10813` — bind and spawn the optional Tier 2 A2A gRPC mTLS server
+/// (`A2aGrpcServer` + `serve_grpc_mtls`) using the active PQ-capable
+/// `TlsProfile` (`cnsa2` / `interop` / `classical`) when `[a2a].grpc_bind` or
+/// `AI_MEMORY_A2A_GRPC_BIND` is configured.
+///
+/// Returns `Ok(Some((bound_addr, handle)))` when enabled or `Ok(None)` when
+/// `grpc_bind` is unset.
+///
+/// # Errors
+///
+/// Fails closed if `grpc_bind` is invalid, TLS cert/key/CA material cannot be
+/// loaded, `build_mtls_server_config` rejects the active `TlsProfile`, or the
+/// TCP listener fails to bind.
+#[cfg(feature = "a2a-grpc")]
+pub async fn spawn_a2a_grpc_listener(
+    app_state: crate::handlers::AppState,
+    tls_cert_path: &Path,
+    tls_key_path: &Path,
+    grpc_bind: Option<&str>,
+    grpc_client_ca: Option<&Path>,
+    shutdown: crate::runtime_context::CancellationToken,
+) -> Result<Option<(std::net::SocketAddr, JoinHandle<()>)>> {
+    use anyhow::Context as _;
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let Some(bind_raw) = grpc_bind.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let bind_addr: std::net::SocketAddr = bind_raw
+        .parse()
+        .with_context(|| format!("invalid [a2a].grpc_bind socket address '{bind_raw}'"))?;
+    let server_certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(tls_cert_path)
+        .with_context(|| format!("open A2A gRPC server cert {}", tls_cert_path.display()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .with_context(|| format!("parse A2A gRPC server cert {}", tls_cert_path.display()))?;
+    if server_certs.is_empty() {
+        anyhow::bail!(
+            "A2A gRPC server cert {} contains zero PEM certificates",
+            tls_cert_path.display()
+        );
+    }
+    let server_key = PrivateKeyDer::from_pem_file(tls_key_path)
+        .with_context(|| format!("read A2A gRPC server key {}", tls_key_path.display()))?;
+
+    let ca_path = grpc_client_ca.unwrap_or(tls_cert_path);
+    let mut client_ca_roots = rustls::RootCertStore::empty();
+    let ca_certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(ca_path)
+        .with_context(|| format!("open A2A gRPC client CA {}", ca_path.display()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .with_context(|| format!("parse A2A gRPC client CA {}", ca_path.display()))?;
+    for cert in ca_certs {
+        client_ca_roots
+            .add(cert)
+            .context("add A2A gRPC client CA certificate to root store")?;
+    }
+    if client_ca_roots.is_empty() {
+        anyhow::bail!(
+            "A2A gRPC client CA {} contains zero valid certificates",
+            ca_path.display()
+        );
+    }
+
+    let mtls_cfg = crate::handlers::a2a::grpc::build_mtls_server_config(
+        server_certs,
+        server_key,
+        Arc::new(client_ca_roots),
+    )
+    .context("build A2A gRPC mTLS server config")?;
+    let listener = tokio::net::TcpListener::bind(bind_addr)
+        .await
+        .with_context(|| format!("bind A2A gRPC mTLS listener on {bind_addr}"))?;
+    let local_addr = listener.local_addr()?;
+    let advertised = format!("https://{local_addr}");
+    let service = crate::handlers::a2a::grpc::A2aGrpcServer::new(app_state, true, advertised);
+    tracing::info!(
+        target: "a2a_grpc",
+        addr = %local_addr,
+        "A2A gRPC mTLS listener bound (PQ TLS profile active, #10813)"
+    );
+    let handle = tokio::spawn(async move {
+        if let Err(e) = crate::handlers::a2a::grpc::serve_grpc_mtls(
+            listener,
+            Arc::new(mtls_cfg),
+            service,
+            async move { shutdown.cancelled().await },
+        )
+        .await
+        {
+            tracing::warn!(target: "a2a_grpc", error = %e, "A2A gRPC mTLS server exited with error");
+        }
+    });
+    Ok(Some((local_addr, handle)))
 }
 
 /// Cancel background fanouts/embeds, cooperatively drain periodic tasks before

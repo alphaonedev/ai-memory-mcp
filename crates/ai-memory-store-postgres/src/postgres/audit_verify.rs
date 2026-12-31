@@ -24,11 +24,11 @@ impl PostgresStore {
     /// # Errors
     /// Propagates any pg query error (wrapped in [`StoreError`]) or a
     /// malformed `since` timestamp.
-    pub async fn verify_audit_trail(
-        &self,
-        since: Option<&str>,
+    /// Build the default [`AuditKeyRing`] used by [`Self::verify_audit_trail`]
+    /// and [`Self::pg_emit_reanchor_ceremony`].
+    pub(super) fn resolve_default_audit_keyring(
         audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
-    ) -> StoreResult<ai_memory_security::signed_events::AuditTrailReport> {
+    ) -> StoreResult<ai_memory_security::signed_events::AuditKeyRing> {
         let in_process = ai_memory_security::governance::audit::resolve_daemon_verifying_key();
         let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
             audit_pubkey.or(in_process.as_ref());
@@ -40,14 +40,22 @@ impl PostgresStore {
             )?;
         let operator_verifier =
             ai_memory_security::governance::rules_store::resolve_operator_pubkey();
-        let keyring = ai_memory_security::signed_events::AuditKeyRing::from_env(
+        ai_memory_security::signed_events::AuditKeyRing::from_env(
             daemon_verifier,
             recorder_verifier.as_ref(),
             operator_verifier.as_ref(),
         )
         .map_err(|e| StoreError::IntegrityFailed {
             detail: format!("verify_audit_trail: load audit key ring: {e}"),
-        })?;
+        })
+    }
+
+    pub async fn verify_audit_trail(
+        &self,
+        since: Option<&str>,
+        audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+    ) -> StoreResult<ai_memory_security::signed_events::AuditTrailReport> {
+        let keyring = Self::resolve_default_audit_keyring(audit_pubkey)?;
         self.verify_audit_trail_with_keyring(
             since,
             audit_pubkey,
@@ -63,7 +71,6 @@ impl PostgresStore {
     /// # Errors
     /// Propagates any pg query error (wrapped in [`StoreError`]) or a
     /// malformed `since` timestamp.
-    #[allow(clippy::too_many_lines)]
     pub async fn verify_audit_trail_with_keyring(
         &self,
         since: Option<&str>,
@@ -71,14 +78,6 @@ impl PostgresStore {
         keyring: &ai_memory_security::signed_events::AuditKeyRing,
         chunk_size: i64,
     ) -> StoreResult<ai_memory_security::signed_events::AuditTrailReport> {
-        use ai_memory_security::signed_events::{
-            KeyLookup, SignedEvent, TruncationCheck, ZERO_HASH, canonical_chain_bytes,
-            canonical_chain_bytes_v2,
-        };
-        use sha2::{Digest, Sha256};
-
-        let page_limit = chunk_size.max(1);
-
         // #10830 (`NHI-P1-5`) — execute the entire paginated `signed_events`
         // walk, head read, floor probe, cutoff resolution, and cause scan
         // inside ONE `REPEATABLE READ READ ONLY` snapshot transaction so
@@ -93,6 +92,37 @@ impl PostgresStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("verify_audit_trail.snapshot", e))?;
+        let report = self
+            .verify_audit_trail_in_tx(&mut tx, since, audit_pubkey, keyring, chunk_size, None)
+            .await?;
+        // Read-only snapshot transaction complete; release cleanly.
+        tx.rollback()
+            .await
+            .map_err(|e| to_store_err("verify_audit_trail.end", e))?;
+        Ok(report)
+    }
+
+    /// `#2217` — transaction-scoped core of [`Self::verify_audit_trail_with_keyring`]
+    /// so [`Self::pg_emit_reanchor_ceremony`] executes head-read, anti-downgrade
+    /// check, pre-countersign chain verification, and checkpoint insertion inside
+    /// one atomic PostgreSQL transaction.
+    #[allow(clippy::too_many_lines)]
+    pub(super) async fn verify_audit_trail_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        since: Option<&str>,
+        audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+        keyring: &ai_memory_security::signed_events::AuditKeyRing,
+        chunk_size: i64,
+        pinned_head_sequence: Option<i64>,
+    ) -> StoreResult<ai_memory_security::signed_events::AuditTrailReport> {
+        use ai_memory_security::signed_events::{
+            KeyLookup, SignedEvent, TruncationCheck, ZERO_HASH, canonical_chain_bytes,
+            canonical_chain_bytes_v2,
+        };
+        use sha2::{Digest, Sha256};
+
+        let page_limit = chunk_size.max(1);
 
         // S3-P0-2 (#10830) — reject any NULL or <= 0 sequence rows (parity with
         // SQLite verify_chain).
@@ -101,16 +131,18 @@ impl PostgresStore {
              FROM signed_events \
              WHERE sequence IS NULL OR sequence <= 0",
         )
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|e| to_store_err("verify_audit_trail.invalid_seq", e))?;
 
-        // Chain head (whole table, independent of the window).
-        let head_sequence: i64 =
-            sqlx::query_scalar(ai_memory_security::signed_events::CHAIN_HEAD_SQL)
-                .fetch_one(&mut *tx)
+        // Chain head (either caller-pinned for atomic re-anchor or whole table).
+        let head_sequence: i64 = match pinned_head_sequence {
+            Some(seq) => seq,
+            None => sqlx::query_scalar(ai_memory_security::signed_events::CHAIN_HEAD_SQL)
+                .fetch_one(&mut **tx)
                 .await
-                .map_err(|e| to_store_err("verify_audit_trail.head", e))?;
+                .map_err(|e| to_store_err("verify_audit_trail.head", e))?,
+        };
 
         // v1.0.0 #2955 — this database's genesis-derived identity scopes the
         // SHARED on-host forensic watermark reads below, so a sibling DB sharing
@@ -125,7 +157,7 @@ impl PostgresStore {
         let watermark_db_id: Option<String> = {
             let genesis: Option<(String, String, Vec<u8>)> =
                 sqlx::query_as(ai_memory_security::signed_events::GENESIS_ROW_SQL)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await
                     .map_err(|e| to_store_err("verify_audit_trail.genesis", e))?;
             genesis.map(|(gid, gagent, gpayload)| {
@@ -183,7 +215,7 @@ impl PostgresStore {
                      WHERE sequence IS NOT NULL AND timestamp < $1",
                 )
                 .bind(dt)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("verify_audit_trail.floor", e))?
             }
@@ -214,7 +246,7 @@ impl PostgresStore {
                  FROM signed_events WHERE sequence = $1",
             )
             .bind(floor)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(|e| to_store_err("verify_audit_trail.floor_row", e))?;
             let Some((
@@ -262,7 +294,7 @@ impl PostgresStore {
                      FROM signed_events WHERE sequence = $1",
                 )
                 .bind(floor - 1)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("verify_audit_trail.pre_floor_row", e))?;
                 if let Some((
@@ -312,7 +344,7 @@ impl PostgresStore {
         // cutoff inside the SAME `REPEATABLE READ READ ONLY` snapshot using
         // `keyring` so daemon key rotations preserve pre-cutoff verification.
         let cutoff = legacy_cutoff_10074::resolve_pg_legacy_cutoff_in_tx(
-            &mut tx,
+            tx,
             keyring,
             watermark_db_id.as_deref(),
         )
@@ -342,7 +374,7 @@ impl PostgresStore {
             .bind(cursor_seq)
             .bind(head_sequence)
             .bind(page_limit)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await
             .map_err(|e| to_store_err("verify_audit_trail.walk", e))?;
             let chunk_len = chunk.len();
@@ -426,18 +458,15 @@ impl PostgresStore {
             }
         }
 
-        // Cause-binding coverage scan inside the same REPEATABLE READ snapshot.
+        // Cause-binding coverage scan inside the same transaction.
         let rows_without_cause: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM signed_events WHERE cause_hash IS NULL AND sequence IS NOT NULL",
+            "SELECT COUNT(*) FROM signed_events \
+             WHERE cause_hash IS NULL AND sequence IS NOT NULL AND sequence <= $1",
         )
-        .fetch_one(&mut *tx)
+        .bind(head_sequence)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|e| to_store_err("verify_audit_trail.cause_scan", e))?;
-
-        // Read-only snapshot transaction complete; release cleanly.
-        tx.rollback()
-            .await
-            .map_err(|e| to_store_err("verify_audit_trail.end", e))?;
 
         // S3-P0-2 (#10830) — full `memory_revisions` hash-chain + signature walk
         // (parity with SQLite `verify_revisions_chain`).
@@ -455,7 +484,7 @@ impl PostgresStore {
             )
             .bind(ai_memory_security::governance::audit::WITNESS_CHECKPOINT_NAMESPACE)
             .bind(ai_memory_core::models::ConditionType::AuditHeadWitness.as_str())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(|e| to_store_err("verify_audit_trail.witness", e))?;
             match row_opt {

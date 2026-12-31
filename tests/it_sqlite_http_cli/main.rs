@@ -244,5 +244,18 @@ mod spawn_gate_pins_10176;
 mod swarm_rewind_http_cov_10832;
 #[cfg(feature = "sal")]
 mod tmp_leak_guard_6122;
+#[cfg(feature = "sal")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod v110_cov_cli_and_sqlite;
 #[allow(clippy::doc_markdown, clippy::missing_panics_doc)]
 mod verify_chain_genesis_exit_code_9505;
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod witness_and_compaction_10841_10842;

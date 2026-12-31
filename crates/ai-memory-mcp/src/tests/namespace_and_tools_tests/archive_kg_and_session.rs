@@ -190,6 +190,8 @@ fn handle_kg_invalidate_with_explicit_valid_until() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
     tgt.id = uuid::Uuid::new_v4().to_string();
@@ -324,6 +326,8 @@ fn handle_session_start_happy_returns_memories() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(&conn, &mem).unwrap();
     let req = make_tools_call(

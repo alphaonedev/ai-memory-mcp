@@ -243,6 +243,26 @@ fn handle_update_inner(
     if let Some(v) = valid_until {
         validate::validate_valid_at(v).map_err(|e| e.to_string())?;
     }
+    // v1.1.0 (#10838, #10835) — optional authority_origin + falsifiers patches.
+    let requested_authority_origin = validate::validate_authority_origin_str(
+        params[ai_memory_core::models::field_names::AUTHORITY_ORIGIN].as_str(),
+    )
+    .map_err(|e| e.to_string())?;
+    let is_operator = crate::identity::is_admin_agent(&agent_id);
+    if let Some(req_origin) = requested_authority_origin {
+        crate::models::validate_authority_origin_write(req_origin, is_operator)?;
+    }
+    let requested_falsifiers: Option<Vec<crate::models::Falsifier>> = if let Some(raw) =
+        params.get(ai_memory_core::models::field_names::FALSIFIERS)
+        && !raw.is_null()
+    {
+        let parsed: Vec<crate::models::Falsifier> =
+            serde_json::from_value(raw.clone()).map_err(|e| format!("invalid falsifiers: {e}"))?;
+        validate::validate_falsifiers(&parsed).map_err(|e| e.to_string())?;
+        Some(parsed)
+    } else {
+        None
+    };
 
     let mut metadata = if params["metadata"].is_object() {
         let m = params["metadata"].clone();
@@ -268,6 +288,53 @@ fn handle_update_inner(
     } else {
         None
     };
+
+    // #10817 — optional top-level `review_due_at` patch (or inline metadata validation).
+    // Empty string / JSON null clears `review_due_at` and stale notification markers;
+    // non-empty string is WriteClock-validated and canonicalized into `metadata`.
+    if let Some(raw_due_val) = params.get(crate::models::review_due::META_REVIEW_DUE_AT) {
+        let mut target_meta = if let Some(m) = metadata.take() {
+            m
+        } else {
+            db::get(conn, &resolved_id)
+                .map_err(|e| crate::error_text::mcp_foreign_err("get", e))?
+                .map_or_else(|| serde_json::json!({}), |m| m.metadata)
+        };
+        if raw_due_val.is_null() || raw_due_val.as_str().is_some_and(|s| s.trim().is_empty()) {
+            if let Some(obj) = target_meta.as_object_mut() {
+                obj.remove(crate::models::review_due::META_REVIEW_DUE_AT);
+            }
+            crate::models::review_due::clear_review_notified(&mut target_meta);
+        } else {
+            let raw_str = raw_due_val.as_str().ok_or_else(|| {
+                format!(
+                    "invalid {}: must be an RFC 3339 string or empty to clear",
+                    crate::models::review_due::META_REVIEW_DUE_AT
+                )
+            })?;
+            let canon = crate::models::review_due::validate_review_due_at(raw_str)
+                .map_err(|e| e.to_string())?;
+            if let Some(obj) = target_meta.as_object_mut() {
+                obj.insert(
+                    crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                    serde_json::Value::String(canon),
+                );
+            }
+        }
+        metadata = Some(target_meta);
+    } else if let Some(ref mut m) = metadata
+        && let Some(inline_due) =
+            crate::models::review_due::read_review_due_at_strict(m).map_err(|e| e.to_string())?
+    {
+        let canon = crate::models::review_due::validate_review_due_at(inline_due)
+            .map_err(|e| e.to_string())?;
+        if let Some(obj) = m.as_object_mut() {
+            obj.insert(
+                crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                serde_json::Value::String(canon),
+            );
+        }
+    }
 
     // v0.7.0 H1 (HIGH) — write-gate parity for the mutating `update`
     // verb. Pre-fix, `memory_update` mutated stored rows WITHOUT
@@ -492,7 +559,10 @@ fn handle_update_inner(
                 Ok(delta) => Some((owner, eff_ns, delta)),
                 Err(crate::quotas::QuotaCheckError::Quota(qe)) => return Err(qe.to_string()),
                 Err(crate::quotas::QuotaCheckError::Sql(se)) => {
-                    return Err(format!("quota check failed: {se}"));
+                    return Err(crate::error_text::mcp_foreign_err(
+                        "charge_update_growth",
+                        se,
+                    ));
                 }
             }
         }
@@ -503,7 +573,7 @@ fn handle_update_inner(
     // persist the patch alone (and a refused unit refunds a growth charge
     // for bytes that genuinely never landed).
     let unit = db::in_write_txn(conn, || {
-        let (found, content_changed) = db::update_with_expected_version(
+        let (found, content_changed) = db::update_with_continuity_fields(
             conn,
             &resolved_id,
             title,
@@ -519,6 +589,9 @@ fn handle_update_inner(
             expected_version,
             // v1.0.0 #1834 — opt-in valid_until patch (valid_from immutable).
             valid_until,
+            requested_authority_origin,
+            requested_falsifiers.as_deref(),
+            is_operator,
         )?;
         #[cfg(any(test, feature = "test-support"))]
         crate::recover::in_tx_fault::patched_before_lifecycle(&resolved_id);
@@ -563,8 +636,16 @@ fn handle_update_inner(
             // fails (e.g. a VersionConflict, or #3152 an illegal lifecycle
             // edge that rolled the patch back) so a retry storm cannot
             // slowly inflate the counter.
-            if let Some((ref owner, ref ns, delta)) = quota_charge {
-                let _ = crate::quotas::refund_storage_only(conn, owner, ns, delta);
+            if let Some((ref owner, ref ns, delta)) = quota_charge
+                && let Err(re) = crate::quotas::refund_storage_only(conn, owner, ns, delta)
+            {
+                tracing::warn!(
+                    agent_id = %owner,
+                    namespace = %ns,
+                    delta,
+                    error = %re,
+                    "#9617: MCP update quota storage refund failed on write error"
+                );
             }
             return Err(conflict_or_string(e));
         }
@@ -573,8 +654,16 @@ fn handle_update_inner(
     if !found {
         // FBL-12 — refund on the not-found tail (the row vanished
         // between the charge and the write); the growth never landed.
-        if let Some((ref owner, ref ns, delta)) = quota_charge {
-            let _ = crate::quotas::refund_storage_only(conn, owner, ns, delta);
+        if let Some((ref owner, ref ns, delta)) = quota_charge
+            && let Err(re) = crate::quotas::refund_storage_only(conn, owner, ns, delta)
+        {
+            tracing::warn!(
+                agent_id = %owner,
+                namespace = %ns,
+                delta,
+                error = %re,
+                "#9617: MCP update quota storage refund failed on not-found path"
+            );
         }
         return Err(crate::errors::msg::MEMORY_NOT_FOUND.into());
     }

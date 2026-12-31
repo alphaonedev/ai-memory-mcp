@@ -329,9 +329,9 @@ PW_ASSIGN = re.compile(
 # files the two scripts read with `source` or `.`: `grep -n -E 'source |^\s*\. '` over both prints nothing
 # (0 sourced files), so the six files below are the whole set.
 PINNED_CONTENT = {
-    "infra/pgbouncer/smoke-test.sh": "e5a41b2b2a2dc2166c067a30bdaea370f0991dc0141956647ac4355602db3aa7",
+    "infra/pgbouncer/smoke-test.sh": "37d078075a37161b70dead5fb532fc967072d274d34e4ad36e429acfcf9c5668",
     "infra/pgbouncer/docker-compose.yml": "1959fb75885c25d6fea5029ed23c7619703c66697eb634795f84f0268f913d18",
-    "infra/pgbouncer/pgbouncer.ini": "3aaabe9d6c683f0b6d3e47061d0de9543059283ea195b7a380c22de13c628946",
+    "infra/pgbouncer/pgbouncer.ini": "4a7f2c3f5bbfc07ba142c29bc6c111264c0bce718362c568c43124efceb318e8",
     "infra/pgbouncer/userlist.txt": "c6f9bb4ae05b289be2749dd528075c0dc885a2653578bab9a26c51c59c591e9a",
     "infra/pgbouncer/role-defaults.sql": "1ba2789501d6fbcf245a3cab8cc2811d04f7fb198c10d9edc7e9f8cccc3bac20",
     "infra/pillar4-envelope/measure-envelope.sh": "7a3fdce626d7343ad2369705a26526a105d452b0e8f3c29660c33ea36e111f3b",
@@ -2133,7 +2133,7 @@ G_CONDITIONS = (
     'if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]; then',
     'if [ "${path_count:-0}" -lt 1 ]; then',
     'if [ "$st" != "30s" ]; then',
-    'if [ "$pool_mode" != "transaction" ]; then',
+    'if [ "$pool_mode" != "session" ]; then',
     'if [ "$auth_type" != "scram-sha-256" ]; then',
     'if [ -n "$prev_id" ] && [ -n "$cur_id" ]; then',
     'if [ "$over_p95" = "1" ] || [ "$over_shed" = "1" ]; then',
@@ -3149,7 +3149,7 @@ class PgbouncerSmokeComposeTest(unittest.TestCase):
         self.assertIn("SHOW CONFIG;", text)
         self.assertNotRegex(text.split("[4/4]", 1)[1], r"\|\|\s*true|2>\s*/dev/null")
         code = [ln.strip() for ln in _code_lines(SMOKE)]
-        for var, want in (("pool_mode", "transaction"), ("auth_type", "scram-sha-256")):
+        for var, want in (("pool_mode", "session"), ("auth_type", "scram-sha-256")):
             check = 'if [ "$%s" != "%s" ]; then' % (var, want)
             self.assertIn(check, code, "[4/4] must compare %s" % var)
             tail = code[code.index(check) + 1 : code.index(check) + 4]

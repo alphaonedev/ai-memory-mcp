@@ -125,6 +125,7 @@ pub mod sal_sql_consts;
 pub mod sal_sync_seq;
 pub mod sal_transcript;
 pub mod sal_types;
+pub mod sal_v110;
 pub mod sal_workflows;
 
 #[cfg(feature = "sal")]
@@ -236,6 +237,7 @@ pub type AtomColumnsDto = sal_portability_dto::AtomColumnsDto;
 pub type AtomColumnsApplied = sal_portability_dto::AtomColumnsApplied;
 #[cfg(feature = "sal")]
 pub type ArchivedMemoryRow = sal_portability::dto_pure::ArchivedMemoryRow;
+pub type ArchivedMemoryLinkRow = sal_portability::dto_pure::ArchivedMemoryLinkRow;
 #[cfg(feature = "sal")]
 pub type Transcript = sal_transcript::Transcript;
 #[cfg(feature = "sal")]

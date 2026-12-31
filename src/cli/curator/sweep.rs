@@ -61,6 +61,21 @@ pub(super) async fn run_store_backed_sweep(
         compaction: curator_compaction_config(app_config),
     };
     if args.once {
+        // v1.1.0 (#10817) — deterministic zero-LLM parked-note review sweep.
+        let review_cfg = curator::review_due::ReviewDueSweepConfig {
+            max_per_cycle: args.max_ops.max(1),
+            dry_run: args.dry_run,
+            ..curator::review_due::ReviewDueSweepConfig::default()
+        };
+        if let Err(e) = curator::review_due::execute_review_due_sweep_sal(
+            store.as_ref(),
+            chrono::Utc::now(),
+            &review_cfg,
+        )
+        .await
+        {
+            tracing::warn!("curator SAL review_due sweep failed: {e}");
+        }
         // Consolidation BEFORE reflection (dedup, then reflect over survivors).
         let consolidation = store_backed_consolidation_sweep(
             store.as_ref(),
@@ -113,6 +128,21 @@ pub(super) async fn run_store_backed_sweep(
     );
 
     while !shutdown_flag.load(std::sync::atomic::Ordering::Relaxed) {
+        // v1.1.0 (#10817) — deterministic zero-LLM parked-note review sweep.
+        let review_cfg = curator::review_due::ReviewDueSweepConfig {
+            max_per_cycle: args.max_ops.max(1),
+            dry_run: args.dry_run,
+            ..curator::review_due::ReviewDueSweepConfig::default()
+        };
+        if let Err(e) = curator::review_due::execute_review_due_sweep_sal(
+            store.as_ref(),
+            chrono::Utc::now(),
+            &review_cfg,
+        )
+        .await
+        {
+            tracing::warn!("curator SAL review_due sweep failed: {e}");
+        }
         // Consolidation BEFORE reflection (dedup, then reflect over survivors).
         let consolidation = store_backed_consolidation_sweep(
             store.as_ref(),

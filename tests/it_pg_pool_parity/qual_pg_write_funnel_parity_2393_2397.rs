@@ -342,6 +342,12 @@ const CHILD_MEMORIES_WRITERS: &[(&str, &str, InsertOps, DeleteOps)] = &[
         DeleteOps::NONE,
     ),
     (
+        pg_sub!("resolve_atomic.rs"),
+        "resolve_link_atomic_inner",
+        InsertOps::NONE,
+        DeleteOps::IN_TX_ONCE,
+    ),
+    (
         pg_sub!("store_write.rs"),
         "store_with_embedding_inner",
         InsertOps::BOUND_ONCE,

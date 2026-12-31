@@ -82,9 +82,10 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::LEASES_ID,
         routes::LEASES_RELEASE,
         routes::LEASES_RENEW,
-        // v1.0.0 #8444 - the Agent2Agent standard binding pair (served on postgres).
+        // v1.0.0 #8444 + v1.1.0 #10813 - the Agent2Agent standard binding + SSE stream (served on postgres).
         routes::A2A,
         routes::AGENT_CARD,
+        routes::A2A_STREAM,
         // v1.0.0 #2402 + #10646 G-13b — operator quarantine route-OUT + subtree decontamination.
         routes::ADMIN_QUARANTINE,
         routes::ADMIN_QUARANTINE_ID_RELEASE,
@@ -140,7 +141,9 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::MEMORIES_ID,
         routes::MEMORIES_ID_CORROBORATE,
         routes::MEMORIES_ID_LINEAGE,
+        routes::MEMORIES_ID_PAYLOAD,
         routes::MEMORIES_ID_PROMOTE,
+        routes::MEMORIES_RESOLVE,
         routes::MEMORY_ATOMISE,
         routes::MEMORY_CALIBRATE_CONFIDENCE,
         routes::MEMORY_CHECK_AGENT_ACTION,
@@ -180,6 +183,10 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::SKILL_ID_RETIRE,
         routes::SKILL_LIST,
         routes::SKILL_REGISTER,
+        routes::SKILLS_ID_OUTCOMES,
+        routes::SKILLS_ID_ROLLBACK,
+        routes::SOVEREIGN_AGREEMENTS_VERIFY,
+        routes::SOVEREIGN_ERASE_RECEIPTS_VERIFY,
         routes::STATS,
         routes::SUBSCRIPTIONS,
         routes::SYNC_PUSH,
@@ -250,22 +257,10 @@ const METHODS: [Method; 4] = [Method::GET, Method::POST, Method::PUT, Method::DE
 /// Opening ANY of these requires proving SAL dispatch first (see the
 /// module doc) and updating this list with justification.
 fn expected_fully_501_paths() -> BTreeSet<&'static str> {
-    // `#10830` (`ARCH-03`) — all 5 remaining non-skill routes (`SHARE`,
-    // `MEMORY_CHECK_AGENT_ACTION`, `MEMORY_RULE_LIST`,
-    // `MEMORY_SUBSCRIPTION_DLQ_LIST`, `MEMORY_SUBSCRIPTION_REPLAY`) are now
-    // SAL-backed on PostgreSQL; only the 8 skill routes remain 501.
-    [
-        routes::SKILL_ID,
-        routes::SKILL_ID_COMPOSE,
-        routes::SKILL_ID_EXPORT,
-        routes::SKILL_ID_PROMOTE,
-        routes::SKILL_ID_RESOURCE,
-        routes::SKILL_ID_RETIRE,
-        routes::SKILL_LIST,
-        routes::SKILL_REGISTER,
-    ]
-    .into_iter()
-    .collect()
+    // `#2804` (`#2803`) — all 8 `/api/v1/skill/*` routes are now natively
+    // backed by PostgreSQL v112 `skills` + `skill_resources`. Zero routes
+    // remain fail-closed 501 on PostgreSQL.
+    BTreeSet::new()
 }
 
 /// Authoritative counts pinned 2026-08-09 (Phase-1). Bump in lockstep
@@ -418,9 +413,22 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // HTTP coordination surfaces: ACTIONS_FRONTIER, LEASES, LEASES_RENEW,
 // LEASES_RELEASE, LEASES_ID). Fully-501 drops 13 -> 8 (skills only);
 // total unique paths rises 97 -> 102.
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 94;
-const EXPECTED_FULLY_501_PATHS: usize = 8;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 102;
+// 2026-12-22 (#10816 Track B) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `POST /api/v1/memories/resolve`. Dispatches through `app.store.resolve_link_atomic`
+// (`PostgresStore` impl in `store::postgres::resolve_atomic`), never `app.db.lock()`.
+// 2026-12-22 (#10813, v1.1.0 Wave 2) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `GET /api/v1/a2a/stream` (authenticated SSE push plane over `a2a_delivery_events`).
+// 2026-12-30 (#10765, #10806, v1.1.0 P0-6) — +5 pg-supported / +5 total:
+// mounted `v110_surfaces` HTTP routes (`POST/GET /api/v1/memories/{id}/payload`,
+// `POST /api/v1/skills/{id}/outcomes`, `POST /api/v1/skills/{id}/rollback`,
+// `POST /api/v1/sovereign/agreements/verify`, `POST /api/v1/sovereign/erase-receipts/verify`),
+// all backed by `PostgresStore` / `ServerV110TrustContext`.
+// 2026-12-30 (#2804 / #2803) — +8 pg-supported (all 8 `/api/v1/skill/*`
+// routes ported to PostgreSQL v112 `skills` + `skill_resources`); fully-501
+// drops 8 -> 0; combined unique paths = 109 (109 PG-supported / 0 501).
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 109;
+const EXPECTED_FULLY_501_PATHS: usize = 0;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 109;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -433,8 +441,9 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "ADMIN_QUARANTINE",
     // #10646 (G-02 Wave 2A) — admin-gated HTTP record-stop (+ read-freeze + fleet).
     "ADMIN_RECORD_STOP",
-    // v1.0.0 #8444 - the Agent2Agent standard binding pair.
+    // v1.0.0 #8444 + v1.1.0 #10813 - the Agent2Agent standard binding + SSE stream.
     "A2A",
+    "A2A_STREAM",
     "AGENT_CARD",
     "AGENTS",
     "APPROVALS_STREAM",
@@ -477,6 +486,7 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "LINKS_VERIFY",
     "MEMORIES",
     "MEMORIES_BULK",
+    "MEMORIES_RESOLVE",
     // #3064 family F3 — SAL `calibrate_confidence_report` over the pg
     // `confidence_shadow_observations` table.
     // #3064 family F5 — storage-free tier-locked envelope on both backends.
@@ -510,6 +520,10 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "SESSION_START",
     "SHARE",
     "SIGNALS",
+    "SKILL_LIST",
+    "SKILL_REGISTER",
+    "SOVEREIGN_AGREEMENTS_VERIFY",
+    "SOVEREIGN_ERASE_RECEIPTS_VERIFY",
     "STATS",
     "SUBSCRIPTIONS",
     "SYNC_PUSH",
@@ -538,10 +552,15 @@ const EXPECTED_ALLOWLIST_HELPERS: &[&str] = &[
     "memory_corroborate_path",
     "memory_id_path",
     "memory_lineage_path",
+    "memory_payload_path",
     "memory_promote_path",
+    "skills_outcomes_path",
+    "skills_rollback_path",
     "namespace_standard_delete_path",
     "namespace_standard_post_path",
     "pending_decide_path",
+    "skill_id_path",
+    "skill_id_sub_path",
 ];
 
 /// Extract the body of `postgres_endpoint_supported` from the on-disk
@@ -773,8 +792,8 @@ fn already_open_sal_route_1111_routes_stay_supported() {
         &Method::GET,
         "/api/v1/leases/act-1"
     ));
-    // Skill routes remain fail-closed (no PG skills table).
-    assert!(!postgres_endpoint_supported(
+    // #2804 — Skill routes are now natively supported on PostgreSQL.
+    assert!(postgres_endpoint_supported(
         &Method::GET,
         routes::SKILL_LIST
     ));

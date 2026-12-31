@@ -312,6 +312,24 @@ pub(super) fn apply_inbound_memories(
         // `cap_non_operator_writes` for non-operator inbound authors.
         let inbound_is_admin = crate::handlers::admin_role::is_admin_caller(app, &attribute_agent)
             || crate::identity::is_admin_agent(&attribute_agent);
+        // v1.1.0 (#10838) — fail-closed federation check AFTER attribution and
+        // cryptographic write attestation: an inbound `OperatorDirective` must
+        // be BOTH attributed to an admin AND cryptographically write-attested
+        // (`row_is_agent_attested`). Never trust raw wire `metadata.agent_id`.
+        if to_insert.authority_origin == crate::models::AuthorityOrigin::OperatorDirective
+            && (!inbound_is_admin || !row_is_agent_attested(&to_insert))
+        {
+            const M_PMM_OP_DIR: &str = "sync_push (sqlite): refusing unattested or non-operator OperatorDirective claim (#10838)";
+            tracing::warn!(
+                target: ATTESTATION_TRACE_TARGET,
+                memory_id = %to_insert.id,
+                author = %attribute_agent,
+                attested = row_is_agent_attested(&to_insert),
+                "{M_PMM_OP_DIR}"
+            );
+            skipped += 1;
+            continue;
+        }
         crate::federation::inbound_attest::apply_inbound_corroboration_caps(
             &mut to_insert,
             &attribute_agent,
@@ -632,14 +650,22 @@ pub(super) fn apply_inbound_memories(
                 // zero so a buggy double-refund cannot poison the row.
                 // #1156 — refund on the same `(agent_id, namespace)`
                 // row the check_and_record above incremented.
-                let _ = crate::quotas::refund_op(
+                if let Err(re) = crate::quotas::refund_op(
                     conn,
                     &attribute_agent,
                     &mem.namespace,
                     crate::quotas::QuotaOp::Memory {
                         bytes: bytes_estimate,
                     },
-                );
+                ) {
+                    tracing::warn!(
+                        agent_id = %attribute_agent,
+                        namespace = %mem.namespace,
+                        delta = bytes_estimate,
+                        error = %re,
+                        "#9617: quota memory refund failed on sync_push merge_inbound error"
+                    );
+                }
                 tracing::warn!("sync_push: merge_inbound failed for {}: {e}", mem.id);
                 skipped += 1;
             }

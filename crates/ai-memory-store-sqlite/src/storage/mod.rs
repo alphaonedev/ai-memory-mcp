@@ -52,11 +52,18 @@ use crate::models::{
 pub mod cli_queries;
 pub mod cost_sqlite;
 pub mod cycle_check;
+mod doctor_supersession_10816;
+pub use doctor_supersession_10816::{
+    SupersessionDriftRow, count_supersession_drift, list_supersession_drift_sample,
+};
 pub mod egress_audit;
 mod error;
 pub mod execute_owner_8577;
 pub mod quotas_sqlite;
-pub use error::{LINK_CYCLE_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX, LinkEnd, StorageError};
+pub use error::{
+    LINK_CYCLE_ERR_PREFIX, LINK_FORWARD_TIMESTAMP_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX,
+    LinkEnd, StorageError,
+};
 
 // ---------------------------------------------------------------------------
 // v0.7.0 L1-6 Deliverable E — governance pre-write hook (issue #691)
@@ -169,11 +176,12 @@ mod fold_accesses; // #10646 G-06 (#3930) per-distinct-reader fold + TTL cap (qu
 // #9147 / #9149 / #9150 — the receiver lifecycle merge barrier + the
 // archive-purging federated deletion (qual_10 split).
 mod merge_barrier_9147;
+pub(crate) use merge_barrier_9147::dequarantine;
 pub use merge_barrier_9147::{
     InboundMergeOutcome, MERGE_BARRIER_TRACE_TARGET, ReceiverMergeBarrier,
-    barrier_yields_to_verified_release, cross_id_verified_slot_holder, dequarantine,
-    federated_delete, insert_if_newer, is_cross_id_yield_holder, receiver_merge_barrier,
-    trace_merge_barrier_drop, verified_release_candidate,
+    barrier_yields_to_verified_release, cross_id_verified_slot_holder, federated_delete,
+    insert_if_newer, is_cross_id_yield_holder, receiver_merge_barrier, trace_merge_barrier_drop,
+    verified_release_candidate,
 };
 // #4206 — the title-slot pre-merge archive snapshot helpers (qual_10 split).
 mod consolidate_dest;
@@ -224,6 +232,8 @@ pub use approval_depth::{
     ApprovalDepthLevel, ApprovalDepthLevelState, ApprovalDepthWalk, approval_depth_level_decision,
     approval_depth_level_state, resolve_require_approval_above_depth,
 };
+/// #10813 (v1.1.0, CV-A3) - content-free A2A SSE delivery event log (v110).
+pub mod a2a_delivery_events;
 /// #8444 - durable Agent2Agent Task rows (SQLite SSOT; postgres twin in the store).
 pub mod a2a_tasks;
 /// #8341 - the `_agents` public-key projection every write funnel carries (v102).
@@ -264,6 +274,8 @@ pub mod spawn_audit;
 /// L3 SQLite record-stop actuation for swarm circuit-breaker trips (#10646 / #10749).
 pub mod swarm_guard_stop;
 // #4025 — federated approval committed only after its effect landed.
+pub mod continuity_core_v110;
+pub mod cv_b2_b5_b6;
 mod pending_approve_execute_4025;
 pub mod pending_decision_sig_8542;
 pub use pending_approve_execute_4025::{
@@ -532,7 +544,11 @@ mod pending_actions;
 mod pending_execute;
 mod proactive_conflict;
 mod recall;
+mod recall_corrections;
 mod recall_hybrid;
+pub use recall_corrections::{
+    batch_recall_correction_annotations, close_superseded_memory, recall_retracted_or_superseded,
+};
 mod recall_hybrid_stages;
 mod recall_hybrid_telemetry;
 mod row_decode;
@@ -688,7 +704,7 @@ pub use lineage_rewind::{
 use lineage_rewind::{ContaminateOutcome, SELECT_LIFECYCLE_META_BY_ID_SQL, contaminate_row};
 pub use lineage_rewind::{
     SWARM_REWIND_MARKER_KEY, SWARM_REWIND_ROUTINES_FROZEN_KEY, SWARM_REWIND_TARGET_KIND_KEY,
-    stamp_contaminated_descendants_as, swarm_rewind_audit_payload,
+    stamp_contaminated_descendants_as, stamp_contaminated_ids_as, swarm_rewind_audit_payload,
 };
 // Phase 3A transitional shim until 3A-1a/3A-1b rewire callers to `crate::store::sal_workflows`.
 #[cfg(feature = "sal-postgres")]
@@ -699,7 +715,7 @@ pub use link_validate::{StoredMemoryCid, read_memory_cid, read_memory_cid_presen
 pub use links::{
     LinkClaimWindow, LinkVerifyRecord, create_link, create_link_inbound, create_link_signed,
     create_link_signed_with_window, delete_link, get_link_for_verify, get_links,
-    resolve_link_atomic, strongest_attest_level_for_source,
+    resolve_link_atomic, resolve_link_atomic_signed, strongest_attest_level_for_source,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use list_search::hierarchy_cache_clear_for_tests;
@@ -707,15 +723,15 @@ pub use list_search::hierarchy_in_clause;
 use list_search::{EFFECTIVE_CONFIDENCE_SQL, created_at_instant_window};
 pub use list_search::{HIERARCHY_CACHE_MAX, hierarchy_cache, memories_by_kind};
 pub use list_search::{
-    build_list_query, list, list_by_source_uri, list_filtered, proximity_boost, search,
-    search_with_source_uri,
+    build_list_query, build_list_query_with_review_due, list, list_by_source_uri, list_filtered,
+    list_with_review_due_before, proximity_boost, search, search_with_source_uri,
 };
 pub use namespace_standards::auto_detect_parent;
 pub use namespace_standards::build_namespace_governance_chain;
 pub use namespace_standards::{
-    build_namespace_chain, clear_namespace_standard, get_namespace_meta_entry,
-    get_namespace_parent, get_namespace_standard, namespace_standard_binding,
-    set_namespace_standard,
+    NamespaceStandardRow, build_namespace_chain, clear_namespace_standard,
+    get_namespace_meta_entry, get_namespace_parent, get_namespace_standard,
+    get_namespace_standard_state, namespace_standard_binding, set_namespace_standard,
 };
 pub use pending_actions::{
     ApproveOutcome, ApprovePrecondition, ApproveSurface, ApproverEligibility, RejectOutcome,
@@ -764,11 +780,11 @@ pub use row_decode::{ENV_STRICT_DECRYPT_READS, insert, strict_decrypt_reads_enab
 pub use row_decode::{
     EnvelopeColumn, extract_kind_provenance, extract_mentioned_entity_id,
     malformed_envelope_detail, memory_agent_id, read_envelope_column, row_to_memory,
-    row_to_memory_scan, seal_content_guarded,
+    row_to_memory_scan, seal_content_guarded, seal_content_guarded_bound,
 };
 use row_decode::{
-    memory_row_columns, metadata_agent_id_slot, reconcile_envelope_owner, seal_content_for_upsert,
-    undecryptable_row_error,
+    extract_review_due_at, memory_row_columns, metadata_agent_id_slot, reconcile_envelope_owner,
+    seal_content_for_upsert, undecryptable_row_error,
 };
 pub use sync_health::{
     SYNC_STATE_NO_PULL_CURSOR, checkpoint, fts_integrity_check, fts_probe, health_check,
@@ -803,7 +819,7 @@ pub use update_delete::sever_namespace_standards;
 pub use update_delete::{
     SupersedeResult, archive_memory, canonical_contradiction_pair, conserve_contradiction, delete,
     reverse_conserve_contradiction, update, update_with_archive_on_supersede,
-    update_with_expected_version,
+    update_with_continuity_fields, update_with_expected_version,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use visibility::emit_why_trace_signal;

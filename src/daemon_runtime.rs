@@ -64,8 +64,12 @@ pub mod enterprise_posture;
 mod governance_hooks;
 #[path = "daemon_runtime_maintenance_tick_10009.rs"]
 mod maintenance_tick_10009;
+#[cfg(feature = "sal")]
+pub use maintenance_tick_10009::run_pg_review_due_sweep_tick;
 mod security_gates;
 mod serve;
+#[cfg(feature = "a2a-grpc")]
+pub use serve::spawn_a2a_grpc_listener;
 pub use serve::{TlsReloadTarget, reload_tls_config_target};
 mod serve_entry;
 mod store_binding;
@@ -583,6 +587,7 @@ const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
         | Command::Completions(_)
         | Command::Man
         | Command::Keys(_)
+        | Command::Init(_)
         | Command::Tls(_)
         | Command::Capability(_)
         | Command::Deref(_)
@@ -620,7 +625,12 @@ const fn needs_cli_sqlite_row_attest_arm(cmd: &Command) -> bool {
         | Command::ReflectionOrigin(_)
         | Command::QuotaStatus(_)
         | Command::Cost(_)
+        | Command::Witness(_)
+        | Command::A2a(_)
         | Command::Features => false,
+        // H-7: mutating `ai-memory re-seal` updates `memories`/`archived_memories`
+        // and MUST arm SQLite row_attestations when `!dry_run`.
+        Command::ReSeal(a) => !a.dry_run,
         #[cfg(feature = "sal")]
         Command::Migrate(_) | Command::SchemaInit(_) => false,
         #[cfg(feature = "bench-cli")]
@@ -665,8 +675,13 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         Command::Restore(a) => a.store_url.as_deref(),
         Command::Keys(a) => a.store_url.as_deref(),
         Command::Cost(a) => a.store_url.as_deref(),
+        Command::ReSeal(a) => a.store_url.as_deref(),
         Command::VerifyAuditTrail(a) => a.store_url.as_deref(),
         Command::VerifySignedEventsChain(a) => a.store_url.as_deref(),
+        Command::Witness(a) => match &a.action {
+            crate::cli::witness::WitnessAction::Push(p) => p.store_url.as_deref(),
+            crate::cli::witness::WitnessAction::Verify(v) => v.store_url.as_deref(),
+        },
         Command::Audit(a) => match &a.action {
             crate::cli::audit::AuditAction::VerifyRows(v) => v.store_url.as_deref(),
             crate::cli::audit::AuditAction::BootstrapNode(b) => b.store_url.as_deref(),
@@ -780,6 +795,7 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         | Command::SubscriptionReplay(_)
         | Command::SubscriptionDlqList(_)
         | Command::Notify(_)
+        | Command::A2a(_)
         | Command::CaptureTurn(_)
         | Command::Inbox(_)
         | Command::IngestMultistep(_)
@@ -790,6 +806,7 @@ fn command_explicit_pg_store_url(cmd: &Command) -> bool {
         | Command::DependentsOfInvalidated(_)
         | Command::ReflectionOrigin(_)
         | Command::QuotaStatus(_)
+        | Command::Init(_)
         | Command::Features => None,
         #[cfg(feature = "bench-cli")]
         Command::Bench(_) => None,
@@ -847,6 +864,8 @@ use std::path::Path;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(feature = "sal")]
+pub(crate) use store_factory::resolve_configured_embedding_dim_value;
 #[cfg(all(test, feature = "sal"))]
 use store_factory::{Edi, build_store_handle, resolve_configured_embedding_dim};
 #[cfg(test)]
@@ -1139,5 +1158,33 @@ mod command_explicit_pg_store_url_10830_tests {
             action: Some(crate::cli::agents::AgentsAction::List),
         });
         assert!(!command_explicit_pg_store_url(&list_agents));
+    }
+
+    #[test]
+    fn reseal_arms_cli_sqlite_row_attest_when_not_dry_run_h7() {
+        let mutating = Command::ReSeal(crate::cli::reseal::ReSealArgs {
+            target_version: "v3".to_string(),
+            agent_id: None,
+            key_dir: None,
+            store_url: None,
+            dry_run: false,
+            json: false,
+        });
+        assert!(
+            needs_cli_sqlite_row_attest_arm(&mutating),
+            "H-7: mutating re-seal must arm SQLite row_attestations"
+        );
+        let dry = Command::ReSeal(crate::cli::reseal::ReSealArgs {
+            target_version: "v3".to_string(),
+            agent_id: None,
+            key_dir: None,
+            store_url: None,
+            dry_run: true,
+            json: false,
+        });
+        assert!(
+            !needs_cli_sqlite_row_attest_arm(&dry),
+            "H-7: dry-run re-seal must remain read-only without arming"
+        );
     }
 }

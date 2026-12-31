@@ -214,6 +214,9 @@ fn invalid_source_uri_rejected_by_validator() {
         valid_until: None,
         agent_id: None,
         lifecycle_state: None,
+        authority_origin: None,
+        falsifiers: None,
+        review_due_at: None,
     };
     let via_update = validate::validate_update(&bad_update);
     assert!(

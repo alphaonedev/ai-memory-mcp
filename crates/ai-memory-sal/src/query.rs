@@ -147,6 +147,9 @@ pub struct Filter {
     /// DISTINCT from `since`/`until` (which bound `created_at`). `None` = no
     /// valid-time filter.
     pub valid_at: Option<String>,
+    /// v1.1.0 #10817 — filter live memories whose indexed `memories.review_due_at`
+    /// is present and `<= review_due_before` (canonical RFC 3339 UTC).
+    pub review_due_before: Option<String>,
     pub limit: usize,
     /// v1.0.0 #1876 — OFFSET for paged listing over a STABLE-ordered source.
     /// Both adapters order by `priority DESC, updated_at DESC, id ASC` (a

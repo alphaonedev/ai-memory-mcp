@@ -152,7 +152,7 @@ fn tls_test_pki_pem() -> &'static (String, String, String) {
 
 async fn spawn_tls_mock(app: Router) -> String {
     use std::io::Write as _;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let (_ca_pem, leaf_pem, leaf_key_pem) = tls_test_pki_pem();
     #[cfg(unix)]
     let dir = {
@@ -358,6 +358,8 @@ fn catchup_memory(title: &str, updated_at: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

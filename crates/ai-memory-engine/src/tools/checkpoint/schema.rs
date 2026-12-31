@@ -38,6 +38,13 @@ pub struct CheckpointCreateRequest {
     /// Arbitrary JSON metadata. Defaults to `{}`.
     #[serde(default)]
     pub metadata: Value,
+
+    /// Optional lossless chat-compaction snapshot payload (`#10842`). When set,
+    /// creates an immediately-resolved, Ed25519-signed compaction snapshot
+    /// anchor (`anchor_id`) capturing `session_id`, `exact_ids`, `paths`,
+    /// `decisions`, `approvals`, `active_limits`, and `open_obligations`.
+    #[serde(default)]
+    pub compaction_snapshot: Option<Value>,
 }
 
 /// v0.8.0 Pillar 1 (#1709) — request body for `memory_checkpoint_resolve`.
@@ -112,10 +119,10 @@ impl McpTool for CheckpointCreateTool {
         crate::tool_schema::tool_names::MEMORY_CHECKPOINT_CREATE
     }
     fn description() -> &'static str {
-        "Create a pending attested-checkpoint coordination gate (#1709)."
+        "Create checkpoint or anchor."
     }
     fn docs() -> &'static str {
-        "Pillar 1 (#1709): create a checkpoint in the pending state, gated on an external condition."
+        "Pillar 1 (#1709): create a pending checkpoint gated on an external condition. With compaction_snapshot (#10842), creates a signed lossless chat-compaction anchor (anchor_id) with memory digests and signed_events head."
     }
     fn input_schema() -> Value {
         crate::tool_schema::input_schema_for::<CheckpointCreateRequest>()
@@ -134,7 +141,7 @@ impl McpTool for CheckpointResolveTool {
         crate::tool_schema::tool_names::MEMORY_CHECKPOINT_RESOLVE
     }
     fn description() -> &'static str {
-        "Resolve a checkpoint (resolved/rejected), Ed25519-attested when signing (#1709)."
+        "Resolve checkpoint (attested)."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): resolve a checkpoint; the resolution self-signs when a signing keypair is available."
@@ -156,7 +163,7 @@ impl McpTool for CheckpointQueryTool {
         crate::tool_schema::tool_names::MEMORY_CHECKPOINT_QUERY
     }
     fn description() -> &'static str {
-        "Query checkpoints by namespace/condition_type/state, newest-first (#1709)."
+        "Query checkpoints; newest-first by namespace/state."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): list a namespace's checkpoints, optionally narrowed by condition_type and state."
@@ -178,7 +185,7 @@ impl McpTool for CheckpointVerifyTool {
         crate::tool_schema::tool_names::MEMORY_CHECKPOINT_VERIFY
     }
     fn description() -> &'static str {
-        "Fetch a checkpoint by id and verify its attested resolution (#1709)."
+        "Verify checkpoint resolution."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): fetch a checkpoint and verify its Ed25519 attested-resolution signature."

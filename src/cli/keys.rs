@@ -41,6 +41,10 @@ pub enum KeysAction {
         /// it. Refused when a recovery key is already enrolled.
         #[arg(long, value_name = "FILE")]
         recovery_key_out: Option<PathBuf>,
+        /// v1.1.0 (#10837) — also bootstrap the operator Ed25519 signing
+        /// keypair (`operator.key` 0600 + `operator.key.pub` 0644) if absent.
+        #[arg(long)]
+        with_operator: bool,
     },
     /// #3717 — the posture of every key role for the resolved agent id: the
     /// typed state per role, what is missing and the command that fixes it.
@@ -108,7 +112,19 @@ pub fn run(
             host,
             dry_run,
             recovery_key_out,
+            with_operator,
         } => {
+            if with_operator && !dry_run {
+                let op = crate::cli::init::ensure_operator_keypair(&dir)?;
+                out.human_line(
+                    json,
+                    format_args!(
+                        "operator key: {} (minted={})",
+                        op.key_path.display(),
+                        op.minted
+                    ),
+                )?;
+            }
             return run_init(
                 &dir,
                 crate::keys::roles::PlanOptions {

@@ -94,6 +94,21 @@ pub(crate) use crate::errors::auth_messages::{
     API_KEY_REFUSED_ERROR, IDENTITY_BINDING_MISMATCH_ERROR,
 };
 
+/// `#8871` — Validate an HTTP pagination `offset` query parameter against the
+/// signed SQLite/PostgreSQL `i64::MAX` ceiling, returning `400 Bad Request`
+/// instead of a 500 `ToSqlConversionFailure`, silent wrap-to-0, or overflow.
+pub(crate) fn validate_offset(offset: Option<usize>) -> Result<usize, axum::response::Response> {
+    let value = offset.unwrap_or(0);
+    if i64::try_from(value).is_err() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "offset out of range"})),
+        )
+            .into_response());
+    }
+    Ok(value)
+}
+
 pub(crate) fn quota_exceeded_response(qe: &crate::quotas::QuotaError) -> axum::response::Response {
     (
         StatusCode::TOO_MANY_REQUESTS,

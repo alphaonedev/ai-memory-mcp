@@ -434,3 +434,85 @@ impl fmt::Display for FrameError {
 }
 
 impl std::error::Error for FrameError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_error_codes_kinds_and_frame_errors_exhaustive_cov() {
+        for code in ErrorCode::ALL {
+            let num = code.as_u16();
+            assert_eq!(ErrorCode::from_wire(num), Some(code));
+            assert_eq!(code.to_string(), num.to_string());
+            assert_eq!(
+                ErrorCode::wire_is_session_fatal(num),
+                code.is_session_fatal()
+            );
+        }
+        assert_eq!(ErrorCode::from_wire(599), None);
+        assert!(ErrorCode::wire_is_session_fatal(599));
+
+        for k in 1u8..=10u8 {
+            let kind = Kind::from_u8(k).expect("known kind");
+            assert_eq!(kind.as_u8(), k);
+            assert!(kind.max_payload_bytes() > 0);
+            assert_eq!(kind.to_string(), kind.name());
+        }
+        for r in RESERVED_PAYLOAD_KINDS {
+            assert_eq!(Kind::from_u8(r), Err(FrameError::ReservedPayloadKind(r)));
+        }
+        assert_eq!(Kind::from_u8(99), Err(FrameError::UnknownKind(99)));
+
+        let errs = [
+            (FrameError::TooShort { got: 3 }, ErrorCode::Malformed),
+            (FrameError::BadMagic, ErrorCode::Malformed),
+            (FrameError::UnsupportedVersion(9), ErrorCode::Malformed),
+            (FrameError::ReservedPayloadKind(11), ErrorCode::Malformed),
+            (FrameError::UnknownKind(99), ErrorCode::Malformed),
+            (FrameError::NonZeroReserved, ErrorCode::Malformed),
+            (
+                FrameError::BadId {
+                    field: "from",
+                    len: 0,
+                },
+                ErrorCode::Malformed,
+            ),
+            (FrameError::NonUtf8Id { field: "to" }, ErrorCode::Malformed),
+            (
+                FrameError::ControlCharacter { field: "topic" },
+                ErrorCode::Malformed,
+            ),
+            (
+                FrameError::PayloadTooLarge {
+                    kind: Kind::Wake,
+                    len: 9999,
+                    max: 100,
+                },
+                ErrorCode::TooLarge,
+            ),
+            (
+                FrameError::LengthMismatch {
+                    declared: 10,
+                    actual: 5,
+                },
+                ErrorCode::Malformed,
+            ),
+            (
+                FrameError::FrameTooLarge { len: 99999 },
+                ErrorCode::TooLarge,
+            ),
+            (
+                FrameError::DelegationTooLarge { len: 99999 },
+                ErrorCode::TooLarge,
+            ),
+            (FrameError::MetaTooLarge { len: 99999 }, ErrorCode::TooLarge),
+            (FrameError::MetaTruncated, ErrorCode::Malformed),
+            (FrameError::BadTopics, ErrorCode::Malformed),
+        ];
+        for (err, expected_code) in errs {
+            assert_eq!(err.wire_code(), expected_code);
+            assert!(!err.to_string().is_empty());
+        }
+    }
+}

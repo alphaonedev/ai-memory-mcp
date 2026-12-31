@@ -471,3 +471,271 @@ pub const REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED: &str = "PostgreSQL armed-store g
 /// Refusal when `reown` targets a PostgreSQL store with armed `#10040` row attestations (#10801).
 pub const REFUSE_PG_REOWN_ARMED_UNSUPPORTED: &str =
     "PostgreSQL armed-store reown is not yet supported (no PG row-attestation signing arm; #10801)";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::keypair::encode_public_base64;
+    use crate::identity::lineage::{
+        CustodyClass, LineageReason, ZERO_PREV_HASH, verify_lineage_with_recovery,
+    };
+
+    fn signing_key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn genesis_record(agent_id: &str, sk: &SigningKey, not_before: &str) -> LineageRecord {
+        let pk_b64 = encode_public_base64(&sk.verifying_key());
+        LineageRecord {
+            agent_id: agent_id.to_string(),
+            epoch: 0,
+            reason: LineageReason::Genesis,
+            predecessor_pubkey_b64: pk_b64.clone(),
+            successor_pubkey_b64: pk_b64,
+            recovery_pubkey_b64: None,
+            not_before: not_before.to_string(),
+            prev_record_hash: ZERO_PREV_HASH.to_vec(),
+            custody_class: CustodyClass::SoftwareFile,
+            suspected_compromise_from_seq: None,
+            guardian_set_id: None,
+            recovery_threshold: None,
+            suite_id: 0,
+        }
+    }
+
+    #[test]
+    fn resolve_committed_quorum_refuses_unset_threshold_and_accepts_explicit() {
+        let sk = signing_key(1);
+        use ed25519_dalek::Signer as _;
+        let genesis = genesis_record("ai:cov-attest", &sk, "2026-01-01T00:00:00Z");
+        let sig = sk
+            .sign(&genesis.signing_input().expect("signing_input"))
+            .to_bytes()
+            .to_vec();
+        let genesis_hash = genesis
+            .witness_payload_hash()
+            .expect("genesis witness hash")
+            .to_vec();
+        let bound_b64 = genesis.successor_pubkey_b64.clone();
+        let verified = verify_lineage_with_recovery(
+            &[(genesis, sig)],
+            &[genesis_hash],
+            Some(&bound_b64),
+            None,
+        )
+        .expect("verify genesis");
+
+        let g_sk = signing_key(2);
+        let unset_policy = RecoveryPolicy {
+            guardians: vec![g_sk.verifying_key()],
+            threshold: None,
+        };
+        let err = resolve_committed_quorum(&verified, &unset_policy)
+            .expect_err("unset threshold must fail closed");
+        assert!(
+            err.to_string()
+                .contains("AI_MEMORY_RECOVERY_THRESHOLD is unset")
+        );
+
+        let set_policy = RecoveryPolicy {
+            guardians: vec![g_sk.verifying_key()],
+            threshold: Some(1),
+        };
+        let (gid, thr) =
+            resolve_committed_quorum(&verified, &set_policy).expect("explicit threshold succeeds");
+        assert_eq!(gid, set_policy.guardian_set_id());
+        assert_eq!(thr, 1);
+    }
+
+    #[test]
+    fn validate_lineage_record_against_head_covers_all_failure_branches() {
+        let sk0 = signing_key(10);
+        let sk1 = signing_key(11);
+        let head = genesis_record("ai:chain", &sk0, "2026-01-02T00:00:00Z");
+        assert!(validate_lineage_record_against_head("ai:chain", &head, None).is_ok());
+
+        // Invalid not_before timestamp
+        let mut bad_ts = head.clone();
+        bad_ts.not_before = "not-rfc3339".to_string();
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &bad_ts, None)
+                .expect_err("bad not_before")
+                .contains("invalid lineage not_before")
+        );
+
+        // Genesis with non-zero epoch
+        let mut bad_epoch = head.clone();
+        bad_epoch.epoch = 1;
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &bad_epoch, None)
+                .expect_err("bad genesis epoch")
+                .contains("epoch 0")
+        );
+
+        // Genesis with non-zero prev_record_hash
+        let mut bad_prev = head.clone();
+        bad_prev.prev_record_hash = vec![9u8; 32];
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &bad_prev, None)
+                .expect_err("bad prev hash")
+                .contains("ZERO_PREV_HASH")
+        );
+
+        // Genesis with invalid predecessor / successor base64 pubkeys
+        let mut bad_pred_pk = head.clone();
+        bad_pred_pk.predecessor_pubkey_b64 = "!!!not-base64!!!".to_string();
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &bad_pred_pk, None)
+                .expect_err("bad pred pk")
+                .contains("invalid genesis predecessor pubkey")
+        );
+        let mut bad_succ_pk = head.clone();
+        bad_succ_pk.successor_pubkey_b64 = "!!!not-base64!!!".to_string();
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &bad_succ_pk, None)
+                .expect_err("bad succ pk")
+                .contains("invalid genesis successor pubkey")
+        );
+
+        // Genesis with mismatched predecessor/successor pubkeys
+        let mut diff_pk = head.clone();
+        diff_pk.successor_pubkey_b64 = encode_public_base64(&sk1.verifying_key());
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &diff_pk, None)
+                .expect_err("mismatched genesis pubkeys")
+                .contains("self-anchored")
+        );
+
+        // Genesis carrying guardian or compromise fields
+        let mut with_guardian = head.clone();
+        with_guardian.recovery_threshold = Some(2);
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &with_guardian, None)
+                .expect_err("genesis with guardian field")
+                .contains("must not carry guardian")
+        );
+
+        // Non-genesis when head is None
+        let mut rot_no_head = head.clone();
+        rot_no_head.reason = LineageReason::Rotation;
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &rot_no_head, None)
+                .expect_err("rotation without genesis")
+                .contains("enroll a genesis record first")
+        );
+
+        // Duplicate genesis when head is Some
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &head, Some(&head))
+                .expect_err("duplicate genesis")
+                .contains("already has a genesis record")
+        );
+
+        // Non-genesis with wrong prev_record_hash
+        let mut rot = LineageRecord {
+            agent_id: "ai:chain".to_string(),
+            epoch: 1,
+            reason: LineageReason::Rotation,
+            predecessor_pubkey_b64: head.successor_pubkey_b64.clone(),
+            successor_pubkey_b64: encode_public_base64(&sk1.verifying_key()),
+            recovery_pubkey_b64: None,
+            not_before: "2026-01-03T00:00:00Z".to_string(),
+            prev_record_hash: vec![1u8; 32],
+            custody_class: CustodyClass::SoftwareFile,
+            suspected_compromise_from_seq: None,
+            guardian_set_id: None,
+            recovery_threshold: None,
+            suite_id: 0,
+        };
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &rot, Some(&head))
+                .expect_err("wrong prev hash")
+                .contains("prev_record_hash does not link")
+        );
+
+        // Valid prev_record_hash against a head with invalid not_before
+        let mut bad_head = head.clone();
+        bad_head.not_before = "corrupt-ts".to_string();
+        rot.prev_record_hash = bad_head.record_hash().expect("bad head hash").to_vec();
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &rot, Some(&bad_head))
+                .expect_err("bad head timestamp")
+                .contains("invalid head lineage not_before")
+        );
+
+        // Valid head + rotation with earlier timestamp
+        rot.prev_record_hash = head.record_hash().expect("head hash").to_vec();
+        rot.not_before = "2026-01-01T00:00:00Z".to_string();
+        assert!(
+            validate_lineage_record_against_head("ai:chain", &rot, Some(&head))
+                .expect_err("earlier rotation timestamp")
+                .contains("precedes head not_before")
+        );
+    }
+
+    #[test]
+    fn raise_link_attest_error_display_and_candidate_validation() {
+        assert_eq!(RaiseLinkAttestError::NotFound.to_string(), "link not found");
+        assert_eq!(
+            RaiseLinkAttestError::Conflict("pin".into()).to_string(),
+            "link raise conflict: pin"
+        );
+        assert_eq!(
+            RaiseLinkAttestError::InvalidInput("bad".into()).to_string(),
+            "link raise refused: bad"
+        );
+        assert_eq!(
+            RaiseLinkAttestError::Database("io".into()).to_string(),
+            "link raise database error: io"
+        );
+
+        let base_row = StoredLinkSnapshot {
+            source_id: "src-1".to_string(),
+            target_id: "dst-1".to_string(),
+            relation: "related_to".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: Some("ai:nonexistent-observer".to_string()),
+            signature: Some(vec![0u8; 64]),
+            attest_level: "bogus_level".to_string(),
+            source_cid: None,
+            target_cid: None,
+            archived_at: None,
+        };
+        let req = RaiseLinkAttestRequest {
+            source_id: "src-1".to_string(),
+            target_id: "dst-1".to_string(),
+            relation: "related_to".to_string(),
+            archived: false,
+            expected_signature: None,
+            expected_observed_by: None,
+            actor: "ai:admin".to_string(),
+            key_dir: Some(PathBuf::from("/nonexistent-key-dir-for-unit-test")),
+        };
+
+        // Unrecognised attest_level fails closed.
+        let err =
+            evaluate_link_raise_candidate(&base_row, &req).expect_err("unrecognised attest_level");
+        assert!(
+            matches!(err, RaiseLinkAttestError::InvalidInput(ref m) if m.contains("unrecognised"))
+        );
+
+        // Valid attest_level but missing signature -> NoSignature.
+        let mut no_sig = base_row.clone();
+        no_sig.attest_level = AttestLevel::Unsigned.as_str().to_string();
+        no_sig.signature = None;
+        let err = evaluate_link_raise_candidate(&no_sig, &req).expect_err("no signature");
+        assert!(
+            matches!(err, RaiseLinkAttestError::InvalidInput(ref m) if m.contains("no signature"))
+        );
+
+        // Valid attest_level + signature + unenrolled key -> NoEnrolledKey.
+        let mut unenrolled = base_row;
+        unenrolled.attest_level = AttestLevel::Unsigned.as_str().to_string();
+        let err = evaluate_link_raise_candidate(&unenrolled, &req).expect_err("no enrolled key");
+        assert!(
+            matches!(err, RaiseLinkAttestError::InvalidInput(ref m) if m.contains("no destination key"))
+        );
+    }
+}

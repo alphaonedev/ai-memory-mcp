@@ -98,6 +98,8 @@ fn seed_memory(
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

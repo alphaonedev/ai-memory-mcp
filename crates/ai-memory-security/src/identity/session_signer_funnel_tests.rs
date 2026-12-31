@@ -306,6 +306,7 @@ fn verify_row_seal_with_covers_every_span_refusal_and_unsealed_path() {
         exp.as_deref(),
         vf.as_deref(),
         vu.as_deref(),
+        None,
     );
     let bad_time_sig = crate::identity::sign::sign_write_v2(&kp_alice, &attrs).expect("sign v2");
     bad_time.metadata[field_names::ATTEST_LEVEL] = json!(AttestLevel::AgentAttested.as_str());

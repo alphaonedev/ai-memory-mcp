@@ -145,6 +145,12 @@ pub struct SignableWriteV2Attrs<'a> {
     pub valid_from: Option<&'a str>,
     pub valid_until: Option<&'a str>,
     pub lifecycle_state: &'a str,
+    /// v1.1.0 (#10838) — present iff `authority_origin != AgentInference`
+    /// (injective extension preserving 100% legacy v2 verification bytes).
+    pub authority_origin: Option<&'a str>,
+    /// v1.1.0 (#10835) — present iff `!falsifiers.is_empty()` (injective
+    /// extension preserving 100% legacy v2 verification bytes).
+    pub falsifiers_sha256: Option<&'a [u8; 32]>,
 }
 
 /// S3-P0-3 (`#10830`) — RFC 8949 §4.2.1 deterministic CBOR encoding of
@@ -159,7 +165,7 @@ pub fn canonical_cbor_write_v2_attrs(w: &SignableWriteV2Attrs<'_>) -> Result<Vec
             .map(|t| ciborium::Value::Text(t.clone()))
             .collect(),
     );
-    let value = canonical_cbor_map(vec![
+    let mut pairs = vec![
         domain_separation_pair(domain_tags::WRITE_V2),
         ("agent_id", ciborium::Value::Text(w.agent_id.to_string())),
         ("namespace", ciborium::Value::Text(w.namespace.to_string())),
@@ -196,7 +202,20 @@ pub fn canonical_cbor_write_v2_attrs(w: &SignableWriteV2Attrs<'_>) -> Result<Vec
             field_names::LIFECYCLE_STATE,
             ciborium::Value::Text(w.lifecycle_state.to_string()),
         ),
-    ]);
+    ];
+    if let Some(origin) = w.authority_origin {
+        pairs.push((
+            field_names::AUTHORITY_ORIGIN,
+            ciborium::Value::Text(origin.to_string()),
+        ));
+    }
+    if let Some(falsifiers_hash) = w.falsifiers_sha256 {
+        pairs.push((
+            "falsifiers_sha256",
+            ciborium::Value::Bytes(falsifiers_hash.to_vec()),
+        ));
+    }
+    let value = canonical_cbor_map(pairs);
     let mut out: Vec<u8> = Vec::with_capacity(512);
     ciborium::ser::into_writer(&value, &mut out).context("CBOR encode SignableWriteV2Attrs")?;
     Ok(out)

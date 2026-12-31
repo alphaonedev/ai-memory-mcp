@@ -64,8 +64,9 @@ pub use crate::check_agent_action::{
 };
 pub use crate::check_duplicate::handle_check_duplicate;
 pub use crate::checkpoint::{
-    handle_checkpoint_create, handle_checkpoint_query, handle_checkpoint_resolve,
-    handle_checkpoint_verify,
+    CheckpointToolError, handle_checkpoint_create, handle_checkpoint_create_with_signer,
+    handle_checkpoint_query, handle_checkpoint_resolve, handle_checkpoint_verify,
+    handle_checkpoint_verify_for_caller,
 };
 pub use crate::consolidate::handle_consolidate;
 pub use crate::corroborate::handle_corroborate;
@@ -105,7 +106,9 @@ pub use crate::namespace::{
     handle_namespace_set_standard_trusted,
 };
 #[cfg(feature = "sal")]
-pub use crate::namespace::{authorize_namespace_standard_parent, merge_governance_for_response};
+pub use crate::namespace::{
+    authorize_namespace_standard_parent, merge_governance_for_response, severed_governance_response,
+};
 pub use crate::notify::{
     DEDUP_HIT_FIELD, handle_inbox, handle_notify, handle_notify_as_sender,
     handle_notify_as_sender_stamped,
@@ -131,6 +134,7 @@ pub use crate::reflect::{handle_reflect, handle_reflect_caller};
 pub use crate::reflect::{map_reflect_error_to_wire_string, parse_reflect_input};
 pub use crate::reflection_origin::handle_reflection_origin;
 pub use crate::replay::handle_replay;
+pub use crate::resolve::{ResolveToolError, handle_resolve};
 pub use crate::routine::{
     handle_routine_create, handle_routine_freeze, handle_routine_list, handle_routine_run,
     handle_routine_status,

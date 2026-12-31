@@ -33,6 +33,7 @@ pub(super) async fn execute_postgres_recall(
     let source_uri_prefix = req.source_uri_prefix.as_deref();
     let session_id = req.session_id.as_deref();
     let min_score = req.min_score;
+    let retracted_only = req.retracted_only.unwrap_or(false);
     let confidence_tier_filter = params.confidence_tier_filter;
     let caller_principal = params.caller_principal;
     let ledger_reader = params.ledger_reader;
@@ -44,7 +45,9 @@ pub(super) async fn execute_postgres_recall(
     let session_tracker = params.session_tracker;
     let recall_started = params.recall_started;
 
-    let mode = if query_emb.is_some() {
+    let mode = if retracted_only {
+        crate::models::RECALL_MODE_RETRACTED_ONLY
+    } else if query_emb.is_some() {
         crate::models::RECALL_MODE_HYBRID
     } else {
         crate::models::RECALL_MODE_KEYWORD
@@ -113,11 +116,16 @@ pub(super) async fn execute_postgres_recall(
     // PRE-filter set under a different recall_id, so every HTTP pg
     // recall folded 2× — the #3266 access-fold echo amplifier.
     filter.skip_access_ledger = true;
-    match app
-        .store
-        .recall_hybrid(&ctx_caller, context, query_emb.as_deref(), &filter)
-        .await
-    {
+    let pg_result = if retracted_only {
+        app.store
+            .recall_retracted_or_superseded(&ctx_caller, context, namespace, limit, as_agent)
+            .await
+    } else {
+        app.store
+            .recall_hybrid(&ctx_caller, context, query_emb.as_deref(), &filter)
+            .await
+    };
+    match pg_result {
         Ok(scored_pairs) => {
             // #3348 — SAL adapters enforce tenant visibility, but the HTTP
             // funnel owns the additional ambient-substrate rule because it
@@ -133,6 +141,7 @@ pub(super) async fn execute_postgres_recall(
                     )
                 })
                 .collect();
+            let fetched_visible = scored_pairs.len();
             // v0.7.0 Form 4 (issue #757) — fact-provenance post-filter
             // applies on the postgres SAL path too. Touch ops fire on
             // the FILTERED set so a memory the caller filtered out by
@@ -182,6 +191,14 @@ pub(super) async fn execute_postgres_recall(
                 session_tracker,
                 min_score,
             );
+            let post_filter_dropped = fetched_visible.saturating_sub(scored_pairs.len());
+            // #10839 / P0-5 — apply `budget_tokens` on the PostgreSQL HTTP
+            // recall path using the shared token-budget funnel so `budget_dropped`,
+            // `tokens_used`, and `meta` match SQLite/MCP parity instead of
+            // hardcoding `0`.
+            let (scored_pairs, budget_outcome) =
+                crate::db::apply_token_budget(scored_pairs, budget_tokens);
+            let budget_dropped = budget_outcome.memories_dropped;
             // #869 — `serde_json::to_value(m).unwrap_or_default()`
             // would have surfaced a `Value::Null` row in the recall
             // payload on a Memory-serialise failure, which the
@@ -214,10 +231,11 @@ pub(super) async fn execute_postgres_recall(
             // verbose envelope now matches sqlite field-for-field.
             // Best-effort: a lookup error degrades to no decoration
             // (fewer fields, never wrong fields) and never blocks recall.
+            let ids_for_batch: Vec<&str> =
+                scored_pairs.iter().map(|(m, _)| m.id.as_str()).collect();
             let attest_map: std::collections::HashMap<String, String> =
                 if provenance_shape.is_verbose() {
-                    let ids: Vec<&str> = scored_pairs.iter().map(|(m, _)| m.id.as_str()).collect();
-                    match app.store.latest_link_attest_levels(&ids).await {
+                    match app.store.latest_link_attest_levels(&ids_for_batch).await {
                         Ok(map) => map,
                         Err(e) => {
                             tracing::warn!(
@@ -230,7 +248,38 @@ pub(super) async fn execute_postgres_recall(
                 } else {
                     std::collections::HashMap::new()
                 };
-            let scored: Vec<serde_json::Value> = scored_pairs
+            let correction_annotations = match app
+                .store
+                .batch_recall_correction_annotations(
+                    &ctx_caller,
+                    &ids_for_batch,
+                    namespace,
+                    as_agent,
+                )
+                .await
+            {
+                Ok(map) => map,
+                Err(e) => {
+                    tracing::warn!(
+                        "recall (postgres): batch_recall_correction_annotations failed (non-fatal): {e}"
+                    );
+                    std::collections::HashMap::new()
+                }
+            };
+            let live_refs = if scored_pairs.iter().any(|(m, _)| !m.falsifiers.is_empty()) {
+                let all_falsifiers: Vec<crate::models::Falsifier> = scored_pairs
+                    .iter()
+                    .flat_map(|(m, _)| m.falsifiers.iter().cloned())
+                    .collect();
+                tokio::task::spawn_blocking(move || {
+                    crate::models::resolve_live_source_refs_batch(all_falsifiers.iter())
+                })
+                .await
+                .unwrap_or_default()
+            } else {
+                std::collections::BTreeMap::new()
+            };
+            let mut scored: Vec<serde_json::Value> = scored_pairs
                 .iter()
                 .filter_map(|(m, s)| match serde_json::to_value(m) {
                     Ok(mut v) => {
@@ -258,6 +307,13 @@ pub(super) async fn execute_postgres_recall(
                             if let Some(level) = attest_map.get(&m.id) {
                                 obj.insert("latest_link_attest_level".to_string(), json!(level));
                             }
+                            if !m.falsifiers.is_empty() {
+                                crate::models::attach_falsifier_signals(
+                                    obj,
+                                    &m.falsifiers,
+                                    &live_refs,
+                                );
+                            }
                         }
                         Some(v)
                     }
@@ -270,6 +326,22 @@ pub(super) async fn execute_postgres_recall(
                     }
                 })
                 .collect();
+            let (contradictions_attached, superseded_annotated) =
+                crate::models::attach_correction_annotations(&mut scored, &correction_annotations);
+            let coverage =
+                crate::models::RecallCoverage::build(crate::models::RecallCoverageInputs {
+                    total_candidates: fetched_visible,
+                    returned: scored.len(),
+                    effective_limit: limit.min(50),
+                    fetched_pre_filter: fetched_visible,
+                    budget_dropped,
+                    post_filter_dropped,
+                    budget_tokens,
+                    contradictions_attached,
+                    superseded_annotated,
+                    hit_candidate_cap: false,
+                    hit_time_budget: false,
+                });
             // v1.0.0 (#1953) — recall is now UNCONDITIONALLY pure: the
             // deprecated `AI_MEMORY_RECALL_TOUCH_SYNC` synchronous-touch
             // opt-back-in was removed (deprecated at birth by the #1869
@@ -285,7 +357,7 @@ pub(super) async fn execute_postgres_recall(
             // never blocks the recall response. The recall_id is echoed
             // so a caller can cite it on a later memory_store / link.
             let recall_id = uuid::Uuid::new_v4().to_string();
-            {
+            if !retracted_only {
                 #[allow(clippy::cast_possible_wrap)]
                 let candidates: Vec<(String, String, i64, f64)> = scored_pairs
                     .iter()
@@ -328,12 +400,18 @@ pub(super) async fn execute_postgres_recall(
                 "memories": scored,
                 "count": scored.len(),
                 "recall_id": recall_id,
-                (field_names::TOKENS_USED): 0,
+                (field_names::TOKENS_USED): budget_outcome.tokens_used,
                 "mode": mode,
-                (field_names::STORAGE_BACKEND): "postgres",
+                (field_names::RECALL_COVERAGE): coverage,
             });
             if let Some(b) = budget_tokens {
                 resp[field_names::BUDGET_TOKENS] = json!(b);
+                resp["meta"] = json!({
+                    (field_names::BUDGET_TOKENS_USED): budget_outcome.tokens_used,
+                    (field_names::BUDGET_TOKENS_REMAINING): budget_outcome.tokens_remaining.unwrap_or(0),
+                    (field_names::MEMORIES_DROPPED): budget_outcome.memories_dropped,
+                    (field_names::BUDGET_OVERFLOW): budget_outcome.budget_overflow,
+                });
             }
             // F-L8a — the postgres SAL `recall_hybrid` excludes foreign
             // / unverified-space rows in SQL (`AND embedding_space=$fp`)

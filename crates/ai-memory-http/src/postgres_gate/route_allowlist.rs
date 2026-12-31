@@ -44,22 +44,8 @@ use crate::handlers::{AppState, StorageBackend};
 #[cfg(feature = "sal")]
 #[must_use]
 pub fn postgres_not_implemented(endpoint: &'static str) -> Response {
-    // #934 (Track C, 2026-05-20; comment corrected #3070/#3073, v1.0.0;
-    // corrected again #3064 lane L-PGP family F1, 2026-09-05) — for
-    // `/api/v1/find_paths` callers who hit this fallback, point at the
-    // canonical `/api/v1/kg/find_paths` so the remediation hint is actually
-    // actionable.
-    //
-    // NOTE (#3064 F1): the bare `/find_paths` path NO LONGER reaches this
-    // gate on a postgres-backed daemon — `postgres_endpoint_supported` now
-    // allow-lists it alongside `KG_FIND_PATHS`, because `src/lib.rs` wires
-    // BOTH paths to the same `handlers::kg_find_paths`. The prior revision of
-    // this comment said the opposite and was correct at the time; leaving it
-    // would now be the exact prose-rot class the repo's doc gates block. The
-    // branch is RETAINED rather than deleted: `postgres_not_implemented` is a
-    // general fallback that a future narrowing of the allow-list (or a caller
-    // reaching it by another route) can still hit, and when it does, handing
-    // back the canonical path beats a bare "feature missing" message.
+    // #934 / #3064 F1 — bare `/find_paths` is allow-listed alongside `KG_FIND_PATHS`,
+    // and this fallback still points at the canonical path if ever narrowed.
     let remediation = if endpoint == crate::handlers::routes::FIND_PATHS {
         "POST /api/v1/kg/find_paths instead (same handler; the bare /find_paths path is now an alias on v0.7.0+ binaries). Accepts both `source_id`/`target_id` and `from_id`/`to_id` body fields."
     } else {
@@ -120,6 +106,10 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
     if path == crate::handlers::routes::INBOX_STREAM && method == Method::GET {
         return true;
     }
+    // #10813 (v1.1.0, CV-A3): A2A delivery SSE stream rides SAL `a2a_delivery_*`.
+    if path == crate::handlers::routes::A2A_STREAM && method == Method::GET {
+        return true;
+    }
 
     match (method.as_str(), path) {
         // Wave-3 phase 3 — core CRUD (commit c049500).
@@ -131,8 +121,17 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("GET", p) if memory_lineage_path(p) => true,
         // #10646 G-03b — multi-writer corroboration rides `MemoryStore::corroborate_memory`.
         ("POST", p) if memory_corroborate_path(p) => true,
+        // #10765 / #10806 (v1.1.0 P0-6) — CV-B2 typed/tensor payload sidecar,
+        // D7 skill outcome recording, CV-B6 forward-only v3 skill rollback,
+        // and D11/D12 sovereign verification surfaces (all PG-backed).
+        ("POST" | "GET", p) if memory_payload_path(p) => true,
+        ("POST", p) if skills_outcomes_path(p) => true,
+        ("POST", p) if skills_rollback_path(p) => true,
+        ("POST", crate::handlers::routes::SOVEREIGN_AGREEMENTS_VERIFY) => true,
+        ("POST", crate::handlers::routes::SOVEREIGN_ERASE_RECEIPTS_VERIFY) => true,
         ("GET", crate::handlers::routes::SEARCH) => true,
         ("POST", crate::handlers::routes::LINKS) => true,
+        ("POST", crate::handlers::routes::MEMORIES_RESOLVE) => true,
         ("GET", p) if links_id_path(p) => true,
         // Wave-3 continuation — list_pending (read-only).
         ("GET", crate::handlers::routes::PENDING) => true,
@@ -168,13 +167,7 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         | ("POST", crate::handlers::routes::LINKS_RAISE_ATTEST)
         | ("POST", crate::handlers::routes::LINKS_VERIFY)
         | ("POST", crate::handlers::routes::QUOTA_STATUS) => true,
-        // #3064 family F1 — the bare `/api/v1/find_paths` alias. `src/lib.rs`
-        // wires BOTH this path and `routes::KG_FIND_PATHS` to the SAME handler
-        // (`handlers::kg_find_paths`), which already dispatches through the SAL
-        // `MemoryStore::find_paths` on postgres and never `app.db.lock()`. The
-        // alias 501'd purely because it was missing from this allow-list, so a
-        // postgres operator hitting the legacy path got a refusal for a route
-        // that is byte-for-byte the supported one. No new SAL surface.
+        // #3064 family F1 — bare `/api/v1/find_paths` alias wired to `kg_find_paths`.
         ("POST", crate::handlers::routes::FIND_PATHS) => true,
         // Wave-3 continuation — entity registry.
         ("POST", crate::handlers::routes::ENTITIES)
@@ -206,14 +199,7 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("POST", p) if actions_transition_path(p) => true,
         // #1718 — signal send write surface (SAL `signal_send` on postgres).
         ("POST", crate::handlers::routes::SIGNALS) => true,
-        // #2391 — commit-checkpoint resolve write surface. Routes through the
-        // SAL trait on postgres (`checkpoint_resolve`, implemented by
-        // `PostgresStore`), so the gate permits it to reach the handler's
-        // postgres path. The federation fanout sits ABOVE the backend split in
-        // `handlers::resolve_checkpoint`, so a postgres-backed daemon federates
-        // checkpoint resolutions identically to sqlite — the #1552 lesson
-        // (postgres branches silently skipping quorum broadcast) does not
-        // recur here.
+        // #2391 — commit-checkpoint resolve (SAL `checkpoint_resolve` + federation fanout).
         ("POST", p) if checkpoints_resolve_path(p) => true,
         // Wave-3 Continuation 2 — governance write paths (Phase 11).
         ("POST", p) if pending_decide_path(p) => true,
@@ -288,53 +274,14 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         // Never `app.db.lock()`. MCP `signed_at` is `VerifyLinkReport::signed_at`
         // (link `valid_from`).
         ("POST", crate::handlers::routes::MEMORY_VERIFY) => true,
-        // #3064 lane L-PGP family F2 — `POST /api/v1/memory_smart_load`. The
-        // family PICK is pure Rust (`mcp::pick_family_for_intent`) and the
-        // family-tagged READ rides the SAME `app.store.list` +
-        // `Filter::metadata_eq` path `MEMORY_LOAD_FAMILY` (allow-listed above)
-        // already uses on postgres, via the shared
-        // `power_consolidation::load_family_rows_via_store`. Never
-        // `app.db.lock()`.
-        ("POST", crate::handlers::routes::MEMORY_SMART_LOAD) => true,
-        // #3064 lane L-PGP family F3 — `POST /api/v1/memory_calibrate_confidence`
-        // dispatches to `MemoryStore::calibrate_confidence_report`, whose
-        // postgres impl sweeps the pg `confidence_shadow_observations` table
-        // (+ the read-only `LEFT JOIN memories` access-count evidence). Never
-        // `app.db.lock()` — which mattered here more than most: the empty
-        // scratch sqlite ALSO carries that table, so an ungated handler would
-        // have reported a plausible all-zero calibration rather than failing.
-        ("POST", crate::handlers::routes::MEMORY_CALIBRATE_CONFIDENCE) => true,
-        // #3064 lane L-PGP family F5 — `POST /api/v1/memory_atomise`. This
-        // route is STORAGE-FREE on the HTTP surface: the atomisation engine
-        // lives on an `AtomiseToolHandler` the daemon owns only on the MCP
-        // dispatch path, and this handler's call site has always passed
-        // `handler: None`, so every HTTP call terminates in the tier-locked
-        // advisory envelope BEFORE any storage access — identically on both
-        // backends. Refusing it on postgres implied the route works on sqlite,
-        // which it does not. The postgres branch drives the shared
-        // `mcp::atomise_precheck` with `handler_present = false`, which by
-        // construction cannot reach the engine, and fails CLOSED with this
-        // module's own 501 envelope if that ever changes.
-        ("POST", crate::handlers::routes::MEMORY_ATOMISE) => true,
-        // #3064 batch B — inbound `reflects_on` dependents + optional
-        // `lineage_descendants` for `transitive`. Never `app.db.lock()`.
-        ("POST", crate::handlers::routes::MEMORY_DEPENDENTS_OF_INVALIDATED) => true,
-        // #3064 batch C — export a reflection via SAL get +
-        // `list_outbound_reflects_on`. Never `app.db.lock()`.
-        ("POST", crate::handlers::routes::MEMORY_EXPORT_REFLECTION) => true,
-        // #3064 batch D — I4 transcript replay via SAL
-        // `replay_transcript_union` + `fetch_transcript_content`.
-        // Never `app.db.lock()`.
-        ("POST", crate::handlers::routes::MEMORY_REPLAY) => true,
-        // v1.0.0 #2402 — the operator quarantine route-OUT. Both handlers
-        // dispatch through `app.store` on postgres
-        // (`MemoryStore::list_quarantined` / `operator_dequarantine`, both
-        // implemented by `PostgresStore`) and never `app.db.lock()`, so the
-        // BINDING SAFETY INVARIANT holds: a postgres-backed daemon reads and
-        // releases from the postgres corpus, not the empty scratch sqlite. The
-        // release lands its `memory.dequarantined` signed-chain row in the SAME
-        // transaction as the state change on that backend (the #1552
-        // SAL-port-fanout requirement), so pg support here is audited support.
+        // #3064 lane L-PGP F2/F3/F5 + batches B/C/D — SAL-backed MCP parity routes.
+        ("POST", crate::handlers::routes::MEMORY_SMART_LOAD)
+        | ("POST", crate::handlers::routes::MEMORY_CALIBRATE_CONFIDENCE)
+        | ("POST", crate::handlers::routes::MEMORY_ATOMISE)
+        | ("POST", crate::handlers::routes::MEMORY_DEPENDENTS_OF_INVALIDATED)
+        | ("POST", crate::handlers::routes::MEMORY_EXPORT_REFLECTION)
+        | ("POST", crate::handlers::routes::MEMORY_REPLAY) => true,
+        // v1.0.0 #2402 + #10646 (G-13b / G-02) — operator quarantine & record-stop.
         ("GET", crate::handlers::routes::ADMIN_QUARANTINE) => true,
         ("POST", p) if admin_quarantine_release_path(p) => true,
         // #10646 G-13b — atomic subtree decontamination, SAL-backed on postgres.
@@ -353,6 +300,20 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("POST", crate::handlers::routes::LEASES_RENEW) => true,
         ("POST", crate::handlers::routes::LEASES_RELEASE) => true,
         ("GET", p) if leases_id_path(p) => true,
+        // #2804 (#2803) — all 8 /api/v1/skill/* HTTP routes natively backed by
+        // PostgreSQL v112 `skills` + `skill_resources` (`PostgresStore::pg_skill_*`).
+        ("POST", crate::handlers::routes::SKILL_REGISTER) => true,
+        ("GET", crate::handlers::routes::SKILL_LIST) => true,
+        ("GET" | "DELETE", p) if skill_id_path(p) => true,
+        ("GET", p) if skill_id_sub_path(p, "resource") => true,
+        ("POST", p)
+            if skill_id_sub_path(p, "export")
+                || skill_id_sub_path(p, "promote")
+                || skill_id_sub_path(p, "compose")
+                || skill_id_sub_path(p, "retire") =>
+        {
+            true
+        }
         _ => false,
     }
 }
@@ -464,6 +425,36 @@ pub(super) fn memory_corroborate_path(p: &str) -> bool {
         return false;
     };
     rest.ends_with("/corroborate") && rest.split('/').count() == 2
+}
+
+/// `#10765` `CV-B2` — path matcher for `/api/v1/memories/{id}/payload`.
+#[cfg(feature = "sal")]
+pub(super) fn memory_payload_path(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix(MEMORIES_ID_PREFIX) else {
+        return false;
+    };
+    rest.strip_suffix("/payload")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// `#10806` `D7` — path matcher for `/api/v1/skills/{id}/outcomes`.
+#[cfg(feature = "sal")]
+pub(super) fn skills_outcomes_path(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix("/api/v1/skills/") else {
+        return false;
+    };
+    rest.strip_suffix("/outcomes")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// `#10806` `CV-B6` — path matcher for `/api/v1/skills/{id}/rollback`.
+#[cfg(feature = "sal")]
+pub(super) fn skills_rollback_path(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix("/api/v1/skills/") else {
+        return false;
+    };
+    rest.strip_suffix("/rollback")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
 /// v1.0.0 #3474 — the ONE spelling of the agents collection prefix every
@@ -639,6 +630,7 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         ("POST", crate::handlers::routes::MEMORY_SWARM_REWIND) => true,
         // Links.
         ("POST", crate::handlers::routes::LINKS) => true,
+        ("POST", crate::handlers::routes::MEMORIES_RESOLVE) => true,
         ("DELETE", crate::handlers::routes::LINKS) => true,
         // Namespaces (qs form).
         ("GET", crate::handlers::routes::NAMESPACES) => true,
@@ -699,6 +691,7 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         // Notify / inbox / subscriptions.
         ("POST", crate::handlers::routes::NOTIFY) => true,
         ("POST", crate::handlers::routes::A2A) => true,
+        ("GET", crate::handlers::routes::A2A_STREAM) => true,
         ("GET", crate::handlers::routes::AGENT_CARD) => true,
         ("GET", crate::handlers::routes::INBOX) => true,
         ("POST", crate::handlers::routes::SUBSCRIPTIONS) => true,
@@ -740,6 +733,8 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         // path-parameter route, matched in the parameterised table below).
         ("GET", crate::handlers::routes::ADMIN_QUARANTINE) => true,
         ("GET" | "POST", crate::handlers::routes::ADMIN_RECORD_STOP) => true,
+        ("POST", crate::handlers::routes::SOVEREIGN_AGREEMENTS_VERIFY) => true,
+        ("POST", crate::handlers::routes::SOVEREIGN_ERASE_RECEIPTS_VERIFY) => true,
         _ => false,
     };
 
@@ -759,6 +754,11 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         ("GET", p) if memory_lineage_path(p) => true,
         // /api/v1/memories/{id}/corroborate (#10646 G-03b)
         ("POST", p) if memory_corroborate_path(p) => true,
+        // /api/v1/memories/{id}/payload (#10765 CV-B2)
+        ("POST" | "GET", p) if memory_payload_path(p) => true,
+        // /api/v1/skills/{id}/outcomes & /rollback (#10806 D7 / CV-B6)
+        ("POST", p) if skills_outcomes_path(p) => true,
+        ("POST", p) if skills_rollback_path(p) => true,
         // /api/v1/links/{id}
         ("GET", p) if links_id_path(p) => true,
         // /api/v1/namespaces/{ns}/standard (GET/POST/DELETE all registered)

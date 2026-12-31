@@ -314,7 +314,6 @@ pub async fn consolidate_memories(
                 "content": summary,
                 "namespace": body.namespace,
             },
-            (field_names::STORAGE_BACKEND): "postgres",
         });
         if app.federation.is_some() {
             // #2860 — the consolidated row is now owned by `pg_author_id` (the

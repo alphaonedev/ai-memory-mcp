@@ -156,6 +156,11 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
         "test: catch-up column fidelity of the read",
     ),
     (
+        "tests/it_pg_pool_core/v110_wave1a_continuity_core.rs",
+        1,
+        "test: v1.1.0 Wave 1A federation send parity for falsifiers + authority_origin (#10835, #10838)",
+    ),
+    (
         "tests/it_pg_pool_parity/store_parity_gaps.rs",
         2,
         "test: SQLite/Postgres parity of the read",

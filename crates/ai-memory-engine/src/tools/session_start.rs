@@ -153,6 +153,33 @@ pub fn handle_session_start(
         "mode": SESSION_START_MODE,
     });
 
+    // v1.1.0 (#10837) — unconditionally load ALL active operator-signed pinned
+    // rules for `"*"` + namespace ancestor chain (zero semantic ranking, zero
+    // top-K cutoff; bounded only by PINNED_RULES_HARD_CAP with explicit
+    // `pinned_rules_truncated` + warning).
+    {
+        let pinned_chain = match namespace {
+            Some(ns) => super::namespace_standard::build_namespace_chain(conn, ns),
+            None => vec!["*".to_string()],
+        };
+        let pinned_raw =
+            crate::governance::rules_store::list_pinned_for_namespaces(conn, &pinned_chain)
+                .unwrap_or_default();
+        let operator_pubkey = crate::governance::rules_store::resolve_operator_pubkey();
+        let (pinned_rendered, truncated, warning) =
+            crate::governance::rules_store::format_pinned_rules_for_session_start(
+                &pinned_raw,
+                operator_pubkey.as_ref(),
+            );
+        response[crate::models::field_names::PINNED_RULES] = json!(pinned_rendered);
+        if truncated {
+            response[crate::models::field_names::PINNED_RULES_TRUNCATED] = json!(true);
+            if let Some(msg) = warning {
+                response[crate::models::field_names::PINNED_RULES_WARNING] = json!(msg);
+            }
+        }
+    }
+
     if let Some(llm_client) = llm
         && !results.is_empty()
     {
@@ -213,6 +240,35 @@ pub fn handle_session_start(
         response["open_checkpoints"] = json!(checkpoints);
     }
 
+    // #10817 — surface overdue / stalled-blocked parked-note counts over the
+    // already visibility-filtered results (omitted when all counts are zero).
+    let parked = crate::curator::review_due::summarize_parked_notes(
+        &results,
+        chrono::Utc::now(),
+        crate::models::review_due::DEFAULT_STALLED_BLOCKED_AFTER_SECS,
+    );
+    if parked.overdue_count > 0 || parked.stalled_blocked_count > 0 || parked.invalid_due_at > 0 {
+        response["parked_review"] = json!(parked);
+    }
+
+    // `#10842` — deterministic compaction-anchor restoration with formal 4-way
+    // continuity verdict when `restore_anchor_id` is provided.
+    if let Some(raw_anchor_id) = params
+        .get(crate::param_names::RESTORE_ANCHOR_ID)
+        .and_then(Value::as_str)
+    {
+        let anchor_id = raw_anchor_id.trim();
+        if anchor_id.is_empty() {
+            return Err("restore_anchor_id must not be empty".to_string());
+        }
+        let report = crate::checkpoints::compaction::verify_compaction_anchor(
+            conn, anchor_id, caller, None, false,
+        )
+        .map_err(|e| crate::error_text::mcp_foreign_err("compaction_anchor_verify", e))?;
+        response["compaction_restore"] =
+            serde_json::to_value(&report).map_err(|e| e.to_string())?;
+    }
+
     Ok(response)
 }
 
@@ -242,6 +298,11 @@ pub struct SessionStartRequest {
     /// caller wins when present).
     #[serde(default)]
     pub agent_id: Option<String>,
+
+    /// Optional Compaction Anchor ID to restore deterministically with 4-way
+    /// continuity verification (`#10842`).
+    #[serde(default)]
+    pub restore_anchor_id: Option<String>,
 }
 
 /// v0.7.0 #972 D1.5 (#986) — `McpTool` impl for `memory_session_start`.
@@ -342,6 +403,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(conn, &mem).expect("insert")
     }
@@ -523,6 +586,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(conn, &mem).expect("insert")
     }

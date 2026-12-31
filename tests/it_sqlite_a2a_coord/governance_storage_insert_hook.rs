@@ -438,6 +438,8 @@ fn spawn_healthy_serve(
         let mut child = cmd
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
+            // #2046 — keyless loopback governance refusal harness; explicit opt-out.
+            .env("AI_MEMORY_REQUIRE_API_KEY", "0")
             .env("AI_MEMORY_OPERATOR_PUBKEY", pub_b64)
             .args([
                 "--db",
@@ -589,6 +591,7 @@ fn refusal_maps_to_http_403() {
             enabled: true,
             signature: None,
             attest_level: "operator_signed".into(),
+            pinned: false,
         };
         let canonical = ai_memory::governance::rules_store::canonical_bytes_for_signing(&rule)
             .expect("canonical_bytes_for_signing");

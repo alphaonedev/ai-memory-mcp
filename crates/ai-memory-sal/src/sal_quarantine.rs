@@ -564,3 +564,41 @@ pub fn warn_skipped_unauthorized(root_id: &str, skipped: usize) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quarantine_helpers_clone_json_walk_and_warn_emitters() {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let key = OperatorDecontaminateKey::from_signing_key(sk);
+        #[cfg(feature = "sal")]
+        {
+            let cloned = key.clone_for_blocking();
+            assert_eq!(cloned.fingerprint(), key.fingerprint());
+        }
+        assert!(format!("{key:?}").contains(&key.signer_key_id()));
+
+        // Exercise Null, Bool, Number, Array, Object leaves in json_blob_references_any_id.
+        let targets: HashSet<&str> = ["mem-contaminated"].into_iter().collect();
+        assert!(!routine_references_any_memory(
+            r#"{"n":null,"b":true,"num":42,"arr":[1,false,null]}"#,
+            r#"[]"#,
+            r#"{}"#,
+            &targets
+        ));
+        assert!(routine_references_any_memory(
+            r#"{"arr":[null,{"k":"mem-contaminated"}]}"#,
+            r#"[]"#,
+            r#"{}"#,
+            &targets
+        ));
+
+        // Exercise structured audit warning emitters.
+        warn_released("mem-1", "ai:op", LifecycleState::Open);
+        warn_subtree_released("mem-root", "ai:op", 3, &key.signer_key_id(), "operator");
+        warn_skipped_unauthorized("mem-root", 2);
+        warn_skipped_unauthorized("mem-root", 0);
+    }
+}

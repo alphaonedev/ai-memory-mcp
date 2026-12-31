@@ -2337,7 +2337,7 @@ async fn http_subscribe_named_caller_no_secret_no_global_hmac_400() {
     let (router, _f) = build_router_fixture();
     let body = json!({
         "url": "https://example.com/hook",
-        "events": "store",
+        "events": "memory_store",
     });
     let (status, payload) =
         post_json_with_agent(&router, "/api/v1/subscriptions", body, "ai:subscriber").await;
@@ -2357,7 +2357,7 @@ async fn http_subscribe_with_per_sub_secret_happy() {
     let (router, _f) = build_router_fixture();
     let body = json!({
         "url": "https://example.com/hook",
-        "events": "store",
+        "events": "memory_store",
         "secret": "per-sub-secret",
         "agent_id": "ai:subscriber",
     });
@@ -2408,7 +2408,7 @@ async fn http_subscribe_missing_url_and_namespace_400() {
     let (router, _f) = build_router_fixture();
     let body = json!({
         "agent_id": "ai:no-url-no-ns",
-        "events": "store",
+        "events": "memory_store",
     });
     let (status, _payload) = post_json(&router, "/api/v1/subscriptions", body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

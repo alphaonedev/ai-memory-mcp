@@ -291,6 +291,22 @@ fn write_atom(
             }
         }
     }
+    // CV-B5: monotonically inherit sovereign_class/jurisdiction/retention_class
+    // from source memory when present (never downgrade).
+    if source
+        .metadata
+        .get(crate::classification_inherit::META_SOVEREIGN_CLASS)
+        .is_some()
+        || source
+            .metadata
+            .get(crate::classification_inherit::META_JURISDICTION)
+            .is_some()
+    {
+        let _ = crate::classification_inherit::stamp_inherited_classification(
+            &mut metadata,
+            &[&source.metadata],
+        );
+    }
 
     let mut mem = Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
@@ -351,6 +367,8 @@ fn write_atom(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
 
     // #2110 — atoms are substrate-authored (the atomiser decided to split the

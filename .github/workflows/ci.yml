@@ -1196,6 +1196,10 @@ jobs:
         # pre-#2635 ledger-only algorithm over a planted unvetted package and
         # requires it to MISS — so the leg cannot pass tautologically.
         run: python3 -I scripts/check-build-script-vetting.py --self-test
+      - name: CycloneDX 1.6 CBOM fail-closed gate (#10521)
+        # Fail-closed: exits non-zero if Cargo.lock introduces any untracked
+        # cryptographic crate or drops a required CNSA 2.0 / legacy primitive.
+        run: python3 -I scripts/ci/generate_cbom.py --verify-required --output "$RUNNER_TEMP/ai-memory.cbom.json"
       # #9734: the step below keeps its #6344 name and runs only the shard wiring tests, so its time
       # stays under 10 s; the whole scripts/ci/tests discovery (659 s) runs in the next steps.
       - name: Shard partition and wiring unit tests (#6344)
@@ -2015,6 +2019,31 @@ jobs:
           test -x "$BIN"
           echo "AI_MEMORY_T0_ORCHESTRATOR_BIN=$BIN" >> "$GITHUB_ENV"
           echo "::notice::[#1853] e1 orchestrator prebuilt at $BIN"
+
+      # #2500 — prebuild the standalone E2 post-ship-converge helper binary
+      # outside the integration-test watchdog window and export its absolute
+      # path via AI_MEMORY_POST_SHIP_CONVERGE_BIN so tests/it_sqlite_core/
+      # e2_post_ship_dry_run.rs reuses the prebuilt artifact instead of running
+      # a nested cargo build inside the test process. Guarded on the presence
+      # of tools/post-ship-converge/Cargo.lock so --locked (#8473) is always
+      # honored and local/unseeded runs fall back cleanly.
+      - name: Prebuild post-ship-converge (#2500)
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f tools/post-ship-converge/Cargo.lock ]; then
+            cargo build --locked --quiet --release \
+              --manifest-path tools/post-ship-converge/Cargo.toml \
+              --target-dir .local-runs/ci-prebuilt-post-ship-converge
+            BIN="${GITHUB_WORKSPACE}/.local-runs/ci-prebuilt-post-ship-converge/release/ai-memory-post-ship-converge"
+            test -x "$BIN"
+            echo "AI_MEMORY_POST_SHIP_CONVERGE_BIN=$BIN" >> "$GITHUB_ENV"
+            echo "::notice::[#2500] post-ship-converge prebuilt and exported via AI_MEMORY_POST_SHIP_CONVERGE_BIN"
+          else
+            echo "::notice::[#2500] tools/post-ship-converge/Cargo.lock absent; e2_post_ship_dry_run falls back to local build"
+          fi
 
       # v0.7.0 Task #12 (#1399) — test-impact-aware test dispatch.
       # ALWAYS runs `cargo test --lib` so every inline `#[cfg(test)] mod

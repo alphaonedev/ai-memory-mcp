@@ -353,8 +353,8 @@ fn test_memories_confidence_check_rejects_oob() {
     );
 }
 
-/// R1-M2 — direct-SQL link INSERT with an off-closed-set relation
-/// is refused by the trigger.
+/// R1-M2 / #8811 — direct-SQL link INSERT with an off-closed-set relation
+/// is refused by the v33/v63 column-level `CHECK (relation IN (...))` constraint.
 #[test]
 fn test_memory_links_relation_check_rejects_unknown() {
     let conn = test_db();
@@ -368,10 +368,10 @@ fn test_memory_links_relation_check_rejects_unknown() {
             params![src, tgt, now],
         )
         .unwrap_err();
+    let msg = err.to_string();
     assert!(
-        err.to_string()
-            .contains("memory_links.relation must be one of"),
-        "expected R1-M2 relation check, got: {err}"
+        msg.contains("CHECK constraint failed") && msg.contains("relation IN ("),
+        "expected R1-M2 relation CHECK constraint failure, got: {msg}"
     );
 }
 

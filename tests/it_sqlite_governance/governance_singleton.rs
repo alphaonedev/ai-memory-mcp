@@ -77,6 +77,7 @@ fn hundred_concurrent_checks_against_same_rule_return_consistent_decisions() {
             enabled: true,
             signature: None,
             attest_level: "operator_signed".into(),
+            pinned: false,
         };
         let canonical =
             rules_store::canonical_bytes_for_signing(&rule).expect("canonical_bytes_for_signing");

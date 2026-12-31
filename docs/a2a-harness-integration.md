@@ -22,15 +22,15 @@ exercising this repo's binary.
 
 ## v1.0.0 substrate guarantees the harness can rely on
 
-- 106 MCP tools at `--profile full`; 7 at `--profile core` + always-on
+- 107 MCP tools at `--profile full`; 7 at `--profile core` + always-on
   `memory_capabilities`.
-- 116 production HTTP routes (102 unique URL paths) registered.
+- 124 production HTTP routes (109 unique URL paths) registered.
 - Schema v109 (single logical version across sqlite + postgres; see
   `src/storage/migrations.rs::CURRENT_SCHEMA_VERSION`
   and `src/store/postgres.rs::CURRENT_SCHEMA_VERSION`).
 - Per-message Ed25519 federation signing (`X-Memory-Sig` header).
 - Per-peer attestation via `x-peer-id` header on every push.
-- 30-field `Memory` model with `reflection_depth`, `memory_kind`,
+- 32-field `Memory` model with `reflection_depth`, `memory_kind`,
   `entity_id`, `persona_version`, `citations`, `source_uri`,
   `source_span`, `confidence_source`, `confidence_signals`,
   `confidence_decayed_at`, `version` (Gap-1 optimistic concurrency,

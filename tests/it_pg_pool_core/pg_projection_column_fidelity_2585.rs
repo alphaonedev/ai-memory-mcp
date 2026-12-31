@@ -90,6 +90,8 @@ const PROJECTED_COLUMNS: &[&str] = &[
     "cid",
     "valid_from",
     "valid_until",
+    "authority_origin",
+    "falsifiers",
     "encrypted_envelope",
 ];
 
@@ -279,8 +281,8 @@ fn constant_matches_the_documented_projection() {
     );
     assert_eq!(
         PROJECTED_COLUMNS.len(),
-        31,
-        "#2585: the projection is 31 columns — the 30 `Memory` fields plus \
+        33,
+        "#2585: the projection is 33 columns — the 32 `Memory` fields plus \
          `encrypted_envelope`, the #2303 decrypt input."
     );
 }
@@ -293,7 +295,7 @@ fn constant_matches_the_documented_projection() {
 fn memory_field_count_pin() {
     assert_eq!(
         ai_memory::models::Memory::FIELD_COUNT,
-        30,
+        32,
         "#2585: `Memory` gained or lost a field. If it is backed by a new \
          `memories` column, that column MUST be added to \
          `store::postgres::MEMORY_READ_COLUMNS`, to PROJECTED_COLUMNS here, and \

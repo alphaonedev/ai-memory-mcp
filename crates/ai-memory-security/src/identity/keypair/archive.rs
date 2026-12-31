@@ -142,3 +142,7 @@ pub fn load_archived_public_keys(agent_id: &str, dir: &Path) -> Result<Vec<(i64,
     });
     Ok(entries)
 }
+
+#[cfg(test)]
+#[path = "archive_tests.rs"]
+mod tests;

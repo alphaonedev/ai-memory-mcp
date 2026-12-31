@@ -68,6 +68,7 @@ fn run_rules_enable_refuses_inert_matcher_3031() {
             enabled: false,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();
@@ -109,6 +110,7 @@ fn run_rules_enable_and_disable_roundtrip() {
             reason: "toggle me".into(),
             namespace: "_global".into(),
             disabled: true,
+            pinned: false,
             sign: true,
         },
     };
@@ -247,6 +249,7 @@ fn run_rules_remove_signed_deletes_row() {
             reason: "rm me".into(),
             namespace: "_global".into(),
             disabled: false,
+            pinned: false,
             sign: true,
         },
     };
@@ -330,6 +333,7 @@ fn run_rules_sign_seed_signs_existing_rules() {
             enabled: true,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();
@@ -428,6 +432,7 @@ pub(super) fn assert_sign_seed_succeeds_with_key_dir_only(
             enabled: true,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();
@@ -575,6 +580,7 @@ fn run_rules_sign_seed_neither_layout_falls_through_to_legacy_path_and_errors() 
             enabled: true,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();

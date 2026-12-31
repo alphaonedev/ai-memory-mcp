@@ -202,7 +202,7 @@ pub(super) fn by_id_refusal(e: anyhow::Error, action: &str) -> StoreError {
             target: refused.id.clone(),
             reason: refused.to_string(),
         },
-        Err(other) => box_err(other),
+        Err(other) => write_funnel_err(other),
     }
 }
 

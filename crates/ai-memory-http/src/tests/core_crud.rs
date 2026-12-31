@@ -58,6 +58,8 @@ async fn store_and_retrieve_via_state() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let id = db::insert(&lock.0, &mem).unwrap();
     let got = db::get(&lock.0, &id).unwrap().unwrap();
@@ -100,6 +102,8 @@ async fn recall_via_state() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(&lock.0, &mem).unwrap();
     let (results, _outcome) = db::recall(
@@ -197,6 +201,8 @@ async fn create_and_update_with_metadata() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let id = db::insert(&lock.0, &mem).unwrap();
 
@@ -467,6 +473,8 @@ async fn http_update_memory_uses_appstate() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap()
     };
@@ -530,6 +538,8 @@ async fn http_update_memory_enforces_lifecycle_transition_1726() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let (legal_id, illegal_id) = {
         let lock = state.lock().await;
@@ -828,6 +838,8 @@ fn http_sync_push_applies_archives() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: crate::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
             };
             db::insert(&lock.0, &mem).unwrap()
         };
@@ -913,6 +925,8 @@ async fn http_archive_by_ids_happy_path() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap()
     };
@@ -994,6 +1008,8 @@ async fn http_archive_by_ids_default_reason() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap()
     };

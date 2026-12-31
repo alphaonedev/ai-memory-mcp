@@ -159,6 +159,7 @@ const WRITE_TOOLS: &[&str] = &[
     "memory_lease_release",
     "memory_lease_renew",
     "memory_link",
+    "memory_resolve",
     "memory_namespace_clear_standard",
     "memory_namespace_set_standard",
     "memory_notify",
@@ -220,6 +221,12 @@ const HTTP_CELLS: &[(&str, &str, Expect)] = &[
     ("DELETE", r::MEMORIES_ID, NotDurable),
     ("POST", r::MEMORIES_ID_PROMOTE, NotDurable),
     ("POST", r::MEMORIES_ID_CORROBORATE, NotDurable),
+    ("POST", r::MEMORIES_ID_PAYLOAD, NotDurable),
+    ("GET", r::MEMORIES_ID_PAYLOAD, Answers),
+    ("POST", r::SKILLS_ID_OUTCOMES, NotDurable),
+    ("POST", r::SKILLS_ID_ROLLBACK, NotDurable),
+    ("POST", r::SOVEREIGN_AGREEMENTS_VERIFY, Answers),
+    ("POST", r::SOVEREIGN_ERASE_RECEIPTS_VERIFY, Answers),
     ("POST", r::CAPTURE_TURN, NotDurable),
     ("GET", r::SEARCH, Answers),
     ("GET", r::RECALL, Answers),
@@ -232,6 +239,7 @@ const HTTP_CELLS: &[(&str, &str, Expect)] = &[
     ("GET", r::TOOLS_LIST, Answers),
     ("POST", r::MEMORY_LOAD_FAMILY, Answers),
     ("POST", r::LINKS, NotDurable),
+    ("POST", r::MEMORIES_RESOLVE, NotDurable),
     ("DELETE", r::LINKS, NotDurable),
     ("GET", r::LINKS_ID, Answers),
     ("GET", r::MEMORIES_ID_LINEAGE, Answers),
@@ -283,6 +291,7 @@ const HTTP_CELLS: &[(&str, &str, Expect)] = &[
     ("POST", r::NOTIFY, NotDurable),
     ("POST", r::A2A, NotDurable),
     ("GET", r::AGENT_CARD, Answers),
+    ("GET", r::A2A_STREAM, Answers),
     ("GET", r::INBOX, Answers),
     ("GET", r::INBOX_STREAM, Answers),
     ("POST", r::SUBSCRIPTIONS, NotDurable),
@@ -437,6 +446,8 @@ fn spawn_child_with(
             ai_memory::identity::test_key_dir::install(),
         )
         .env("AI_MEMORY_EMBED_OFFLINE", "1")
+        // #2046 — keyless loopback SIGKILL durability harness; explicit opt-out.
+        .env("AI_MEMORY_REQUIRE_API_KEY", "0")
         .env(TEST_FORENSIC_WRITER_DELAY_ENV, "0")
         .env(TEST_FORENSIC_WRITER_HOLD_DIR_ENV, hold)
         .current_dir(home)

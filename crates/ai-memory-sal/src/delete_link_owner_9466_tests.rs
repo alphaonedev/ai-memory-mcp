@@ -297,6 +297,8 @@ pub fn seed_memory(title: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory_core::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

@@ -131,6 +131,8 @@ pub fn memory(id: &str, title: &str, cell: Cell, kind: MemoryKind, access_count:
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

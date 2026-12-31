@@ -58,9 +58,10 @@ pub use ack_barrier::{
 
 mod chain;
 mod constants;
-mod forensic_io;
+pub(crate) mod forensic_io;
 mod integrity;
 mod keys;
+mod keys_pqc;
 mod payload;
 mod pending_anchor;
 mod reanchor;
@@ -92,11 +93,21 @@ pub use self::constants::{
     RESTORE_SANCTION_DOMAIN, RESTORE_SANCTION_LOG_FILENAME, ROLLBACK_SOURCE_TPM2_NV,
     ROLLBACK_SOURCE_WITNESS_LOG, STOPPER_KEY_DIR_ENV, STOPPER_KEY_LABEL, STOPPER_PUBKEY_ENV,
     STOPPER_RESOLVED_BY, WATERMARK_INTERVAL, WITNESS_CHECKPOINT_NAMESPACE, WITNESS_KEY_DIR_ENV,
-    WITNESS_KEY_LABEL, WITNESS_PUBKEY_ENV, WITNESS_RESOLVED_BY,
+    WITNESS_KEY_LABEL, WITNESS_MLDSA87_PUBKEY_ENV, WITNESS_PUBKEY_ENV, WITNESS_RESOLVED_BY,
 };
 pub(crate) use self::forensic_io::align_to_line_end;
 pub use self::forensic_io::env_flag_enabled;
 use self::forensic_io::{list_forensic_files, open_forensic_file_for_read};
+
+/// Open `path` read-only with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, refusing
+/// symlinks, non-regular files, and multi-hardlink files.
+///
+/// # Errors
+/// Returns an `io::Error` if `path` cannot be opened, is a symlink/FIFO/directory,
+/// or has more than one hard link.
+pub fn open_regular_file_nofollow_read(path: &Path) -> std::io::Result<std::fs::File> {
+    open_forensic_file_for_read(path)
+}
 pub use self::integrity::{
     IntegrityRow, LEGACY_CUTOFF_ANCHOR_KIND, LegacyCutoffAnchor, LegacyCutoffAnchorDefect,
     legacy_cutoff_anchor,
@@ -110,6 +121,9 @@ pub use self::keys::{
     resolve_daemon_verifying_key, signing_key_generated_notice, signing_key_provisioning_command,
     unsigned_ledger_refusal, unsigned_ledger_warning, witness_key_dir,
 };
+pub use self::keys_pqc::{
+    WitnessMlDsa87Custody, inspect_witness_mldsa87_custody, load_enrolled_witness_mldsa87_pubkey,
+};
 pub use self::payload::{
     FORENSIC_CLAIMED_CUT_MARKER, FORENSIC_COMMITMENT_PREFIX, FORENSIC_COMMITMENT_WITHHELD,
     FORENSIC_CONTENT_KEY, ForensicDecision, ForensicPayload, escape_claimed_ident,
@@ -119,9 +133,11 @@ pub use self::pending_anchor::{PendingAuditAnchor, witness_record_committed_slot
 pub use self::reanchor::{
     REANCHOR_CHECKPOINT_NAMESPACE, REANCHOR_RESOLVED_BY, ReAnchorCheckpointError,
     build_signed_reanchor_checkpoint, build_signed_reanchor_checkpoint_for_suite,
-    build_signed_reanchor_checkpoint_with_signer, build_signed_reanchor_checkpoint_with_suite,
+    build_signed_reanchor_checkpoint_with_pqc, build_signed_reanchor_checkpoint_with_signer,
+    build_signed_reanchor_checkpoint_with_suite, extract_reanchor_suite_id,
     verify_reanchor_checkpoint, verify_reanchor_checkpoint_with_detached_verifier,
-    verify_reanchor_checkpoint_with_suite, verify_reanchor_checkpoint_with_verifier,
+    verify_reanchor_checkpoint_with_pqc, verify_reanchor_checkpoint_with_suite,
+    verify_reanchor_checkpoint_with_verifier,
 };
 pub(crate) use self::roles::recorder_signing_preimage;
 pub use self::roles::{

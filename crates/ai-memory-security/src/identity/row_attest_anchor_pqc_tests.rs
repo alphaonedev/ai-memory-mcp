@@ -32,13 +32,18 @@ fn load_dir_allows_reserved_pqc_key_suffixes_pqc_p1_2() {
     // Stem-suffix PQC public keys (current + archived) + trailing-suffix forms + bare forms.
     let pqc_files: &[(&str, usize)] = &[
         ("ai:alice.mldsa65.pub", 1952),
+        ("ai:alice.mldsa87.pub", 2592),
         ("ai:alice.mlkem768.pub", 1184),
+        ("ai:alice.mlkem1024.pub", 1568),
         ("ai:alice.hybrid.pub", 1984),
         ("ai:alice.pqc.pub", 1952),
         ("ai:alice.mldsa65.pub.1750000000", 1952),
+        ("ai:alice.mldsa87.pub.1750000000", 2592),
         ("ai:alice.hybrid.pub.1750000000-1", 1984),
         ("ai:alice.pub.mldsa65", 1952),
+        ("ai:alice.pub.mldsa87", 2592),
         ("ai:alice.pub.mlkem768", 1184),
+        ("ai:alice.pub.mlkem1024", 1568),
         ("ai:alice.pub.hybrid", 1984),
         ("ai:alice.pub.pqc", 1952),
         ("ai:alice.pub.mldsa65.1750000000", 1952),

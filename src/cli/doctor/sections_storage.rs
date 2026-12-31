@@ -6,7 +6,8 @@
 
 use super::probe::{
     DiagnosticProbe, FACT_ACTION_TRANSITION_NONCES, FACT_CORE_RELATIONS, FACT_DIM_VIOLATIONS,
-    FACT_DURABILITY_CLASS, FACT_RPO_ON_POWER_LOSS, FACT_SYNCHRONOUS, FACT_SYNCHRONOUS_RESOLVED,
+    FACT_DURABILITY_CLASS, FACT_EMBEDDING_DIMENSION_MISMATCH, FACT_EMBEDDING_DIMENSION_STORED,
+    FACT_EMBEDDINGS_AT_RISK, FACT_RPO_ON_POWER_LOSS, FACT_SYNCHRONOUS, FACT_SYNCHRONOUS_RESOLVED,
     FTS_INTEGRITY_READ_ONLY, ReportSection, Severity, append_note,
 };
 use crate::db;
@@ -61,6 +62,99 @@ pub(super) fn synchronous_escalation(
     None
 }
 
+/// `#8259` — SQLite corpus embedding dimension parity probe.
+/// Compares the stored `memories.embedding_dim` corpus property against the
+/// configured embedder dimension and emits the exact `#8259` facts
+/// (`embedding_dimension_configured`, `embedding_dimension_stored`,
+/// `embeddings_at_risk`, `embedding_dimension_mismatch`), escalating to
+/// `Critical` when embedded rows disagree with the configured dimension.
+pub(super) fn append_sqlite_embedding_dim_facts_8259(
+    conn: &rusqlite::Connection,
+    configured_dim: Option<u32>,
+    facts: &mut Vec<(String, String)>,
+    severity: &mut Severity,
+    note: &mut Option<String>,
+) {
+    use rusqlite::OptionalExtension as _;
+
+    facts.push((
+        "embedding_dimension_configured".into(),
+        configured_dim.map_or_else(|| "unset".into(), |d| d.to_string()),
+    ));
+    let stored_dim: Result<Option<i64>, _> = conn
+        .query_row(
+            "SELECT embedding_dim FROM memories \
+             WHERE embedding IS NOT NULL AND embedding_dim IS NOT NULL \
+             GROUP BY embedding_dim ORDER BY COUNT(*) DESC, embedding_dim ASC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional();
+    match stored_dim {
+        Err(e) => {
+            facts.push((FACT_EMBEDDING_DIMENSION_STORED.into(), "unknown".into()));
+            facts.push((FACT_EMBEDDINGS_AT_RISK.into(), "unknown".into()));
+            facts.push((FACT_EMBEDDING_DIMENSION_MISMATCH.into(), "unknown".into()));
+            let err_text = e.to_string();
+            let missing_schema = err_text.contains(field_names::SQLITE_NO_SUCH_TABLE)
+                || err_text.contains("no such column");
+            if !missing_schema {
+                *severity = Severity::Critical;
+                let msg = format!("embedding_dimension_mismatch probe failed on SQLite: {e}");
+                append_note(note, &msg);
+            }
+        }
+        Ok(None) => {
+            facts.push((FACT_EMBEDDING_DIMENSION_STORED.into(), "none".into()));
+            facts.push((FACT_EMBEDDINGS_AT_RISK.into(), "0".into()));
+            facts.push((FACT_EMBEDDING_DIMENSION_MISMATCH.into(), "false".into()));
+        }
+        Ok(Some(stored)) => {
+            facts.push((FACT_EMBEDDING_DIMENSION_STORED.into(), stored.to_string()));
+            let mismatch = configured_dim.is_some_and(|c| i64::from(c) != stored);
+            let at_risk: i64 = match configured_dim {
+                Some(cfg_u32) if mismatch => conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM memories \
+                         WHERE embedding IS NOT NULL AND embedding_dim IS NOT NULL \
+                           AND embedding_dim != ?1",
+                        [i64::from(cfg_u32)],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0),
+                _ => 0,
+            };
+            facts.push((FACT_EMBEDDINGS_AT_RISK.into(), at_risk.to_string()));
+            facts.push((
+                FACT_EMBEDDING_DIMENSION_MISMATCH.into(),
+                if mismatch { "true" } else { "false" }.into(),
+            ));
+            if mismatch {
+                let cfg_d = configured_dim.unwrap_or(0);
+                if at_risk > 0 {
+                    *severity = Severity::Critical;
+                    let msg = format!(
+                        "embedding_dimension_mismatch (#8259): SQLite corpus stores \
+                         {stored}-dim vectors ({at_risk} embedded rows at risk) while \
+                         configured embedder expects {cfg_d}-dim; align `[embeddings].model`/dim \
+                         or run `ai-memory reembed` to rebuild the corpus vectors"
+                    );
+                    append_note(note, &msg);
+                } else {
+                    if *severity != Severity::Critical {
+                        *severity = Severity::Warning;
+                    }
+                    let msg = format!(
+                        "embedding_dimension_mismatch (#8259): SQLite corpus stored dim \
+                         {stored} disagrees with configured dim {cfg_d} (0 rows at risk)"
+                    );
+                    append_note(note, &msg);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn section_storage(conn: &rusqlite::Connection, db_path: &Path) -> ReportSection {
     let mut facts = Vec::new();
     let mut severity = Severity::Info;
@@ -112,6 +206,26 @@ pub(super) fn section_storage(conn: &rusqlite::Connection, db_path: &Path) -> Re
         Err(e) => {
             facts.push(("dim_violations_error".into(), e.to_string()));
         }
+    }
+
+    // #8259 — SQLite parity for corpus embedding dimension vs configured embedder
+    // dimension (mirrors PG's `assemble_postgres_embedding_dim_section_8259`).
+    {
+        #[cfg(feature = "sal")]
+        let configured_dim = {
+            let app_config = crate::config::AppConfig::load();
+            let tier_config = app_config.effective_tier(None).config();
+            crate::daemon_runtime::resolve_configured_embedding_dim_value(&app_config, &tier_config)
+        };
+        #[cfg(not(feature = "sal"))]
+        let configured_dim: Option<u32> = None;
+        append_sqlite_embedding_dim_facts_8259(
+            conn,
+            configured_dim,
+            &mut facts,
+            &mut severity,
+            &mut note,
+        );
     }
 
     // v1.0.0 (#3113) — CORE-RELATION INTEGRITY. The migration ladder's
@@ -239,6 +353,53 @@ pub(super) fn section_storage(conn: &rusqlite::Connection, db_path: &Path) -> Re
         facts.push(("at_rest".into(), "sqlcipher".into()));
     } else {
         facts.push(("at_rest".into(), "ENCRYPT_AT_REST".into()));
+    }
+
+    // #10840 — Unix DB file permission check: flag SQLite DB files (and
+    // `-wal`/`-shm` sidecars) with group/world permission bits set
+    // (`mode & 0o077 != 0`), recommending `chmod 0600`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let raw_path = db_path.to_string_lossy();
+        if !raw_path.is_empty() && raw_path != ":memory:" && !raw_path.starts_with("file:") {
+            if let Ok(meta) = std::fs::metadata(db_path) {
+                let mode = meta.permissions().mode() & 0o777;
+                facts.push(("db_file_mode".into(), format!("{mode:04o}")));
+                if mode & 0o077 != 0 {
+                    if severity == Severity::Info {
+                        severity = Severity::Warning;
+                    }
+                    let perm_note = format!(
+                        "SQLite database {} has lax permissions (mode {mode:04o}, group/world \
+                         bits set); tighten with `chmod 0600 {}`",
+                        crate::url_display::db_path_display(db_path),
+                        crate::url_display::db_path_display(db_path),
+                    );
+                    append_note(&mut note, &perm_note);
+                }
+            }
+            for suffix in ["-wal", "-shm"] {
+                let mut sidecar = db_path.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                let sidecar_path = Path::new(&sidecar);
+                if let Ok(meta) = std::fs::metadata(sidecar_path) {
+                    let mode = meta.permissions().mode() & 0o777;
+                    if mode & 0o077 != 0 {
+                        if severity == Severity::Info {
+                            severity = Severity::Warning;
+                        }
+                        let side_note = format!(
+                            "SQLite sidecar {} has lax permissions (mode {mode:04o}); tighten \
+                             with `chmod 0600 {}`",
+                            crate::url_display::db_path_display(sidecar_path),
+                            crate::url_display::db_path_display(sidecar_path),
+                        );
+                        append_note(&mut note, &side_note);
+                    }
+                }
+            }
+        }
     }
 
     ReportSection {
@@ -628,5 +789,134 @@ pub(super) struct CorpusLifecycleProbe<'a>(pub(super) &'a rusqlite::Connection);
 impl DiagnosticProbe for CorpusLifecycleProbe<'_> {
     fn run(&self) -> ReportSection {
         section_corpus_lifecycle_1965(self.0)
+    }
+}
+
+/// `#10816` — doctor section surfacing live, undemoted targets of `supersedes` edges.
+pub(super) const SECTION_SUPERSESSION_DRIFT: &str = "Supersession Drift (#10816)";
+
+const SUPERSESSION_DRIFT_SAMPLE_LIMIT: usize = 5;
+const FACT_UNDEMOTED_SUPERSEDES_TARGETS: &str = "undemoted_supersedes_targets";
+
+pub(super) fn section_supersession_drift_10816(conn: &rusqlite::Connection) -> ReportSection {
+    let mut facts = Vec::new();
+    let mut severity = Severity::Info;
+    let mut note: Option<String> = None;
+
+    match crate::storage::count_supersession_drift(conn) {
+        Ok(0) => {
+            facts.push((FACT_UNDEMOTED_SUPERSEDES_TARGETS.into(), "0".into()));
+        }
+        Ok(count) => {
+            severity = Severity::Warning;
+            facts.push((FACT_UNDEMOTED_SUPERSEDES_TARGETS.into(), count.to_string()));
+            if let Ok(samples) = crate::storage::list_supersession_drift_sample(
+                conn,
+                SUPERSESSION_DRIFT_SAMPLE_LIMIT,
+            ) {
+                for row in samples {
+                    facts.push((
+                        format!("drift[{}->{}]", row.winner_id, row.target_id),
+                        format!(
+                            "state={} priority={} confidence={:.2}",
+                            row.lifecycle_state, row.priority, row.confidence
+                        ),
+                    ));
+                }
+            }
+            append_note(
+                &mut note,
+                "live memories with priority > 1 or confidence > 0.2 are still targeted by a \
+                 `supersedes` edge. Run `ai-memory resolve <winner_id> <target_id>` (or \
+                 `--archive`) to demote or archive them atomically.",
+            );
+        }
+        Err(e) => {
+            severity = Severity::Warning;
+            facts.push((
+                FACT_UNDEMOTED_SUPERSEDES_TARGETS.into(),
+                crate::errors::msg::error_line(&e),
+            ));
+        }
+    }
+
+    ReportSection {
+        name: SECTION_SUPERSESSION_DRIFT.into(),
+        severity,
+        facts,
+        note,
+    }
+}
+
+/// Probe for [`section_supersession_drift_10816`].
+pub(super) struct SupersessionDriftProbe<'a>(pub(super) &'a rusqlite::Connection);
+
+impl DiagnosticProbe for SupersessionDriftProbe<'_> {
+    fn run(&self) -> ReportSection {
+        section_supersession_drift_10816(self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests_8259 {
+    use super::*;
+
+    #[test]
+    fn sqlite_embedding_dim_mismatch_escalates_to_critical_8259() {
+        let conn = crate::db::open(Path::new(":memory:")).expect("open memory db");
+        let now = chrono::Utc::now().to_rfc3339();
+        let mem = crate::models::Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            tier: crate::models::Tier::Mid,
+            namespace: "ns-8259".into(),
+            title: "title-8259".into(),
+            content: "content-8259".into(),
+            created_at: now.clone(),
+            updated_at: now,
+            ..Default::default()
+        };
+        let id = crate::db::insert(&conn, &mem).expect("insert");
+        let sample_vec = vec![0.1_f32; 384];
+        let blob: Vec<u8> = sample_vec.iter().flat_map(|f| f.to_le_bytes()).collect();
+        conn.execute(
+            "UPDATE memories SET embedding = ?1, embedding_dim = 384 WHERE id = ?2",
+            rusqlite::params![blob, id],
+        )
+        .expect("stamp 384-dim embedding");
+
+        // Matching dim -> Info, mismatch=false, at_risk=0.
+        let mut facts = Vec::new();
+        let mut sev = Severity::Info;
+        let mut note = None;
+        append_sqlite_embedding_dim_facts_8259(&conn, Some(384), &mut facts, &mut sev, &mut note);
+        assert_eq!(sev, Severity::Info);
+        assert!(facts.contains(&("embedding_dimension_configured".into(), "384".into())));
+        assert!(facts.contains(&("embedding_dimension_stored".into(), "384".into())));
+        assert!(facts.contains(&("embeddings_at_risk".into(), "0".into())));
+        assert!(facts.contains(&("embedding_dimension_mismatch".into(), "false".into())));
+        assert!(note.is_none());
+
+        // Mismatched dim (768 configured vs 384 stored) -> Critical, at_risk=1, note set.
+        let mut facts2 = Vec::new();
+        let mut sev2 = Severity::Info;
+        let mut note2 = None;
+        append_sqlite_embedding_dim_facts_8259(
+            &conn,
+            Some(768),
+            &mut facts2,
+            &mut sev2,
+            &mut note2,
+        );
+        assert_eq!(sev2, Severity::Critical);
+        assert!(facts2.contains(&("embedding_dimension_configured".into(), "768".into())));
+        assert!(facts2.contains(&("embedding_dimension_stored".into(), "384".into())));
+        assert!(facts2.contains(&("embeddings_at_risk".into(), "1".into())));
+        assert!(facts2.contains(&("embedding_dimension_mismatch".into(), "true".into())));
+        assert!(
+            note2.as_deref().is_some_and(
+                |n| n.contains("embedding_dimension_mismatch") && n.contains("reembed")
+            ),
+            "expected remediation note, got {note2:?}"
+        );
     }
 }

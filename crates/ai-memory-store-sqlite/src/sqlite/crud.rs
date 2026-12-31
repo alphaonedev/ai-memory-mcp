@@ -564,8 +564,11 @@ impl SqliteStore {
             // above (the ownership gate already ran inside it), so an illegal
             // edge, an error or a crash between them leaves the row exactly as it
             // was instead of persisting the patch alone.
+            let is_operator = patch.authority_origin_operator_verified.unwrap_or_else(|| {
+                ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id)
+            });
             let found = db::in_write_txn(conn, || {
-                let (found, _content_changed) = db::update_with_expected_version(
+                let (found, _content_changed) = db::update_with_continuity_fields(
                     conn,
                     id,
                     patch.title.as_deref(),
@@ -585,6 +588,9 @@ impl SqliteStore {
                     None,
                     // v1.0.0 #1834 — thread the patch's valid_until (valid_from immutable).
                     patch.valid_until.as_deref(),
+                    patch.authority_origin,
+                    patch.falsifiers.as_deref(),
+                    is_operator,
                 )?;
                 #[cfg(any(test, feature = "test-support"))]
                 crate::durability::test_in_tx_fault::patched_before_lifecycle(id);
@@ -632,32 +638,26 @@ impl SqliteStore {
             // FIRST, through the scalar probe (never the full-row `get`, whose
             // mapper is pinned fail-closed on an unopenable at-rest envelope — the
             // #2488 lesson), because the gate below is DERIVED from it.
-            let retains = db::namespace_by_id(conn, id)
+            let inbox_retains = db::namespace_by_id(conn, id)
                 .map_err(box_err)?
                 .as_deref()
                 .is_some_and(crate::visibility::inbox_delete_retains);
-            // Parity finding #4 — SAL-level caller-owns gate (postgres parity;
-            // pg enforces the same gate in its trait `delete`).
-            // Inbox carve-out for delete: the addressed recipient may delete a
-            // message sent to it, mirroring HTTP `delete_memory` / MCP
-            // `memory_delete` — but ONLY on the path that archives. Passing a
-            // bare `true` here admitted the recipient for every delete while the
-            // routing below retained only inbox rows, so a non-owner who merely
-            // had a row addressed to it could erase that row — sever, tombstone,
-            // crypto-erase — in any other namespace (pre-dates #3730 on this
-            // adapter; measured 2026-09-15, pinned by
-            // recipient_gate_derived_from_namespace_3730). One predicate governs
-            // both the admission and the disposition.
+            // #10843 — recipient ownership carve-out stays strictly bound to
+            // `inbox_delete_retains`, while `AI_MEMORY_APPEND_ONLY=1` also
+            // routes `delete` through `delete_archive_first` so active rows
+            // never hard-vanish via `memory_delete` (GDPR crypto-erase stays
+            // explicit via `memory_forget`).
             assert_caller_owns_for_mutation(
                 conn,
                 ctx,
                 id,
                 "delete",
-                retains,
+                inbox_retains,
                 crate::identity::owner_stamp::funnel::DELETE,
             )?;
             owner_gate_test_hook(id);
-            let removed = if retains {
+            let archive_first = inbox_retains || crate::config::append_only_enabled();
+            let removed = if archive_first {
                 db::delete_archive_first(conn, id).map_err(box_err)?
             } else {
                 db::delete(conn, id).map_err(box_err)?
@@ -694,7 +694,7 @@ impl SqliteStore {
                 .metadata_eq
                 .as_ref()
                 .map(|m| (m.key.as_str(), m.value.as_str()));
-            let rows = db::list_filtered(
+            let rows = db::list_with_review_due_before(
                 conn,
                 filter.namespace.as_deref(),
                 filter.tier.as_ref(),
@@ -722,6 +722,7 @@ impl SqliteStore {
                 // v1.0.0 #1834 — claim-bitemporal AS-OF from the SAL Filter.
                 filter.valid_at.as_deref(),
                 metadata_eq,
+                filter.review_due_before.as_deref(),
             )
             .map_err(box_err)?;
             // #910 SAL-level scope=private gate (see `is_visible_to_caller`

@@ -55,7 +55,7 @@ impl McpTool for KgInvalidateTool {
         crate::tool_schema::tool_names::MEMORY_KG_INVALIDATE
     }
     fn description() -> &'static str {
-        "Mark a KG link as superseded by setting its valid_until column."
+        "Invalidate KG link."
     }
     fn docs() -> &'static str {
         "Pillar 2 / Stream C: set valid_until on (source_id, target_id, relation). valid_until \
@@ -92,13 +92,23 @@ pub fn handle_kg_invalidate(
     let relation = params["relation"].as_str().ok_or("relation is required")?;
     validate::RequestValidator::validate_link_triple(source_id, target_id, relation)
         .map_err(|e| e.to_string())?;
-    let valid_until = params[param_names::VALID_UNTIL]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(ts) = valid_until {
-        validate::validate_expires_at_format(ts).map_err(|e| e.to_string())?;
-    }
+    // `#9029` — validate `valid_until` with its own field name and reject
+    // empty or non-string values rather than silently dropping them to `None`.
+    let valid_until = match params.get(param_names::VALID_UNTIL) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return Err(
+                    "valid_until must be an RFC3339 timestamp (got empty string)".to_string(),
+                );
+            }
+            validate::validate_rfc3339_timestamp(param_names::VALID_UNTIL, t)
+                .map_err(|e| e.to_string())?;
+            Some(t)
+        }
+        Some(_) => return Err("valid_until must be an RFC3339 timestamp string".to_string()),
+    };
 
     // #9708: resolve the enforced caller and read the source row ONCE via
     // `db::get_any` (unfiltered by lifecycle state, matching the #3270 authz

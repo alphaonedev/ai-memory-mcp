@@ -567,7 +567,7 @@ pub(super) async fn reconcile_envelope_owner_known(
     // Re-seal the SAME plaintext under the retained identity. `seal_content`
     // fails closed on an empty retained id, rolling the enclosing transaction
     // back rather than leaving an unreadable row on disk.
-    let repaired = seal_content_guarded(&mut *conn, plaintext, retained).await?;
+    let repaired = seal_content_guarded_bound(&mut *conn, plaintext, retained, id).await?;
     let Some((repaired_envelope, placeholder)) = repaired else {
         return Err(StoreError::IntegrityFailed {
             detail: format!(

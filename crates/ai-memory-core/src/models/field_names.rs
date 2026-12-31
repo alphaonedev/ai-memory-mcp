@@ -106,6 +106,13 @@ pub const ARCHIVE_REASON_FEDERATION_MERGE: &str = "federation_merge";
 /// (plus its links) under this reason in the consolidate tx, so
 /// `archive restore` can bring it back. One spelling for both backends.
 pub const ARCHIVE_REASON_CONSOLIDATE: &str = "consolidate";
+/// #10816 — `archive_reason` for a superseded loser archived atomically via
+/// `resolve_link_atomic` (`ResolveMode::Archive`) on both SQLite and Postgres.
+pub const ARCHIVE_REASON_SUPERSEDED: &str = "superseded";
+/// #10816 — wire receipt field indicating the loser row was demoted in place.
+pub const LOSER_DEMOTED: &str = "loser_demoted";
+/// #10816 — wire receipt field indicating the loser row was archived.
+pub const LOSER_ARCHIVED: &str = "loser_archived";
 /// `atomisation_archived_at` — wire/row field name.
 pub const ATOMISATION_ARCHIVED_AT: &str = "atomisation_archived_at";
 /// `atom_count` — wire/row field name.
@@ -118,6 +125,16 @@ pub const ATOM_OF: &str = "atom_of";
 pub const MENTIONED_ENTITY_ID: &str = "mentioned_entity_id";
 /// `attest_level` — wire/row field name.
 pub const ATTEST_LEVEL: &str = "attest_level";
+/// `recall_coverage` — `#10839` additive recall blind-spot envelope key.
+pub const RECALL_COVERAGE: &str = "recall_coverage";
+/// `auto_close_superseded` — `#10839` opt-in `supersedes` target closure flag.
+pub const AUTO_CLOSE_SUPERSEDED: &str = "auto_close_superseded";
+/// `superseded_closed` — `#10839` link receipt key indicating target closure.
+pub const SUPERSEDED_CLOSED: &str = "superseded_closed";
+/// `superseded_valid_until` — `#10839` link receipt key carrying closure timestamp.
+pub const SUPERSEDED_VALID_UNTIL: &str = "superseded_valid_until";
+/// SQLite UTC fractional-second datetime parse format (`YYYY-MM-DD HH:MM:SS.fff`).
+pub const SQLITE_DATETIME_FRAC_FMT: &str = "%Y-%m-%d %H:%M:%S%.f";
 /// `shared_from` — id of the source row a `memory_share` copy was cloned from
 /// (#8513 re-owned-row provenance).
 pub const SHARED_FROM: &str = "shared_from";
@@ -689,3 +706,12 @@ pub const LINKS_APPLIED: &str = "links_applied";
 pub const SOURCE_CID: &str = "source_cid";
 /// `target_cid` — lineage-DAG target content-id mirror column/wire field.
 pub const TARGET_CID: &str = "target_cid";
+pub const AUTHORITY_ORIGIN: &str = "authority_origin";
+pub const FALSIFIERS: &str = "falsifiers";
+pub const PINNED: &str = "pinned";
+pub const PINNED_RULES: &str = "pinned_rules";
+pub const OPERATOR_VERIFIED: &str = "operator_verified";
+pub const PINNED_RULES_TRUNCATED: &str = "pinned_rules_truncated";
+pub const PINNED_RULES_WARNING: &str = "pinned_rules_warning";
+pub const SOURCE_REF: &str = "source_ref";
+pub const NEEDS_RECHECK: &str = "needs_recheck";

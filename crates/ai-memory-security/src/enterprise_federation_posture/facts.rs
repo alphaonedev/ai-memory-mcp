@@ -39,3 +39,44 @@ impl PostureFacts {
         self.checks.iter().filter(|c| !c.pass).count()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posture_facts_new_all_pass_and_failing_count_cov() {
+        let empty = PostureFacts::default();
+        assert!(empty.all_pass());
+        assert_eq!(empty.failing_count(), 0);
+
+        let all_ok = PostureFacts::new(vec![PostureCheck {
+            control: "tls".into(),
+            required: "on".into(),
+            actual: "on".into(),
+            pass: true,
+            remediation: String::new(),
+        }]);
+        assert!(all_ok.all_pass());
+        assert_eq!(all_ok.failing_count(), 0);
+
+        let mixed = PostureFacts::new(vec![
+            PostureCheck {
+                control: "tls".into(),
+                required: "on".into(),
+                actual: "on".into(),
+                pass: true,
+                remediation: String::new(),
+            },
+            PostureCheck {
+                control: "quorum".into(),
+                required: ">=2".into(),
+                actual: "0".into(),
+                pass: false,
+                remediation: "configure peers".into(),
+            },
+        ]);
+        assert!(!mixed.all_pass());
+        assert_eq!(mixed.failing_count(), 1);
+    }
+}

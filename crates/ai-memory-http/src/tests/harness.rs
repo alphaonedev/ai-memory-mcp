@@ -375,6 +375,8 @@ pub(super) async fn insert_test_memory(state: &Db, namespace: &str, title: &str)
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(&lock.0, &mem).unwrap()
 }
@@ -417,6 +419,8 @@ pub(super) async fn seed_lineage_pair() -> (Db, String, String) {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let (a, r) = {
         let lock = state.lock().await;
@@ -725,6 +729,8 @@ pub async fn seed_governance_policy(state: &Db, ns: &str, policy: serde_json::Va
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let standard_id = db::insert(&lock.0, &standard).unwrap();
     db::set_namespace_standard(&lock.0, ns, &standard_id, None).unwrap();
@@ -916,6 +922,16 @@ pub fn test_app_state(db: Db) -> AppState {
         ),
         http_identity_mode: crate::config::HttpIdentityMode::default(),
     }
+}
+
+pub(crate) fn test_enrolled_identity_headers(
+    api_key: &str,
+    agent: &str,
+) -> crate::handlers::identity_binding::IdentityHeaders {
+    let mut hm = axum::http::HeaderMap::new();
+    hm.insert("x-api-key", api_key.parse().expect("valid api key header"));
+    hm.insert("x-agent-id", agent.parse().expect("valid agent id header"));
+    crate::handlers::identity_binding::IdentityHeaders::from(hm)
 }
 
 pub use tests_3582_legacy_push::with_legacy_push_env;

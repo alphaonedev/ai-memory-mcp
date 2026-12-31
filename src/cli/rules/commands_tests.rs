@@ -112,6 +112,7 @@ fn rule_to_json_encodes_signature_as_base64() {
         enabled: true,
         signature: None,
         attest_level: "unsigned".into(),
+        pinned: false,
     };
     let v = rule_to_json(&rule);
     assert_eq!(v["signature_b64"], serde_json::Value::Null);
@@ -390,6 +391,7 @@ fn sign_seed_rules_marks_all_rows_operator_signed() {
                 enabled: false,
                 signature: None,
                 attest_level: "unsigned".into(),
+                pinned: false,
             },
         )
         .unwrap();
@@ -504,6 +506,7 @@ fn run_rules_add_without_sign_refuses() {
             reason: "test".into(),
             namespace: "_global".into(),
             disabled: false,
+            pinned: false,
             sign: false,
         },
     };
@@ -534,6 +537,7 @@ fn run_rules_add_with_sign_persists_signed_rule() {
             reason: "rm-rf is bad".into(),
             namespace: "_global".into(),
             disabled: false,
+            pinned: false,
             sign: true,
         },
     };
@@ -570,6 +574,7 @@ fn run_rules_add_with_bad_matcher_json_errors() {
             reason: "x".into(),
             namespace: "_global".into(),
             disabled: false,
+            pinned: false,
             sign: true,
         },
     };
@@ -598,6 +603,7 @@ fn run_rules_add_disabled_lands_disabled_row() {
             reason: "noisy".into(),
             namespace: "_global".into(),
             disabled: true,
+            pinned: false,
             sign: true,
         },
     };
@@ -677,6 +683,7 @@ fn rules_add_refuses_invalid_json_and_regex_metachars() {
                 reason: "test".into(),
                 namespace: "global".into(),
                 disabled: false,
+                pinned: false,
                 sign: true,
             },
         };
@@ -753,6 +760,7 @@ fn rules_enable_and_disable_refuse_missing_corrupt_and_inert_rows() {
             enabled: false,
             signature: None,
             attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
+            pinned: false,
         };
         rules_store::insert(&conn, &rule).unwrap();
     }
@@ -797,6 +805,7 @@ fn rules_keygen_refuses_overwrite_warns_on_force_and_dormant_rules() {
         enabled: true,
         signature: None,
         attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
+        pinned: false,
     };
     rules_store::insert(&conn, &rule).unwrap();
     drop(conn);
@@ -995,6 +1004,7 @@ fn sign_seed_rules_is_idempotent_and_rejects_missing_key() {
         enabled: false,
         signature: None,
         attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
+        pinned: false,
     };
     rules_store::insert(&conn, &rule).unwrap();
 
@@ -1162,6 +1172,7 @@ fn run_rules_keygen_warns_when_enabled_unsigned_rule_exists() {
             enabled: true,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();

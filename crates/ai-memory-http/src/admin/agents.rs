@@ -47,22 +47,15 @@ fn register_agent_body(
     agent_id: &str,
     agent_type: &str,
     capabilities: &[String],
-    postgres: bool,
+    _postgres: bool,
 ) -> serde_json::Value {
-    let mut body = json!({
+    json!({
         (field_names::REGISTERED): true,
         "id": id,
         "agent_id": agent_id,
         (field_names::AGENT_TYPE): agent_type,
         (field_names::CAPABILITIES): capabilities,
-    });
-    if postgres && let Some(obj) = body.as_object_mut() {
-        obj.insert(
-            field_names::STORAGE_BACKEND.to_string(),
-            json!(crate::storage::schema_guard::BACKEND_POSTGRES),
-        );
-    }
-    body
+    })
 }
 
 /// #8741 (#9152) — the registration receipt after the `_agents` row went
@@ -269,6 +262,8 @@ pub async fn register_agent(
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         let id = match app.store.store(&ctx, &agent_mem).await {
             Ok(id) => id,

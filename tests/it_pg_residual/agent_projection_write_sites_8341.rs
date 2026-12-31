@@ -48,6 +48,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         "stamp_backlog_chunk",
         1,
     ),
+    ("storage/cv_b2_b5_b6.rs", "store_memory_payload", 1),
     (
         "storage/decontaminate.rs",
         "decontaminate_subtree_write_sqlite",
@@ -123,6 +124,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("storage/forget_erase.rs", "forget_scrub_cid_genesis", 1),
     ("storage/federation_merge.rs", "overwrite_full_row_by_id", 1),
     ("storage/row_decode.rs", "reconcile_envelope_owner", 1),
+    (
+        "storage/recall_corrections.rs",
+        "close_superseded_memory",
+        1,
+    ),
     ("storage/embeddings_space.rs", "reown_in_tx", 1),
     (
         "storage/archive_restore.rs",
@@ -132,11 +138,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("storage/archive_restore.rs", "restore_archived_impl", 1),
     ("storage/agents_auth.rs", "revoke_agent_pubkey_no_tx", 1),
     ("storage/taxonomy_fts.rs", "set_row_metadata", 1),
-    (
-        "storage/lineage_rewind.rs",
-        "stamp_contaminated_descendants_as",
-        1,
-    ),
+    ("storage/lineage_rewind.rs", "stamp_contaminated_ids_as", 1),
     (
         "storage/embeddings_space.rs",
         "stamp_embedding_space_attested",
@@ -175,7 +177,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
 ];
 /// Total of [`PINNED_WRITE_SITES_8341`]; a second pin so a table edit that
 /// drops a row is visible in review.
-const PINNED_WRITE_SITE_TOTAL_8341: usize = 56;
+const PINNED_WRITE_SITE_TOTAL_8341: usize = 58;
 /// Source size ceiling for the scanner time bound (bytes).
 const SCAN_BOUND_BYTES: usize = 200_000;
 /// Wall-clock ceiling for scanning [`SCAN_BOUND_BYTES`].

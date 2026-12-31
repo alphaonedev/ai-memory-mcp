@@ -42,6 +42,10 @@ const EXCLUDED_NON_PRODUCTION_DIRS: &[(&str, &str)] = &[
     ("fuzz", "cargo-fuzz targets, never shipped"),
     ("loadtest", "standalone load-generator crate, never shipped"),
     (
+        "sdk",
+        "standalone client SDK crates, never shipped inside the daemon binary",
+    ),
+    (
         "tools",
         "internal offline developer and orchestration CLI crates, never shipped",
     ),

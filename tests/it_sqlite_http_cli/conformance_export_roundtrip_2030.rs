@@ -277,6 +277,7 @@ fn seed_all_classes(conn: &Connection) {
             enabled: true,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .expect("insert governance rule");

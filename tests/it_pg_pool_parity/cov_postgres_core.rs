@@ -86,6 +86,8 @@ fn mem(id: &str, ns: &str, title: &str, content: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -226,6 +228,9 @@ async fn update_all_patch_fields() {
         expires_at: None,
         namespace: None,
         lifecycle_state: None,
+        authority_origin: None,
+        authority_origin_operator_verified: None,
+        falsifiers: None,
     };
     store.update(&ctx, &id, patch).await.expect("update");
     let got = store.get(&ctx, &id).await.unwrap();

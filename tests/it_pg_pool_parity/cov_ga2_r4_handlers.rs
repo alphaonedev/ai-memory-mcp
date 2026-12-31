@@ -540,6 +540,8 @@ fn mem(id: &str, ns: &str, title: &str, owner: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -1767,7 +1769,7 @@ pg_test!(pg_register_then_bind_postgres_arm, url, {
     )
     .await;
     assert_eq!(rs, StatusCode::CREATED, "register body={rb}");
-    assert_eq!(rb["storage_backend"], "postgres");
+    assert!(rb.get("storage_backend").is_none(), "#8962: {rb}");
 
     let kp = ai_memory::identity::keypair::generate(&agent_id).expect("keypair");
     let pubkey_b64 = kp.public_base64();
@@ -1831,7 +1833,7 @@ pg_test!(pg_import_memories_postgres_arm, url, {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "import body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert_eq!(body["imported"], 2, "both rows import; body={body}");
 });
 
@@ -1859,11 +1861,11 @@ pg_test!(pg_stats_and_gc_postgres_arms, url, {
     let (_store, router) = pg_store_and_router(&url).await;
     let (gs, gb) = get_as(&router, "/api/v1/stats", ADMIN_AGENT).await;
     assert_eq!(gs, StatusCode::OK, "stats body={gb}");
-    assert_eq!(gb["storage_backend"], "postgres");
+    assert!(gb.get("storage_backend").is_none(), "#8962: {gb}");
 
     let (cs, cb) = pg_post(&router, "/api/v1/gc", ADMIN_AGENT, &json!({})).await;
     assert_eq!(cs, StatusCode::OK, "gc body={cb}");
-    assert_eq!(cb["storage_backend"], "postgres");
+    assert!(cb.get("storage_backend").is_none(), "#8962: {cb}");
 });
 
 // admin::export_memories postgres arm.
@@ -1875,7 +1877,7 @@ pg_test!(pg_export_postgres_arm, url, {
     // the same postgres arm.
     let (status, body) = get_as(&router, "/api/v1/export?limit=10", ADMIN_AGENT).await;
     assert_eq!(status, StatusCode::OK, "export body={body}");
-    assert_eq!(body["storage_backend"], "postgres");
+    assert!(body.get("storage_backend").is_none(), "#8962: {body}");
     assert!(body.get("memories").is_some());
 });
 

@@ -8,17 +8,13 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey};
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use super::{
     CAPABILITY_VERSION, CapabilityConfig, MAX_TOKEN_B64_LEN, NAMESPACE_PREFIX_LABEL, OpLevel,
     TOKEN_PREFIX, op_level_of, resolve_capability_issuer_pubkey,
 };
-
-type HmacSha256 = Hmac<Sha256>;
 
 // Domain-separation discriminator baked into the RootBlock CBOR. The key set
 // below ({dom, v, issuer, root_id, caveats}) is DISTINCT from SignableLink
@@ -32,6 +28,7 @@ const KEY_V: &str = "cap_v";
 const KEY_ISSUER: &str = "cap_issuer";
 const KEY_ROOT_ID: &str = "cap_root_id";
 const KEY_ROOT_CAVEATS: &str = "cap_root_caveats";
+const KEY_MAC_ALG: &str = "cap_mac_alg";
 const DOMAIN_ROOT: &str = "ai-memory/capability-root/v1";
 
 // ---------------------------------------------------------------------------
@@ -116,6 +113,11 @@ pub struct RootBlock {
     pub root_id: String,
     /// Caveats bound at mint time under `root_secret`.
     pub root_caveats: Vec<Caveat>,
+    /// Optional algorithm-tagged HMAC algorithm (`None` = legacy `sha256`;
+    /// `Some("sha384")` / `Some("sha512")` for CNSA 2.0 #10521 Phase 3).
+    /// Committed inside the canonical CBOR when `Some` so an attacker cannot
+    /// downgrade or strip the MAC algorithm without invalidating `root_sig`.
+    pub mac_alg: Option<String>,
 }
 
 impl RootBlock {
@@ -133,6 +135,9 @@ impl RootBlock {
             KEY_ROOT_CAVEATS,
             ciborium::Value::Array(self.root_caveats.iter().map(Caveat::to_value).collect()),
         );
+        if let Some(alg) = &self.mac_alg {
+            map.insert(KEY_MAC_ALG, ciborium::Value::Text(alg.clone()));
+        }
         // BTreeMap iteration is lexicographic key order — canonical.
         let entries: Vec<(ciborium::Value, ciborium::Value)> = map
             .into_iter()
@@ -171,8 +176,12 @@ pub struct CapabilityToken {
     pub root_sig: Vec<u8>,
     /// Attenuation caveats appended keyless via [`attenuate`].
     pub ext_caveats: Vec<Caveat>,
-    /// The HMAC-SHA256 chain tag authenticating the whole token.
+    /// The HMAC chain tag authenticating the whole token.
     pub tag: Vec<u8>,
+    /// Optional algorithm-tagged HMAC identifier (`None` = legacy `HMAC-SHA256`;
+    /// `Some("sha384")` / `Some("sha512")` for CNSA 2.0 #10521 Phase 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_alg: Option<String>,
 }
 
 impl std::fmt::Debug for CapabilityToken {
@@ -188,6 +197,7 @@ impl std::fmt::Debug for CapabilityToken {
             .field("root_sig", &crate::REDACTED_PLACEHOLDER)
             .field("ext_caveats", &self.ext_caveats)
             .field("tag", &crate::REDACTED_PLACEHOLDER)
+            .field("mac_alg", &self.mac_alg)
             .finish()
     }
 }
@@ -201,6 +211,22 @@ impl CapabilityToken {
             issuer: self.issuer.clone(),
             root_id: self.root_id.clone(),
             root_caveats: self.root_caveats.clone(),
+            mac_alg: self.mac_alg.clone(),
+        }
+    }
+
+    /// Resolve the token's declared [`crate::identity::hash_alg::HashAlgorithm`].
+    /// `None` maps to legacy [`HashAlgorithm::Sha256`]; unknown tags fail closed.
+    ///
+    /// # Errors
+    /// [`CapReject::Malformed`] on an unrecognised `mac_alg` string.
+    pub fn resolved_mac_algorithm(
+        &self,
+    ) -> std::result::Result<crate::identity::hash_alg::HashAlgorithm, CapReject> {
+        match self.mac_alg.as_deref() {
+            None => Ok(crate::identity::hash_alg::HashAlgorithm::Sha256),
+            Some(name) => crate::identity::hash_alg::HashAlgorithm::from_name(name)
+                .ok_or(CapReject::Malformed),
         }
     }
 
@@ -337,20 +363,17 @@ pub struct VerifiedGrant {
 // mint / attenuate — construction
 // ---------------------------------------------------------------------------
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-    // HMAC accepts a key of any length, so `new_from_slice` cannot fail here.
-    let mut mac =
-        <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
-    mac.update(data);
-    mac.finalize().into_bytes().to_vec()
+fn hmac_with_alg(
+    alg: crate::identity::hash_alg::HashAlgorithm,
+    key: &[u8],
+    data: &[u8],
+) -> Vec<u8> {
+    alg.hmac_bytes(key, data)
 }
 
-/// Mint a fresh root capability token given the issuer's mint `root_secret`.
-///
-/// `root_sig` is the issuer's Ed25519 signature over the root block
-/// (attribution); the returned `tag` is `HMAC(root_secret, root_block)` — the
-/// authority anchor. Callers that require a mandatory expiry (the CLI) should
-/// check [`caveats_have_expiry`] on `root_caveats` first.
+/// Mint a fresh root capability token given the issuer's mint `root_secret`
+/// using the default legacy `HMAC-SHA256` (`mac_alg: None`, byte-identical
+/// to v1.0.0 `cap1:` wire tokens).
 ///
 /// # Errors
 /// Propagates a CBOR encoding error while building the root block.
@@ -361,20 +384,58 @@ pub fn mint_with_secret(
     root_id: &str,
     root_caveats: Vec<Caveat>,
 ) -> Result<CapabilityToken> {
+    mint_with_secret_internal(issuer_key, root_secret, issuer, root_id, root_caveats, None)
+}
+
+/// `#10521` Phase 3 — mint a fresh root capability token with an explicit
+/// algorithm-tagged HMAC (`Sha256`, `Sha384`, or `Sha512`) committed inside
+/// the signed [`RootBlock`] CBOR.
+///
+/// # Errors
+/// Propagates a CBOR encoding error or missing-expiry rejection.
+pub fn mint_with_secret_and_alg(
+    issuer_key: &SigningKey,
+    root_secret: &[u8],
+    issuer: &str,
+    root_id: &str,
+    root_caveats: Vec<Caveat>,
+    mac_alg: crate::identity::hash_alg::HashAlgorithm,
+) -> Result<CapabilityToken> {
+    mint_with_secret_internal(
+        issuer_key,
+        root_secret,
+        issuer,
+        root_id,
+        root_caveats,
+        Some(mac_alg),
+    )
+}
+
+fn mint_with_secret_internal(
+    issuer_key: &SigningKey,
+    root_secret: &[u8],
+    issuer: &str,
+    root_id: &str,
+    root_caveats: Vec<Caveat>,
+    explicit_alg: Option<crate::identity::hash_alg::HashAlgorithm>,
+) -> Result<CapabilityToken> {
     // #10830 (`SEC-P2-3`) — refuse to mint an unbounded (immortal) macaroon
     // lacking a `Caveat::ExpiresAt` bound.
     if !caveats_have_expiry(&root_caveats) {
         anyhow::bail!("capability token requires at least one Caveat::ExpiresAt");
     }
+    let alg = explicit_alg.unwrap_or(crate::identity::hash_alg::HashAlgorithm::Sha256);
+    let mac_alg = explicit_alg.map(|a| a.as_str().to_string());
     let root = RootBlock {
         v: CAPABILITY_VERSION,
         issuer: issuer.to_string(),
         root_id: root_id.to_string(),
         root_caveats: root_caveats.clone(),
+        mac_alg: mac_alg.clone(),
     };
     let root_bytes = root.canonical_cbor()?;
     let root_sig = issuer_key.sign(&root_bytes).to_bytes().to_vec();
-    let tag = hmac_sha256(root_secret, &root_bytes);
+    let tag = hmac_with_alg(alg, root_secret, &root_bytes);
     Ok(CapabilityToken {
         v: CAPABILITY_VERSION,
         issuer: issuer.to_string(),
@@ -383,18 +444,22 @@ pub fn mint_with_secret(
         root_sig,
         ext_caveats: Vec::new(),
         tag,
+        mac_alg,
     })
 }
 
 /// Attenuate a token by appending `caveat`. **Keyless** (needs only the
 /// current tag, not `root_secret`) and **append-only** — the returned token
-/// is strictly narrower than `token`.
+/// is strictly narrower than `token`. Preserves the token's `mac_alg`.
 ///
 /// # Errors
-/// Propagates a CBOR encoding error while folding the caveat.
+/// Propagates a CBOR encoding error or an unrecognised `mac_alg`.
 pub fn attenuate(token: &CapabilityToken, caveat: Caveat) -> Result<CapabilityToken> {
+    let alg = token
+        .resolved_mac_algorithm()
+        .map_err(|e| anyhow::anyhow!("capability attenuate: {e}"))?;
     let cav_bytes = caveat.canonical_cbor()?;
-    let new_tag = hmac_sha256(&token.tag, &cav_bytes);
+    let new_tag = hmac_with_alg(alg, &token.tag, &cav_bytes);
     let mut out = token.clone();
     out.ext_caveats.push(caveat);
     out.tag = new_tag;
@@ -430,9 +495,34 @@ pub fn verify(
     cfg: &CapabilityConfig,
     req: &CapRequest,
 ) -> std::result::Result<VerifiedGrant, CapReject> {
+    verify_with_min_mac_alg(
+        token,
+        cfg,
+        req,
+        crate::identity::hash_alg::HashAlgorithm::Sha256,
+    )
+}
+
+/// `#10521` Phase 3 — verify a capability token while enforcing a minimum
+/// [`crate::identity::hash_alg::HashAlgorithm`] floor (`min_mac_alg`, e.g.
+/// `HashAlgorithm::Sha384` in CNSA 2.0 deployments).
+///
+/// # Errors
+/// Returns [`CapReject`] fail-closed if the token's MAC algorithm is unknown,
+/// weaker than `min_mac_alg`, or fails any cryptographic/caveat check.
+pub fn verify_with_min_mac_alg(
+    token: &CapabilityToken,
+    cfg: &CapabilityConfig,
+    req: &CapRequest,
+    min_mac_alg: crate::identity::hash_alg::HashAlgorithm,
+) -> std::result::Result<VerifiedGrant, CapReject> {
     // 1. version — fail closed on v=2/unknown.
     if token.v != CAPABILITY_VERSION {
         return Err(CapReject::UnsupportedVersion);
+    }
+    let alg = token.resolved_mac_algorithm()?;
+    if alg < min_mac_alg {
+        return Err(CapReject::BadChain);
     }
 
     // 3. issuer pubkey via the CLOSED allowlist (never the agent registry).
@@ -458,10 +548,10 @@ pub fn verify(
         .map_err(|_| CapReject::BadRootSig)?;
 
     // 5. recompute the HMAC chain from root_secret + fold ext_caveats.
-    let mut tag = hmac_sha256(&issuer_cfg.root_secret, &root_bytes);
+    let mut tag = hmac_with_alg(alg, &issuer_cfg.root_secret, &root_bytes);
     for c in &token.ext_caveats {
         let cav = c.canonical_cbor().map_err(|_| CapReject::Malformed)?;
-        tag = hmac_sha256(&tag, &cav);
+        tag = hmac_with_alg(alg, &tag, &cav);
     }
     if tag.ct_eq(&token.tag).unwrap_u8() != 1 {
         return Err(CapReject::BadChain);

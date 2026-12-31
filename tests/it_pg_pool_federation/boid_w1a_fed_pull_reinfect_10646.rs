@@ -49,6 +49,8 @@ fn make_mem(id: &str, ns: &str, lifecycle_state: LifecycleState) -> Memory {
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

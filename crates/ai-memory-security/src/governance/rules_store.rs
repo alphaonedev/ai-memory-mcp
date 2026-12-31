@@ -38,12 +38,18 @@ mod signing_tests;
 use anyhow::{Context, Result};
 use crud::row_to_rule;
 pub use crud::{
-    count_enabled_rules, get, insert, insert_signed, list, remove, remove_signed, set_enabled,
-    set_enabled_signed, update_signature,
+    count_enabled_rules, format_pinned_rules_for_session_start, get, insert, insert_signed, list,
+    list_pinned_for_namespaces, remove, remove_signed, set_enabled, set_enabled_signed,
+    update_signature,
 };
 use rusqlite::{Connection, params};
-pub use signing::{canonical_bytes, canonical_bytes_for_signing, verify_rule_signature};
-pub use types::{ATTEST_OPERATOR_SIGNED, OPERATOR_PUBKEY_KEYGEN_FILE, OPERATOR_PUBKEY_LEGACY_FILE};
+pub use signing::{
+    canonical_bytes, canonical_bytes_for_signing, rule_is_operator_verified, verify_rule_signature,
+};
+pub use types::{
+    ATTEST_OPERATOR_SIGNED, OPERATOR_PUBKEY_KEYGEN_FILE, OPERATOR_PUBKEY_LEGACY_FILE,
+    PINNED_RULES_HARD_CAP,
+};
 pub use types::{OPERATOR_SIGNED_ATTEST_LEVEL, Rule, RuleEnforcement};
 
 /// List only the rules of `kind` that are enabled AND pass the L1-6
@@ -89,14 +95,31 @@ pub use types::{OPERATOR_SIGNED_ATTEST_LEVEL, Rule, RuleEnforcement};
 /// Propagates SQLite errors. Verification failures are NOT errors —
 /// they are logged and the rule is filtered out.
 pub fn list_enabled_by_kind(conn: &Connection, kind: &str) -> Result<Vec<Rule>> {
+    let has_pinned = conn
+        .prepare("PRAGMA table_info(governance_rules)")
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([], |r| r.get::<_, String>(1)).ok().map(|rows| {
+                rows.filter_map(std::result::Result::ok)
+                    .any(|n| n == crate::models::field_names::PINNED)
+            })
+        })
+        .unwrap_or(false);
+    let sql = if has_pinned {
+        "SELECT id, kind, matcher, severity, reason, namespace,
+                created_by, created_at, enabled, signature, attest_level, pinned
+         FROM governance_rules
+         WHERE kind = ?1 AND enabled = 1
+         ORDER BY id ASC"
+    } else {
+        "SELECT id, kind, matcher, severity, reason, namespace,
+                created_by, created_at, enabled, signature, attest_level
+         FROM governance_rules
+         WHERE kind = ?1 AND enabled = 1
+         ORDER BY id ASC"
+    };
     let mut stmt = conn
-        .prepare(
-            "SELECT id, kind, matcher, severity, reason, namespace,
-                    created_by, created_at, enabled, signature, attest_level
-             FROM governance_rules
-             WHERE kind = ?1 AND enabled = 1
-             ORDER BY id ASC",
-        )
+        .prepare(sql)
         .context("rules_store::list_enabled_by_kind: prepare")?;
     let rows = stmt
         .query_map(params![kind], row_to_rule)
@@ -442,6 +465,7 @@ mod tests {
             enabled,
             signature: None,
             attest_level: "unsigned".to_string(),
+            pinned: false,
         }
     }
 

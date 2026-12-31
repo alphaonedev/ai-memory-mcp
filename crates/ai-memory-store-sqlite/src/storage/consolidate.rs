@@ -202,6 +202,10 @@ pub fn consolidate_with_expected_versions(
         // in this same read so the write-time min-propagation stamp below
         // needs no re-read. The derived record cannot outrank the minimum.
         let mut source_trust_tiers: Vec<crate::trust::TrustTier> = Vec::new();
+        // v1.1.0 (#10838) — capture each source's AuthorityOrigin for sticky
+        // taint propagation (lowest-trust lattice join; capped at AgentInference
+        // so automated consolidation never mints OperatorDirective).
+        let mut source_authority_origins: Vec<crate::models::AuthorityOrigin> = Vec::new();
         // v1.0.0 #2935 (R20 residual) — the CONFIDENCE VALUE min-propagation.
         // R20 (#1958) propagated the trust TIER but the confidence float was
         // still hardcoded 1.0 on the derived row, laundering two low-confidence
@@ -232,6 +236,7 @@ pub fn consolidate_with_expected_versions(
                         mem.namespace.clone(),
                     ));
                     source_trust_tiers.push(crate::trust::TrustTier::of_metadata(&mem.metadata));
+                    source_authority_origins.push(mem.authority_origin);
                     min_confidence = min_confidence.min(mem.confidence);
                     max_priority = max_priority.max(mem.priority);
                     all_tags.extend(mem.tags);
@@ -483,6 +488,11 @@ pub fn consolidate_with_expected_versions(
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: crate::models::AuthorityOrigin::propagate_derived(
+                crate::models::AuthorityOrigin::AgentInference,
+                source_authority_origins.iter().copied(),
+            ),
+            falsifiers: Vec::new(),
         };
         // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
         // consolidated candidate row (refusing residual hits) so Redact mode
@@ -609,7 +619,10 @@ pub fn consolidate_with_expected_versions(
                     encrypted_envelope,
                     min_confidence,
                     candidate.memory_kind.as_str(),
-                    citations_json
+                    citations_json,
+                    candidate.authority_origin.as_str(),
+                    serde_json::to_string(&candidate.falsifiers)?,
+                    extract_review_due_at(&candidate.metadata),
                 ],
                 |r| r.get(0),
             ) {

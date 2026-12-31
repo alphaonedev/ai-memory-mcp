@@ -228,6 +228,8 @@ static EXPORT_IMPORT: Classification = Classification {
     tables: &[
         ("memories", Carry::Exact),
         ("memory_links", Carry::Exact),
+        ("a2a_delivery_events", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        ("a2a_delivery_meta", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("a2a_task_memories", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("a2a_tasks", Carry::NotCarried(A2A_NOT_IMPORTED)),
         ("action_edges", Carry::NotCarried(NOT_EXPORT_CLASS)),
@@ -265,6 +267,7 @@ static EXPORT_IMPORT: Classification = Classification {
         ),
         ("federation_push_dlq", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("forget_tombstones", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        ("governance_rules", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("kg_projection_outbox", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("leases", Carry::NotCarried(NOT_EXPORT_CLASS)),
         (
@@ -284,6 +287,7 @@ static EXPORT_IMPORT: Classification = Classification {
             "memory_graph.related_to",
             Carry::NotCarried(GRAPH_PROJECTION),
         ),
+        ("memory_payloads", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("memory_revisions", Carry::NotCarried(NOT_EXPORT_CLASS)),
         (
             "memory_transcript_links",
@@ -303,6 +307,17 @@ static EXPORT_IMPORT: Classification = Classification {
         ("signals", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("signed_events", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("signed_events_dlq", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        ("skill_outcomes", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        ("skill_resources", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        ("skills", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        (
+            "sovereign_clearance_consumptions",
+            Carry::NotCarried(NOT_EXPORT_CLASS),
+        ),
+        (
+            "sovereign_clearance_grants",
+            Carry::NotCarried(NOT_EXPORT_CLASS),
+        ),
         ("subscription_dlq", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("subscription_events", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("subscriptions", Carry::NotCarried(NOT_EXPORT_CLASS)),
@@ -325,7 +340,24 @@ static EXPORT_IMPORT: Classification = Classification {
         expect: restore_snapshot::Expect::PositiveInteger,
     }],
     sparse: &[],
-    null_columns: &[("memories", "encrypted_envelope", SEALED_ROW_UNSEALED)],
+    null_columns: &[
+        ("memories", "encrypted_envelope", SEALED_ROW_UNSEALED),
+        (
+            "memories",
+            "payload_blake3_digest",
+            "v112 CV-B2 optional binary-sidecar digest (#10765/#10806); NULL for plain utf8_text corpus rows",
+        ),
+        (
+            "memories",
+            "verifier_kind",
+            "v112 CV-B1 optional verifier provenance (#10765); NULL on unverified corpus rows",
+        ),
+        (
+            "memories",
+            "verifier_model_family",
+            "v112 CV-B1 optional verifier model family (#10765); NULL on unverified corpus rows",
+        ),
+    ],
     schema: SchemaBaseline::Destination,
 };
 
@@ -451,7 +483,13 @@ async fn seed(store: &PostgresStore, sealed: Sealed) -> Corpus {
     let ctx = ctx().with_server_stamped_principal();
     let mut live = Vec::new();
     for (i, (title, ns, tier, content, tags, with_emb)) in LIVE_ROWS.iter().enumerate() {
-        let mem = corpus_memory(title, ns, tier.clone(), content, tags);
+        let mut mem = corpus_memory(title, ns, tier.clone(), content, tags);
+        if i == 0 {
+            // #10817 (v113): populate `review_due_at` via `metadata.review_due_at`
+            // (synced into `memories.review_due_at` by the v113 trigger) so PG
+            // export/import proves `review_due_at` round-trip fidelity.
+            mem.metadata["review_due_at"] = serde_json::json!("2035-06-15T12:00:00Z");
+        }
         let id = if *with_emb {
             store
                 .store_with_embedding(&ctx, &mem, Some(&embedding(i)), Some(EMBEDDING_SPACE))

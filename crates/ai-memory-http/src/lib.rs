@@ -77,16 +77,16 @@
 // Shared L0/L1/L2/L3 constants re-exported under crate::.
 pub(crate) const HEADER_API_KEY: &str = "x-api-key";
 pub(crate) const SCORE_DISPLAY_ROUND_FACTOR: f64 = 1000.0;
-#[cfg(any(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 pub(crate) const META_KEY_FAMILY: &str = "family";
+#[cfg(any(test, feature = "sal"))]
+pub(crate) use ai_memory_core::META_KEY_GOVERNANCE;
 #[cfg(test)]
 pub(crate) use ai_memory_core::SECS_PER_HOUR;
 pub(crate) use ai_memory_core::{
     DEFAULT_NAMESPACE, HEADER_AI_MEMORY_SIGNATURE, HEADER_AI_MEMORY_TIMESTAMP, META_KEY_AGENT_ID,
-    OP_CLEAR_NAMESPACE_STANDARD, OP_KG_TIMELINE,
+    OP_CLEAR_NAMESPACE_STANDARD, OP_KG_TIMELINE, inbox_namespace,
 };
-#[cfg(any(test, feature = "sal"))]
-pub(crate) use ai_memory_core::{META_KEY_GOVERNANCE, inbox_namespace};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use ai_memory_ml::HEADER_CONTENT_TYPE;
 pub(crate) use ai_memory_ml::MIME_JSON;
@@ -184,7 +184,7 @@ pub(crate) mod a2a {
     pub use ai_memory_a2a::*;
 }
 pub(crate) use ai_memory_engine::background;
-#[cfg(any(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 pub(crate) use ai_memory_engine::boot_cluster;
 pub(crate) use ai_memory_engine::decision;
 pub(crate) use ai_memory_engine::hooks;
@@ -192,14 +192,14 @@ pub(crate) use ai_memory_engine::inbox_wake;
 pub(crate) use ai_memory_engine::portability;
 pub(crate) use ai_memory_engine::reload;
 pub(crate) use ai_memory_engine::subscriptions;
-#[cfg(any(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 pub(crate) use ai_memory_engine::transcripts;
 pub(crate) use ai_memory_engine::write_events;
 pub(crate) mod federation {
     pub use ai_memory_federation::identity_fed as identity;
     pub use ai_memory_federation::*;
 }
-#[cfg(any(test, feature = "sal"))]
+#[cfg(feature = "sal")]
 pub(crate) use ai_memory_engine::param_guard;
 pub(crate) use ai_memory_engine::tool_services as mcp;
 
@@ -364,6 +364,8 @@ pub mod subscriptions_http;
 pub mod swarm_rewind_http;
 pub mod system;
 pub mod transport;
+/// v1.1.0 (#10765, #10806) — outer-loop HTTP surfaces (CV-B2, D7, CV-B6, D11, D12).
+pub mod v110_surfaces;
 #[path = "write_receipt.rs"]
 pub mod write_receipt_http;
 // #1579 B4 — HTTP response-format negotiation (json | toon |
@@ -634,11 +636,13 @@ pub(crate) mod handlers {
     pub use crate::errors_http as errors;
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use crate::fed_env_test_lock;
+    #[cfg(any(test, feature = "sal"))]
+    pub use crate::http;
     #[cfg(any(test, feature = "test-support"))]
     pub use crate::links::*;
     #[cfg(feature = "sal")]
     pub use crate::postgres_gate::*;
-    #[cfg(any(test, feature = "sal"))]
+    #[cfg(feature = "sal")]
     pub use crate::subscriptions_http as subscriptions;
     #[cfg(any(test, feature = "sal"))]
     pub use crate::subscriptions_http::*;
@@ -660,6 +664,6 @@ pub(crate) mod handlers {
         power::*, power_consolidation::*, recall::*, route_1111::*, system::*,
     };
     pub use crate::{approvals_http::*, errors_http::*, http::*, parity::*, transport::*};
-    #[cfg(any(test, feature = "sal"))]
-    pub use crate::{federation_receive, http, postgres_gate, power_consolidation};
+    #[cfg(feature = "sal")]
+    pub use crate::{federation_receive, postgres_gate, power_consolidation};
 }

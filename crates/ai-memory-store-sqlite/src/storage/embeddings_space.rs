@@ -282,7 +282,7 @@ pub fn reown_in_tx(
     } else {
         "1 = 1"
     };
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let update_sql = format!(
         "UPDATE memories \
          SET metadata = json_set(metadata, '$.agent_id', ?1), \

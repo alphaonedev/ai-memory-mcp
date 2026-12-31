@@ -88,7 +88,7 @@ fn args_for(peer_url: &str, insecure: bool) -> SyncDaemonArgs {
 ///
 /// Returns `(base_url, shutdown_notify)`.
 async fn spawn_self_signed_peer() -> (String, Arc<Notify>) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let tls_config =
         tls::load_rustls_config(&fixture("valid_cert.pem"), &fixture("valid_key_pkcs8.pem"))
             .await
@@ -146,7 +146,7 @@ async fn insecure_skip_server_verify_is_refused_by_default_2448() {
     // SAFETY: the process-wide env mutation is serialized by the file-local
     // lock taken above; no other thread in this test binary reads it.
     unsafe { std::env::remove_var(tls::FED_REQUIRE_SERVER_VERIFY_ENV) };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("r203.db");

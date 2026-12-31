@@ -663,6 +663,21 @@ impl PostgresStore {
             valid_until: row
                 .try_get::<Option<String>, _>(field_names::VALID_UNTIL)
                 .unwrap_or(None),
+            // v1.1.0 #10838 — schema v110 AuthorityOrigin provenance.
+            authority_origin: row
+                .try_get::<String, _>(field_names::AUTHORITY_ORIGIN)
+                .ok()
+                .and_then(|s| ai_memory_core::models::AuthorityOrigin::parse_str(&s))
+                .unwrap_or_default(),
+            // v1.1.0 #10835 — schema v110 per-record falsifiers JSON array.
+            falsifiers: match row.try_get::<String, _>(field_names::FALSIFIERS) {
+                Err(_) => Vec::new(),
+                Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+                    tracing::warn!(memory_id = %row_id, "corrupt falsifiers JSON in postgres row: {e}");
+                    ai_memory_security::metrics::record_corrupt_provenance(field_names::FALSIFIERS);
+                    Vec::new()
+                }),
+            },
         };
 
         // #228 Commit B — at-rest content decryption (postgres parity).
@@ -702,8 +717,15 @@ impl PostgresStore {
                     // #3718 — an ABSENT key renders as its class, never as a
                     // wrong-recipient "decrypt failed", never with a path.
                     Some(
-                        ai_memory_security::encryption::open_content(&bytes, agent_id)
-                            .map_err(|e| ai_memory_security::encryption::read_failure_detail(&e)),
+                        ai_memory_security::encryption::open_content_bound(
+                            &bytes,
+                            agent_id,
+                            ai_memory_security::encryption::RecordBinding::new(
+                                &memory.id,
+                                &memory.namespace,
+                            ),
+                        )
+                        .map_err(|e| ai_memory_security::encryption::read_failure_detail(&e)),
                     )
                 }
                 Err(_) => Some(Err(

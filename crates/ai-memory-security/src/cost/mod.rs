@@ -1234,4 +1234,66 @@ mod tests {
         // (wrong) number.
         assert_eq!(micro_usd_for_tokens(i64::MAX), u64::MAX / 1_000);
     }
+
+    #[test]
+    fn attribution_attach_accumulator_query_errors_and_publish_metrics() {
+        // attach_llm_spend_attribution: non-object, empty attribution, and populated attribution.
+        let mut non_obj = serde_json::json!("not-an-object");
+        assert!(!attach_llm_spend_attribution(
+            &mut non_obj,
+            &LlmSpendAttribution {
+                model: Some("claude-sonnet".to_string()),
+                estimated_usd_micros: Some(500),
+            }
+        ));
+        let mut obj = serde_json::json!({});
+        assert!(!attach_llm_spend_attribution(
+            &mut obj,
+            &LlmSpendAttribution {
+                model: None,
+                estimated_usd_micros: None,
+            }
+        ));
+        assert!(attach_llm_spend_attribution(
+            &mut obj,
+            &LlmSpendAttribution {
+                model: Some("claude-sonnet".to_string()),
+                estimated_usd_micros: Some(1_250),
+            }
+        ));
+
+        let mut acc = AttributionAccumulator::default();
+        acc.fold_metadata(&serde_json::json!({"unrelated": true}));
+        assert!(acc.is_empty());
+        acc.fold_metadata(&obj);
+        acc.fold_metadata(&serde_json::json!({
+            "cost_attribution": {
+                "model": "gemini-pro",
+                "estimated_usd_micros": 750
+            }
+        }));
+        assert_eq!(
+            acc.finish(),
+            (Some(MIXED_MODELS_LABEL.to_string()), Some(2_000))
+        );
+
+        // CostQueryError Display variants
+        assert!(
+            CostQueryError::InvalidNamespace {
+                detail: "bad ns".into()
+            }
+            .to_string()
+            .contains("invalid namespace: bad ns")
+        );
+        assert!(
+            CostQueryError::InvalidLineageId {
+                detail: "bad id".into()
+            }
+            .to_string()
+            .contains("invalid lineage_id: bad id")
+        );
+
+        // publish_metrics exercises global registry wrapper.
+        publish_metrics(&CostMetricsSummary::default(), 1_700_000_000);
+    }
 }

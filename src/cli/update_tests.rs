@@ -21,11 +21,14 @@ fn empty_args(id: &str) -> UpdateArgs {
         priority: None,
         confidence: None,
         expires_at: None,
+        review_due_at: None,
         // v0.7.0 F2.4 (#1428) — new CLI flags
         metadata: None,
         source_uri: None,
         valid_until: None,
         expected_version: None,
+        authority_origin: None,
+        falsifiers: None,
     }
 }
 
@@ -519,4 +522,129 @@ fn test_update_content_append_version_pinned_and_bumped() {
         run(&db, &args, false, &mut out).unwrap();
     }
     assert_eq!(stored_content(&db, &id), "body more");
+}
+
+#[test]
+fn test_update_content_append_expected_version_mismatch_conflicts() {
+    let mut env = TestEnv::fresh();
+    let db = env.db_path.clone();
+    let id = seed_memory(&db, "ns", "tt", "body");
+    let mut args = empty_args(&id);
+    args.content_append = Some(" more".to_string());
+    args.expected_version = Some(999);
+    let err = {
+        let mut out = env.output();
+        run(&db, &args, false, &mut out).unwrap_err()
+    };
+    assert!(
+        err.to_string().contains("VERSION_CONFLICT"),
+        "expected VERSION_CONFLICT, got: {err}"
+    );
+}
+
+#[test]
+fn test_update_valid_until_and_review_due_at_branches() {
+    let mut env = TestEnv::fresh();
+    let db = env.db_path.clone();
+    let id = seed_memory(&db, "ns", "tt", "body");
+
+    // 1. Valid `--valid-until` + `--review-due-at` without `--metadata` (reads existing metadata).
+    let mut args = empty_args(&id);
+    args.valid_until = Some("2030-05-01T00:00:00Z".to_string());
+    args.review_due_at = Some("2030-06-01T12:00:00Z".to_string());
+    {
+        let mut out = env.output();
+        run(&db, &args, false, &mut out).unwrap();
+    }
+    assert!(env.stdout_str().contains("updated:"));
+
+    // 2. `--review-due-at` combined with `--metadata` (reuses metadata_patch).
+    let mut args_both = empty_args(&id);
+    args_both.metadata = Some(r#"{"note":"parked"}"#.to_string());
+    args_both.review_due_at = Some("2030-07-01T12:00:00Z".to_string());
+    {
+        let mut out = env.output();
+        run(&db, &args_both, true, &mut out).unwrap();
+    }
+    let conn = crate::db::open(&db).unwrap();
+    let mem = crate::db::get(&conn, &id).unwrap().unwrap();
+    assert!(
+        mem.metadata
+            .get(crate::models::review_due::META_REVIEW_DUE_AT)
+            .is_some()
+    );
+    drop(conn);
+
+    // 3. Clear `--review-due-at` with whitespace.
+    let mut args_clear = empty_args(&id);
+    args_clear.review_due_at = Some("   ".to_string());
+    {
+        let mut out = env.output();
+        run(&db, &args_clear, false, &mut out).unwrap();
+    }
+    let conn = crate::db::open(&db).unwrap();
+    let mem_cleared = crate::db::get(&conn, &id).unwrap().unwrap();
+    assert!(
+        mem_cleared
+            .metadata
+            .get(crate::models::review_due::META_REVIEW_DUE_AT)
+            .is_none()
+    );
+
+    // 4. Invalid `--review-due-at` returns error.
+    let mut args_bad_due = empty_args(&id);
+    args_bad_due.review_due_at = Some("not-a-timestamp".to_string());
+    let mut out = env.output();
+    let err = run(&db, &args_bad_due, false, &mut out).unwrap_err();
+    assert!(
+        err.to_string().contains("invalid --review-due-at"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn test_update_authority_origin_and_falsifiers_branches() {
+    let mut env = TestEnv::fresh();
+    let db = env.db_path.clone();
+    let id = seed_memory(&db, "ns", "tt", "body");
+
+    // 1. Valid authority_origin + valid falsifiers JSON.
+    let mut args = empty_args(&id);
+    args.authority_origin = Some("agent_inference".to_string());
+    args.falsifiers = Some(r#"[{"condition":"if latency exceeds 500ms"}]"#.to_string());
+    {
+        let mut out = env.output();
+        run(&db, &args, true, &mut out).unwrap();
+    }
+    assert!(env.stdout_str().contains("agent_inference"));
+
+    // 2. Invalid authority_origin errors cleanly.
+    let mut bad_origin = empty_args(&id);
+    bad_origin.authority_origin = Some("bogus_origin".to_string());
+    let mut out = env.output();
+    let err = run(&db, &bad_origin, false, &mut out).unwrap_err();
+    assert!(
+        err.to_string().contains("invalid --authority-origin"),
+        "got: {err}"
+    );
+
+    // 3. Malformed falsifiers JSON errors cleanly.
+    let mut bad_json = empty_args(&id);
+    bad_json.falsifiers = Some("{not-json".to_string());
+    let mut out = env.output();
+    let err = run(&db, &bad_json, false, &mut out).unwrap_err();
+    assert!(
+        err.to_string().contains("invalid --falsifiers JSON"),
+        "got: {err}"
+    );
+
+    // 4. Semantically invalid falsifier (empty condition) errors cleanly.
+    let mut bad_val = empty_args(&id);
+    bad_val.falsifiers = Some(r#"[{"condition":""}]"#.to_string());
+    let mut out = env.output();
+    let err = run(&db, &bad_val, false, &mut out).unwrap_err();
+    assert!(
+        err.to_string().contains("invalid --falsifiers"),
+        "got: {err}"
+    );
 }

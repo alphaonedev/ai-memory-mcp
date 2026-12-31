@@ -12,6 +12,8 @@ fn mem_with_metadata(metadata: serde_json::Value) -> Memory {
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: crate::models::AuthorityOrigin::AgentInference,
+        falsifiers: vec![],
         id: "test-id".to_string(),
         tier: Tier::Long,
         namespace: "test-ns".to_string(),

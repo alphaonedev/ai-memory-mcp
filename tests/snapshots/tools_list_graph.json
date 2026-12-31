@@ -10,6 +10,12 @@
               "null"
             ]
           },
+          "authority_origin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capability": {
             "type": [
               "string",
@@ -39,6 +45,16 @@
           "created_at": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "falsifiers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -87,6 +103,12 @@
             ]
           },
           "recall_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review_due_at": {
             "type": [
               "string",
               "null"
@@ -183,7 +205,6 @@
         },
         "properties": {
           "agent_id": {
-            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
             "type": [
               "string",
               "null"
@@ -257,7 +278,6 @@
           },
           "min_score": {
             "format": "double",
-            "title": "10741: drop rows with score below this finite >= 0.0 floor.",
             "type": [
               "number",
               "null"
@@ -266,6 +286,12 @@
           "namespace": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "retracted_only": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -306,7 +332,6 @@
             ]
           },
           "valid_at": {
-            "title": "1834 claim-bitemporal AS-OF: RFC3339 point in VALID-time. Returns only",
             "type": [
               "string",
               "null"
@@ -371,7 +396,6 @@
             "type": "string"
           },
           "source_uri": {
-            "title": "3171 — exact `source_uri` filter (honoured but undeclared until the",
             "type": [
               "string",
               "null"
@@ -420,6 +444,12 @@
               "null"
             ]
           },
+          "review_due_before": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tier": {
             "type": [
               "string",
@@ -427,7 +457,6 @@
             ]
           },
           "valid_at": {
-            "title": "1834 claim-bitemporal as-of: RFC3339 point in valid-time. Returns only",
             "type": [
               "string",
               "null"
@@ -495,7 +524,7 @@
       "name": "memory_smart_load"
     },
     {
-      "description": "Return a hierarchical tree of namespaces with memory counts",
+      "description": "Namespace tree with counts.",
       "inputSchema": {
         "properties": {
           "depth": {
@@ -580,7 +609,7 @@
       "name": "memory_entity_get_by_alias"
     },
     {
-      "description": "Ordered fact timeline for an entity (outbound KG links by valid_from)",
+      "description": "Entity fact timeline.",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -614,11 +643,10 @@
       "name": "memory_kg_timeline"
     },
     {
-      "description": "Mark a KG link as superseded by setting its valid_until column",
+      "description": "Invalidate KG link.",
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
             "type": [
               "string",
               "null"
@@ -656,7 +684,7 @@
       "name": "memory_kg_invalidate"
     },
     {
-      "description": "Outbound KG traversal from a source memory (<=5 hops)",
+      "description": "Traverse outbound KG (<=5 hops).",
       "inputSchema": {
         "properties": {
           "allowed_agents": {
@@ -669,7 +697,6 @@
             ]
           },
           "as_agent": {
-            "title": "3171 — #151 scope-visibility agent (honoured but undeclared until the",
             "type": [
               "string",
               "null"
@@ -796,7 +823,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
             "type": [
               "string",
               "null"
@@ -818,9 +844,14 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "auto_close_superseded": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -941,6 +972,37 @@
         "type": "object"
       },
       "name": "memory_replay"
+    },
+    {
+      "description": "Atomically supersede memory.",
+      "inputSchema": {
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "loser_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "winner_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "loser_id",
+          "winner_id"
+        ],
+        "type": "object"
+      },
+      "name": "memory_resolve"
     },
     {
       "description": "Discover runtime capabilities; full per-tool docs: verbose=true",

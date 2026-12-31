@@ -58,13 +58,38 @@ fn skip_under_llvm_cov() -> bool {
     }
 }
 
-/// Build the verifier binary once per `cargo test` run and return
-/// the absolute path to it. Same `OnceLock` pattern as
-/// `tests/g11_auto_link_detector.rs` and
-/// `tests/transcript_extractor.rs`.
+/// `#2500` — Prebuilt binary env var (mirrors `AI_MEMORY_T0_ORCHESTRATOR_BIN`
+/// from `#1853`), allowing CI to prebuild `ai-memory-post-ship-converge` once
+/// outside `cargo test` so nested `cargo build` cannot flake under CI pressure.
+const PREBUILT_BIN_ENV: &str = "AI_MEMORY_POST_SHIP_CONVERGE_BIN";
+
+fn prebuilt_verifier() -> Option<PathBuf> {
+    let raw = std::env::var_os(PREBUILT_BIN_ENV)?;
+    if raw.is_empty() {
+        return None;
+    }
+    let bin = PathBuf::from(raw);
+    if bin.is_file() {
+        eprintln!(
+            "E2 (#2500): using prebuilt verifier from {PREBUILT_BIN_ENV}={}",
+            bin.display()
+        );
+        Some(bin)
+    } else {
+        eprintln!(
+            "E2 (#2500): {PREBUILT_BIN_ENV}={} missing; falling back to nested cargo build",
+            bin.display()
+        );
+        None
+    }
+}
+
+/// Build the verifier binary once per `cargo test` run (or reuse
+/// `AI_MEMORY_POST_SHIP_CONVERGE_BIN` when prebuilt, `#2500`) and return
+/// the absolute path to it.
 fn verifier_bin() -> &'static PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(build_verifier_once)
+    BIN.get_or_init(|| prebuilt_verifier().unwrap_or_else(build_verifier_once))
 }
 
 #[expect(

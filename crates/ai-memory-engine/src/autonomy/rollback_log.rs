@@ -173,6 +173,8 @@ pub(crate) fn build_rollback_memory(entry: &RollbackEntry) -> Result<Memory> {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     })
 }
 
@@ -261,6 +263,8 @@ pub fn persist_self_report(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(conn, &mem)?;
     Ok(())

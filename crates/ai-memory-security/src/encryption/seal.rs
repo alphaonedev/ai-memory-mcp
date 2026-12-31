@@ -36,6 +36,27 @@ pub(super) const RECORD_DEK_LEN: usize = 32;
 /// reinterpreted under a different envelope version without failing the tag.
 const RECORD_INNER_AAD: &[u8] = &[super::RECORD_ENVELOPE_VERSION];
 
+/// Env var selecting the at-rest encryption envelope version (`#10521` Phase 2).
+///
+/// Accepted post-quantum values: `"v3"`, `"3"`, `"0x06"`, `"6"`, `"mlkem1024"`,
+/// `"pqc"` (case-insensitive). Unset or `"v2"`/`"0x03"` keeps the classical
+/// per-record ChaCha20-Poly1305 (`0x03`) envelope default.
+pub const ENV_ENVELOPE_VERSION: &str = "AI_MEMORY_ENVELOPE_VERSION";
+
+/// True when `AI_MEMORY_ENVELOPE_VERSION` selects post-quantum Envelope v3
+/// (`0x06`: ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM) for new at-rest seals.
+#[must_use]
+pub fn active_envelope_v3_enabled() -> bool {
+    matches!(
+        std::env::var(ENV_ENVELOPE_VERSION)
+            .ok()
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("v3" | "3" | "0x06" | "6" | "mlkem1024" | "pqc")
+    )
+}
+
 /// #3718 (review) — whether sealing for `agent_id` would MINT a key: at-rest
 /// encryption is on, the content is non-empty, the agent id is set, and no
 /// live key is loadable. The store-owning callers probe their sealed-row
@@ -47,7 +68,168 @@ pub fn seal_would_mint(content: &str, agent_id: &str) -> Result<bool> {
     if !encryption_enabled(None) || content.is_empty() || agent_id.is_empty() {
         return Ok(false);
     }
+    if active_envelope_v3_enabled() {
+        use super::keystore::{FileKemKeyStore, KemKeyStore as _};
+        let dir = super::keypair::keypair_persist_dir()?;
+        let store = FileKemKeyStore::new(dir);
+        return Ok(store.public_key(agent_id)?.is_none());
+    }
     Ok(load_keypair(agent_id)?.is_none())
+}
+
+/// Pre-resolved key state returned by [`seal_preflight_bound`] so guarded
+/// write paths (`write_seal.rs` / `row_decode.rs`) check key presence and
+/// obtain the cached recipient key in ONE single pass instead of double-loading
+/// across `seal_would_mint` + `seal_content_bound`.
+#[derive(Debug, Clone)]
+pub enum SealPreflight {
+    /// At-rest encryption is disabled or `content` is empty.
+    Disabled,
+    /// Encryption is enabled and no live key exists yet; caller must run the
+    /// `#3718` sealed-rows count guard before minting.
+    WouldMint,
+    /// Envelope v3 (`0x06`) is active and the cached ML-KEM-1024 public key is
+    /// already verified and ready to seal without another keystore lookup.
+    ReadyV3(super::mlkem_keypair::MlKemPublicKey),
+    /// Classical per-record (`0x03`) is active and the cached X25519 public key
+    /// is already ready to seal without another keystore lookup.
+    ReadyClassical(PublicKey),
+}
+
+impl SealPreflight {
+    /// True iff sealing would mint a brand-new keypair (triggering the `#3718`
+    /// sealed-row count guard).
+    #[must_use]
+    pub const fn would_mint(&self) -> bool {
+        matches!(self, Self::WouldMint)
+    }
+}
+
+/// Directory-explicit Envelope v3 preflight core used by
+/// [`seal_preflight_bound`] (and hermetic unit tests with zero env mutation).
+pub(super) fn seal_preflight_v3_in(
+    content: &str,
+    agent_id: &str,
+    dir: &std::path::Path,
+) -> Result<SealPreflight> {
+    if content.is_empty() {
+        return Ok(SealPreflight::Disabled);
+    }
+    if agent_id.is_empty() {
+        return Err(anyhow!(
+            "encryption at rest is enabled (Envelope v3) but memory has no agent_id — \
+             refusing to store plaintext"
+        ));
+    }
+    use super::keystore::{FileKemKeyStore, KemKeyStore as _};
+    let store = FileKemKeyStore::new(dir);
+    match store.public_key(agent_id)? {
+        Some(pk) => Ok(SealPreflight::ReadyV3(pk)),
+        None => Ok(SealPreflight::WouldMint),
+    }
+}
+
+/// Single-pass preflight for guarded at-rest sealing: checks activation,
+/// validates `agent_id`, and returns a cached public key when already present
+/// (eliminating the double load between `seal_would_mint` and
+/// `seal_content_bound`).
+///
+/// # Errors
+/// Fails closed if encryption is enabled with an empty `agent_id`, or if the
+/// key directory / key file fails security checks.
+pub fn seal_preflight_bound(content: &str, agent_id: &str) -> Result<SealPreflight> {
+    if !encryption_enabled(None) || content.is_empty() {
+        return Ok(SealPreflight::Disabled);
+    }
+    if active_envelope_v3_enabled() {
+        let dir = super::keypair::keypair_persist_dir()?;
+        return seal_preflight_v3_in(content, agent_id, &dir);
+    }
+    if agent_id.is_empty() {
+        return Err(anyhow!(
+            "at-rest encryption enabled but memory has no agent_id to key encryption to (fail-closed)"
+        ));
+    }
+    match load_keypair(agent_id)? {
+        Some(kp) => Ok(SealPreflight::ReadyClassical(kp.public)),
+        None => Ok(SealPreflight::WouldMint),
+    }
+}
+
+/// Complete a bound at-rest seal using the pre-resolved [`SealPreflight`]
+/// without re-reading keys from disk on the warm path.
+///
+/// # Errors
+/// Fails closed on empty `memory_id` (Envelope v3), keystore persistence error,
+/// or AEAD failure.
+pub fn seal_content_with_preflight(
+    preflight: SealPreflight,
+    content: &str,
+    agent_id: &str,
+    memory_id: &str,
+) -> Result<Option<(Vec<u8>, String)>> {
+    match preflight {
+        SealPreflight::Disabled => Ok(None),
+        SealPreflight::ReadyV3(pk) => {
+            if memory_id.is_empty() {
+                return Err(anyhow!(
+                    "encryption at rest is enabled (Envelope v3) but memory has no memory_id — \
+                     refusing to store unbound ciphertext"
+                ));
+            }
+            let bytes = super::envelope_v3::seal_content_v3(
+                content,
+                &pk,
+                super::envelope_v3::EnvelopeV3Binding::new(agent_id, memory_id),
+            )?;
+            Ok(Some((bytes, String::new())))
+        }
+        SealPreflight::ReadyClassical(pk) => {
+            let sealed = seal_content_per_record(content, &pk)?;
+            Ok(Some((sealed, String::new())))
+        }
+        SealPreflight::WouldMint => seal_content_bound(content, agent_id, memory_id),
+    }
+}
+
+/// `#10521` Phase 2 — seal `content` with row-identity binding (`memory_id`).
+///
+/// When `AI_MEMORY_ENVELOPE_VERSION=v3` (and at-rest encryption is active),
+/// seals into post-quantum Envelope v3 (`0x06`: ML-KEM-1024 + HKDF-SHA-384 +
+/// AES-256-GCM) through [`super::keystore::FileKemKeyStore`]; otherwise
+/// delegates to [`seal_content`] (`0x03` classical per-record envelope).
+///
+/// # Errors
+/// Fails closed if `agent_id` or `memory_id` is empty when encryption is active,
+/// or on keystore / AEAD errors.
+pub fn seal_content_bound(
+    content: &str,
+    agent_id: &str,
+    memory_id: &str,
+) -> Result<Option<(Vec<u8>, String)>> {
+    if !encryption_enabled(None) || content.is_empty() {
+        return Ok(None);
+    }
+    if active_envelope_v3_enabled() {
+        if agent_id.is_empty() {
+            return Err(anyhow!(
+                "encryption at rest is enabled (Envelope v3) but memory has no agent_id — \
+                 refusing to store plaintext"
+            ));
+        }
+        if memory_id.is_empty() {
+            return Err(anyhow!(
+                "encryption at rest is enabled (Envelope v3) but memory has no memory_id — \
+                 refusing to store unbound ciphertext"
+            ));
+        }
+        let dir = super::keypair::keypair_persist_dir()?;
+        let store = super::keystore::FileKemKeyStore::new(dir);
+        let bytes =
+            super::envelope_v3::seal_content_v3_with_store(content, agent_id, memory_id, &store)?;
+        return Ok(Some((bytes, String::new())));
+    }
+    seal_content(content, agent_id)
 }
 
 /// Env var gating at-rest encryption. Named const (v1.0.0 §5.3 cutline
@@ -226,8 +408,14 @@ pub fn open_content(envelope_bytes: &[u8], agent_id: &str) -> Result<String> {
             "record has been crypto-erased (envelope key destroyed); content is unrecoverable"
         )),
         Some(&super::RECORD_ENVELOPE_VERSION) => open_content_per_record(envelope_bytes, agent_id),
+        // #10521 Phase 2 — Envelope v3 (`0x06`) binds `(agent_id, memory_id)`
+        // in AAD; an unbound `open_content` call refuses typed so callers use
+        // `open_content_bound` (matching `0x05` `ScopeEnvelopeError::BindingRequired`).
+        Some(&super::ENVELOPE_V3_VERSION) => {
+            Err(anyhow::Error::new(super::EnvelopeV3Error::BindingRequired))
+        }
         // #10521 (PQC-P1-4) — fail closed with typed upgrade guidance on
-        // reserved v1.1.0 hybrid PQC envelopes (0x06 / 0x07).
+        // still-reserved future PQC scope envelopes (`0x07`).
         Some(&version) if super::is_reserved_pqc_envelope_version(version) => {
             Err(anyhow::Error::new(super::ReservedEnvelopeVersionError {
                 version,

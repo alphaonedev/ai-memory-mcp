@@ -287,7 +287,6 @@ pub async fn entity_register(
                             "reason": crate::errors::msg::GOVERNANCE_REQUIRES_APPROVAL,
                             "action": "store",
                             "namespace": body.namespace,
-                            (field_names::STORAGE_BACKEND): "postgres",
                         })),
                     )
                         .into_response();

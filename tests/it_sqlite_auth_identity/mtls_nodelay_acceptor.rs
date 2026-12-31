@@ -54,7 +54,7 @@ const HANDSHAKE_BUDGET: Duration = Duration::from_secs(10);
 /// Build the production mTLS `RustlsConfig` whose allowlist pins exactly
 /// the committed fixture cert (`valid_cert.pem`).
 async fn mtls_config_pinning_fixture_cert() -> axum_server::tls_rustls::RustlsConfig {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let allowlist = crate::tmp_retain::SidecarTempFile::new().expect("tempfile");
     let fp = std::fs::read_to_string(fixture("valid_cert_sha256.txt"))
         .expect("fixture fingerprint — regenerate via tests/fixtures/tls/regenerate.sh");
@@ -85,7 +85,7 @@ async fn allowlisted_client_config() -> rustls::ClientConfig {
     // (e.g. the coverage run's `--features sal,sal-postgres`), rustls
     // cannot auto-select a process-level CryptoProvider and panics.
     // Idempotent — `AlreadyInstalled` is fine.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let cert_pem = tokio::fs::read(fixture("valid_cert.pem"))
         .await
         .expect("read fixture client cert");
@@ -105,7 +105,7 @@ async fn allowlisted_client_config() -> rustls::ClientConfig {
 /// allowlist (rcgen ephemeral — different DER every run, so its SHA-256
 /// can never collide with the pinned fixture fingerprint).
 fn unknown_client_config() -> rustls::ClientConfig {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("keypair");
     let params =
         rcgen::CertificateParams::new(vec!["unknown-peer.local".to_string()]).expect("cert params");
@@ -121,7 +121,7 @@ fn unknown_client_config() -> rustls::ClientConfig {
 
 /// Client config presenting NO client certificate at all.
 fn certless_client_config() -> rustls::ClientConfig {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(tls::DangerousAnyServerVerifier))

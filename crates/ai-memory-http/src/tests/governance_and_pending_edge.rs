@@ -1132,7 +1132,7 @@ async fn http_subscribe_with_explicit_url_succeeds() {
     let body = serde_json::json!({
         "agent_id": "ai:webhook-user",
         "url": "https://localhost:9999/webhook",
-        "events": "store",
+        "events": "memory_store",
         "secret": "shhh",
         "namespace_filter": "team",
     });
@@ -1154,7 +1154,7 @@ async fn http_subscribe_with_explicit_url_succeeds() {
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["url"], "https://localhost:9999/webhook");
-    assert_eq!(v["events"], "store");
+    assert_eq!(v["events"], "memory_store");
 }
 
 // ---- unsubscribe by id directly through MCP path ----

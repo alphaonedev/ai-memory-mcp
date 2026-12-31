@@ -73,6 +73,12 @@ pub const ROUTE_TABLE: &[RouteRow] = &[
     row!(MEMORIES_ID, "delete", PrincipalRequired),
     row!(MEMORIES_ID_PROMOTE, "post", PrincipalRequired),
     row!(MEMORIES_ID_CORROBORATE, "post", PrincipalRequired),
+    row!(MEMORIES_ID_PAYLOAD, "post", PrincipalRequired),
+    row!(MEMORIES_ID_PAYLOAD, "get", PrincipalRequired),
+    row!(SKILLS_ID_OUTCOMES, "post", PrincipalRequired),
+    row!(SKILLS_ID_ROLLBACK, "post", PrincipalRequired),
+    row!(SOVEREIGN_AGREEMENTS_VERIFY, "post", PrincipalRequired),
+    row!(SOVEREIGN_ERASE_RECEIPTS_VERIFY, "post", PrincipalRequired),
     row!(DETECT_CONTRADICTION, "post", PrincipalRequired),
     row!(CAPTURE_TURN, "post", PrincipalRequired),
     row!(SEARCH, "get", PrincipalRequired),
@@ -86,6 +92,7 @@ pub const ROUTE_TABLE: &[RouteRow] = &[
     row!(TOOLS_LIST, "get", AnonymousAllowed),
     row!(MEMORY_LOAD_FAMILY, "post", PrincipalRequired),
     row!(LINKS, "post", PrincipalRequired),
+    row!(MEMORIES_RESOLVE, "post", PrincipalRequired),
     row!(LINKS, "delete", PrincipalRequired),
     row!(LINKS_ID, "get", PrincipalRequired),
     row!(MEMORIES_ID_LINEAGE, "get", PrincipalRequired),
@@ -138,7 +145,8 @@ pub const ROUTE_TABLE: &[RouteRow] = &[
     row!(CAPABILITIES, "get", AnonymousAllowed),
     row!(NOTIFY, "post", PrincipalRequired),
     row!(A2A, "post", PrincipalRequired),
-    row!(AGENT_CARD, "get", AnonymousAllowed),
+    row!(AGENT_CARD, "get", Exempt),
+    row!(A2A_STREAM, "get", PrincipalRequired),
     row!(INBOX, "get", PrincipalRequired),
     row!(INBOX_STREAM, "get", PrincipalRequired),
     row!(SUBSCRIPTIONS, "post", PrincipalRequired),
@@ -201,6 +209,7 @@ pub const EXEMPT_ROUTE_NAMES: &[&str] = &[
     "METRICS",
     "SYNC_PUSH",
     "SYNC_SINCE",
+    "AGENT_CARD",
 ];
 
 /// The placeholder substituted for every `{param}` path segment.

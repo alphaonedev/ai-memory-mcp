@@ -155,6 +155,10 @@ pub(super) async fn dispatch_ops_command(
                 json: a.json || j,
                 fail_on_warn: a.fail_on_warn,
                 agent_id: cli_agent_id.clone(),
+                #[cfg(feature = "sal")]
+                store_url: a.store_url,
+                #[cfg(not(feature = "sal"))]
+                store_url: None,
                 // #2815 — transport-auth knobs for the `--remote` fleet path.
                 // Inert (and byte-identical to the pre-#2815 client) when the
                 // operator passes none of them.
@@ -263,6 +267,26 @@ pub(super) async fn dispatch_ops_command(
             let r = cli::verify_signed_events::dispatch(
                 &db_path,
                 &a,
+                app_config,
+                audit_pubkey,
+                &mut out,
+            );
+            match r.await? {
+                0 => Ok(()),
+                code => std::process::exit(code),
+            }
+        }
+        Command::Witness(a) => {
+            let stdout = std::io::stdout();
+            let stderr = std::io::stderr();
+            let mut so = stdout;
+            let mut se = stderr;
+            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
+            let r = cli::witness::dispatch(
+                &db_path,
+                &a,
+                cli_agent_id.as_deref(),
+                j,
                 app_config,
                 audit_pubkey,
                 &mut out,
@@ -530,6 +554,13 @@ pub(super) async fn dispatch_ops_command(
         Command::Reflect(a) => {
             dispatch::with_cli_output(|out| cli::commands::reflect::cmd_reflect(&db_path, &a, out))
         }
+        Command::A2a(a) => dispatch::with_cli_output(|out| {
+            let rc = cli::commands::a2a::cmd_a2a(&db_path, &a, cli_agent_id.as_deref(), out)?;
+            if rc != 0 {
+                anyhow::bail!("ai-memory a2a exited with status {rc}");
+            }
+            Ok(())
+        }),
         Command::Subscribe(a) => {
             // routed via dispatch::with_cli_output
             dispatch::with_cli_output(|out| {
@@ -684,6 +715,18 @@ pub(super) async fn dispatch_ops_command(
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::cost::cmd_cost(&db_path, &a, j, &mut out).await
         }
+        Command::ReSeal(a) => {
+            let stdout = std::io::stdout();
+            let stderr = std::io::stderr();
+            let mut so = stdout;
+            let mut se = stderr;
+            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
+            let code = cli::reseal::run(&db_path, &a, j, &mut out).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Command::Serve(_)
         | Command::Mcp { .. }
         | Command::Store(_)
@@ -717,6 +760,7 @@ pub(super) async fn dispatch_ops_command(
         | Command::Links(_)
         | Command::Agents(_)
         | Command::Keys(_)
+        | Command::Init(_)
         | Command::Identity(_)
         | Command::Tls(_)
         | Command::Capability(_)

@@ -346,6 +346,7 @@ fn sqlite_main_write_paths_still_anchor_7241() {
             enabled: true,
             signature: None,
             attest_level: ROW_ATTEST.into(),
+            pinned: false,
         },
     )
     .expect("insert rule");

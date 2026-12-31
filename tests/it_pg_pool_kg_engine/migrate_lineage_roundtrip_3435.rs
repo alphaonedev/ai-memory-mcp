@@ -107,6 +107,8 @@ fn memory_at(id: &str, created_at: chrono::DateTime<chrono::Utc>) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -245,7 +247,7 @@ async fn migrate_round_trips_clock_skewed_lineage_dag_3435() {
     assert!(
         refused
             .to_string()
-            .contains(ai_memory::storage::LINK_CYCLE_ERR_PREFIX),
+            .contains(ai_memory::storage::LINK_FORWARD_TIMESTAMP_ERR_PREFIX),
         "defect reproduction: {refused}"
     );
 

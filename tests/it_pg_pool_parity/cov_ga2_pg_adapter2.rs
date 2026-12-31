@@ -116,6 +116,8 @@ fn mem(id: &str, ns: &str, title: &str, content: &str, owner: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

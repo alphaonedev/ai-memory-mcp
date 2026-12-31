@@ -239,9 +239,20 @@ pub struct SignedEnvelopeFields<'a> {
     pub valid_until: Option<std::borrow::Cow<'a, str>>,
     /// S3-P0-3: [`crate::models::LifecycleState::as_str`].
     pub lifecycle_state: &'a str,
+    /// `#10838` (v1.1.0): [`crate::models::AuthorityOrigin::as_str`].
+    pub authority_origin: &'a str,
+    /// `#10835` (v1.1.0): canonical SHA-256 of non-empty `Memory::falsifiers`.
+    pub falsifiers_sha256: Option<[u8; 32]>,
 }
 
 impl<'a> SignedEnvelopeFields<'a> {
+    /// Canonical optional SHA-256 digest of a memory's `falsifiers` slice
+    /// matching [`crate::identity::attest::write_sign::build_write_v2_attrs`].
+    #[must_use]
+    pub fn falsifiers_sha256_for(falsifiers: &[crate::models::Falsifier]) -> Option<[u8; 32]> {
+        (!falsifiers.is_empty()).then(|| crate::models::canonical_falsifiers_sha256(falsifiers))
+    }
+
     /// Capture every covered security-critical attribute from a [`crate::models::Memory`],
     /// using the same canonical `effective_expires_at` / `valid_from` / `valid_until`
     /// rendering that `sign_memory_write` signs over.
@@ -274,6 +285,10 @@ impl<'a> SignedEnvelopeFields<'a> {
             valid_until: crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref())
                 .map(std::borrow::Cow::Owned),
             lifecycle_state: mem.lifecycle_state.as_str(),
+            authority_origin: mem.authority_origin.as_str(),
+            falsifiers_sha256: crate::identity::attest::write_sign::canonical_falsifiers_hash_opt(
+                mem,
+            ),
         }
     }
 
@@ -295,6 +310,8 @@ impl<'a> SignedEnvelopeFields<'a> {
             && self.user_metadata_sha256 == other.user_metadata_sha256
             && self.source_uri == other.source_uri
             && self.lifecycle_state == other.lifecycle_state
+            && self.authority_origin == other.authority_origin
+            && self.falsifiers_sha256 == other.falsifiers_sha256
             && crate::validate::canonical_valid_time_opt(self.expires_at.as_deref())
                 == crate::validate::canonical_valid_time_opt(other.expires_at.as_deref())
             && crate::validate::canonical_valid_time_opt(self.valid_from.as_deref())

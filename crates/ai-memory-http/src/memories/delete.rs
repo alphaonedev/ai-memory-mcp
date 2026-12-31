@@ -188,7 +188,6 @@ pub async fn delete_memory(
                             "reason": crate::errors::msg::GOVERNANCE_REQUIRES_APPROVAL,
                             "action": "delete",
                             "memory_id": mem.id,
-                            (field_names::STORAGE_BACKEND): "postgres",
                         })),
                     )
                         .into_response();
@@ -243,11 +242,12 @@ pub async fn delete_memory(
                     )
                     .await;
                 }
-                // #3730 — the SAL `delete` applied the same namespace
-                // retention policy (`inbox_delete_retains`); report it.
+                // #3730 / #10843 — the SAL `delete` applied the same namespace
+                // retention policy (`inbox_delete_retains`) and `append_only_enabled`.
                 let archived = target
                     .as_ref()
-                    .is_some_and(|m| crate::visibility::inbox_delete_retains(&m.namespace));
+                    .is_some_and(|m| crate::visibility::inbox_delete_retains(&m.namespace))
+                    || crate::config::append_only_enabled();
                 // #9005 / #9087 — the PG delete sends the deletion through
                 // the funnel before it returns (pre-fix it never did).
                 let deleted_id = target.as_ref().map_or(id.as_str(), |m| m.id.as_str());
@@ -427,10 +427,12 @@ pub async fn delete_memory(
         }
     }
 
-    // #3730 — retention policy by namespace (`inbox_delete_retains`): an
-    // inbox message is archived, everything else erased; `archived` is on
-    // the wire so the caller can tell which happened.
-    let archived = crate::visibility::inbox_delete_retains(&target.namespace);
+    // #3730 / #10843 — retention policy by namespace (`inbox_delete_retains`)
+    // and `AI_MEMORY_APPEND_ONLY=1`: an inbox message OR any row deleted while
+    // append-only is active is archived; `archived` is on the wire so the
+    // caller can tell which happened.
+    let archived = crate::visibility::inbox_delete_retains(&target.namespace)
+        || crate::config::append_only_enabled();
     let delete_outcome = if archived {
         db::delete_archive_first(&lock.0, &target.id)
     } else {

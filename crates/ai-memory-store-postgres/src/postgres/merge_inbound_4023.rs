@@ -413,6 +413,13 @@ impl PostgresStore {
             .bind(ai_memory_core::models::sal_pure::extract_kind_provenance(
                 &merged,
             ))
+            // v1.1.0 (#10838, #10835) — persist merged authority_origin ($33) & falsifiers ($34).
+            .bind(merged.authority_origin.as_str())
+            .bind(serde_json::to_string(&merged.falsifiers).map_err(|e| {
+                StoreError::IntegrityFailed {
+                    detail: serialize_err(field_names::FALSIFIERS, e),
+                }
+            })?)
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("merge_inbound full-row update", e))?;

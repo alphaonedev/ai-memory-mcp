@@ -88,6 +88,8 @@ pub(super) fn insert_one(conn: &rusqlite::Connection, ns: &str, title: &str, tie
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).expect("insert")
 }
@@ -132,6 +134,8 @@ pub(super) fn insert_meta(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).expect("insert")
 }
@@ -192,6 +196,8 @@ pub(super) fn install_delete_policy(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let sid = db::insert(conn, &standard).expect("insert standard");
     db::set_namespace_standard(conn, ns, &sid, None).expect("set standard");

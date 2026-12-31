@@ -148,6 +148,8 @@ async fn http_contradictions_synthesizes_links_for_same_title() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mk("alice-says", "earth is round")).unwrap();
         db::insert(&lock.0, &mk("bob-says", "earth is flat")).unwrap();
@@ -216,6 +218,8 @@ async fn http_contradictions_namespace_filter_isolates_results() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mk("ns-iso-a", "first opinion")).unwrap();
         db::insert(&lock.0, &mk("ns-iso-b", "different opinion")).unwrap();
@@ -725,6 +729,8 @@ async fn http_set_namespace_standard_qs_invalid_governance_returns_400() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap()
     };

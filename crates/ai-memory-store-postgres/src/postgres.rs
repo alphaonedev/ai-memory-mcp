@@ -58,6 +58,10 @@ mod notify_dedup;
 mod parity_3064; // #3064 L-PGP postgres SAL parity (qual_10 budget) // #3535 transactional api-key bind (qual_10 budget)
 // #8444 - durable Agent2Agent Task rows (own module: qual_10 budget).
 mod a2a_tasks;
+// #2804 (#2803) — native PostgreSQL HTTP skills plane (all 8 /api/v1/skill/* routes).
+mod skills_http_2804;
+// #10816 — atomic resolve (link + demote/archive + TTL touch in one tx).
+mod resolve_atomic;
 // #8907 - compare-and-set vector re-embed after content updates (qual_10 budget).
 mod embed_cas;
 pub mod embed_skip;
@@ -75,6 +79,7 @@ mod pubkey_history;
 // it rolled the whole transaction back for, and must never grow a `23505`
 // arm. The two funnels answer different questions and stay separate.
 mod chain_append;
+mod compaction_anchor;
 mod legacy_cutoff_10074; // #10074 pg cutoff resolver + mint (qual_10 budget)
 // v1.0.0 #3520 — the shared bounded-retry funnel for a transaction PostgreSQL
 // aborted as a concurrency victim (40P01 / 40001). Own module for the same
@@ -117,6 +122,8 @@ mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 bu
 // #9147 — the receiver lifecycle merge barrier (own module: qual_10 budget).
 mod merge_barrier_9147;
 // #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
+mod continuity_core_v110;
+pub mod cv_b2_b5_b6;
 mod pending_decision_sig_8542;
 // #10830 — ARCH-02/03/05 PG parity & offload helpers (own modules: qual_10 budget).
 mod arch_parity;
@@ -131,6 +138,8 @@ pub mod row_attest_pg;
 pub(crate) mod row_attest_pg_helpers;
 #[cfg(test)]
 mod row_attest_pg_tests;
+// #10813 — v111 content-free A2A delivery event log with FORCE RLS.
+mod a2a_delivery_events;
 // v1.0.0 #3124 R4 — audited `reown` sweep (own module: qual_10 budget).
 pub mod contradiction_10646;
 mod corroboration;
@@ -156,6 +165,8 @@ mod lease_audit_7098;
 mod link_audit_7095;
 // #9945 — the archive purge funnel, typed bound (qual_10 budget).
 mod archive_purge_9945;
+// #10521 / H-7 — transactional PG re-seal with record-stop & row attestation.
+pub mod reseal_ops;
 // #9946 — full-row paged reader and idempotent writer for `archived_memories` migration.
 mod archive_migrate_9946;
 // #9466 — PostgreSQL `delete_link` owner-read gate helper (`qual_10` budget).
@@ -233,6 +244,7 @@ mod migrations_v90_v99;
 mod preflight;
 mod quotas;
 mod recall;
+mod recall_corrections;
 mod record_stop;
 mod reflect;
 mod reflect_audit;
@@ -378,6 +390,7 @@ pub use preflight::PgvectorPreflightFacts;
 pub use preflight::RECORD_STOP_REFRESH_TTL_MS;
 pub use preflight::apply_default_statement_cache_capacity;
 pub(crate) use preflight::classify_init_sql_error;
+pub use preflight::probe_embedding_dim_corpus;
 pub use preflight::render_database_for_operator;
 pub use preflight::render_schema_sql;
 pub use sql_consts::AGE_EXTENSION_NAME;
@@ -533,6 +546,9 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
                 encrypted_envelope = $31,
                 -- #10830 (`STD1-P1-4`) — persist denormalized `kind_provenance`.
                 kind_provenance = $32,
+                -- v1.1.0 (#10838, #10835) — persist merged authority_origin + falsifiers.
+                authority_origin = $33,
+                falsifiers = $34,
                 -- #8907 / #8948 — the merge changed the document: the old
                 -- vector and its stamp go (sqlite twin
                 -- `overwrite_full_row_by_id`).
@@ -851,8 +867,22 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
 // v109 — #8542: `pending_actions.decision_sig` + `decision_sig_version`
 //       (at-rest daemon Ed25519 signature over stored approval decisions).
 //       Doc twin: migrations/postgres/0065_v109_pending_decision_sig.sql.
+// v110 (#10835/#10837/#10838, v1.1.0): Day-1 Continuity Core —
+//       authority_origin + falsifiers on memories/archived_memories,
+//       governance_rules.pinned. Doc twin:
+//       migrations/postgres/0066_v110_continuity_core.sql.
+// v111 — #10813 (CV-A3 Option B): `a2a_delivery_events` (FORCE RLS) +
+//       `a2a_delivery_meta` (bounded-retention watermark for SSE replay).
+//       Doc twin: migrations/postgres/0067_v111_a2a_delivery_events.sql.
+// v112 — #10765/#10806: CV-B2 `memory_payloads` sidecar + additive metadata
+//       columns, CV-B5 `sovereign_clearance_grants` + monotonic trigger,
+//       CV-B6 parity `skills` rollback columns + append-only `skill_outcomes`.
+//       Doc twin: migrations/postgres/0068_v112_cv_b2_b5_b6_storage.sql.
+//       v113 (#10817, #10765): additive memories.review_due_at + index + sync
+//       triggers + raw_f32_le payload_encoding validation.
+//       Doc twin: migrations/postgres/0069_v113_review_due_at.sql.
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 109;
+const CURRENT_SCHEMA_VERSION: i32 = 113;
 
 /// Test-only accessor for [`CURRENT_SCHEMA_VERSION`] used by relocated schema
 /// parity integration tests (`tests/it_pg_pool_parity/postgres_cross_crate_parity_tests.rs`, #10749).

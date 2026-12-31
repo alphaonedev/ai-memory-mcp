@@ -100,6 +100,8 @@ pub const MEMORY_RECALL_OBSERVATIONS: &str = "memory_recall_observations";
 pub const MEMORY_REFLECT: &str = "memory_reflect";
 pub const MEMORY_REFLECTION_ORIGIN: &str = "memory_reflection_origin";
 pub const MEMORY_REPLAY: &str = "memory_replay";
+/// #10816 — atomically resolve a superseding pair (link + demote or archive + TTL touch).
+pub const MEMORY_RESOLVE: &str = "memory_resolve";
 /// v0.8.0 Pillar 1 (#1709) — create a draft routine (action+edge template).
 pub const MEMORY_ROUTINE_CREATE: &str = "memory_routine_create";
 /// v0.8.0 Pillar 1 (#1709) — freeze a routine (Draft → Frozen, attested).
@@ -229,6 +231,7 @@ pub const ALL: &[&str] = &[
     MEMORY_REFLECT,
     MEMORY_REFLECTION_ORIGIN,
     MEMORY_REPLAY,
+    MEMORY_RESOLVE,
     MEMORY_ROUTINE_CREATE,
     MEMORY_ROUTINE_FREEZE,
     MEMORY_ROUTINE_LIST,

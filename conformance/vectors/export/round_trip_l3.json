@@ -1,6 +1,6 @@
 {
   "spec_version": "2",
-  "db_schema_version": 109,
+  "db_schema_version": 113,
   "source": "ai-memory-conformance-2030",
   "exported_at": "2026-07-14T00:00:00Z",
   "memories": [
@@ -37,7 +37,8 @@
       "lifecycle_state": "open",
       "cid": "b3:0902c97c82846e19d13567ef70d7782e028425bca2d21bf106a53504851d1382",
       "valid_from": "2026-01-01T00:00:00.000000Z",
-      "valid_until": "2027-01-01T00:00:00.000000Z"
+      "valid_until": "2027-01-01T00:00:00.000000Z",
+      "authority_origin": "agent_inference"
     }
   ],
   "links": [],

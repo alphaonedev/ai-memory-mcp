@@ -761,7 +761,7 @@ fn fixture_fingerprint() -> String {
 }
 
 async fn mtls_config() -> axum_server::tls_rustls::RustlsConfig {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ai_memory::tls::install_default_tls_crypto_provider();
     let allowlist = NamedTempFile::new().expect("tempfile");
     std::fs::write(allowlist.path(), fixture_fingerprint()).expect("write allowlist");
     tls::load_mtls_rustls_config(

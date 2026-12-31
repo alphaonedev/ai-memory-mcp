@@ -52,7 +52,10 @@ mod url_guard;
 pub use crud::matches_filters;
 pub use crud::{delete, get_owner, insert, list, list_by_event, owner_of};
 pub use delivery::validate_hmac_secret_hex;
-pub use delivery::{hmac_sha256_hex, sha256_hex};
+pub use delivery::{
+    format_webhook_signature, hmac_sha256_hex, hmac_with_alg_hex, sha256_hex,
+    verify_webhook_signature,
+};
 pub use dispatch::{
     dispatch_approval_requested, dispatch_event, dispatch_event_to_subs,
     dispatch_event_with_details,
@@ -194,6 +197,7 @@ pub const WEBHOOK_EVENT_TYPES: &[&str] = &[
     webhook_events::MEMORY_CONSOLIDATED,
     webhook_events::APPROVAL_REQUESTED,
     webhook_events::AGENT_NOTIFIED,
+    webhook_events::MEMORY_REVIEW_DUE,
 ];
 
 /// v0.7.0 multi-agent literal-sweep (scanner B finding F-B10.x) —
@@ -209,6 +213,7 @@ pub const WEBHOOK_EVENT_TYPES: &[&str] = &[
 pub mod webhook_events {
     pub use crate::models::config_defaults::webhook_events::{
         APPROVAL_REQUESTED, MEMORY_CONSOLIDATED, MEMORY_LINK_CREATED, MEMORY_LINK_INVALIDATED,
+        MEMORY_REVIEW_DUE,
     };
 
     /// v1.0.0 #3465 — fired after a `memory_notify` inbox row commits,
@@ -469,7 +474,16 @@ pub(super) fn send(
         .header(crate::HEADER_AI_MEMORY_TIMESTAMP, timestamp)
         .header("x-ai-memory-correlation-id", correlation_id);
     if let Some(sig) = signature {
-        req = req.header(crate::HEADER_AI_MEMORY_SIGNATURE, format!("sha256={sig}"));
+        use crate::identity::hash_alg::HashAlgorithm;
+        let already_tagged = HashAlgorithm::ALL
+            .iter()
+            .any(|alg| sig.starts_with(alg.header_prefix()));
+        let header_val = if already_tagged {
+            sig.to_string()
+        } else {
+            format!("{}{sig}", HashAlgorithm::Sha256.header_prefix())
+        };
+        req = req.header(crate::HEADER_AI_MEMORY_SIGNATURE, header_val);
     }
     let resp = match req.body(body.to_string()).send() {
         Ok(r) => r,
@@ -577,7 +591,7 @@ pub fn validate_url_dns(url: &str) -> Result<()> {
     validate_url_dns_with(url, crate::config::allow_loopback_webhooks()).map(|_| ())
 }
 
-pub(crate) fn validate_url_dns_resolved(
+pub fn validate_url_dns_resolved(
     url: &str,
     allow_loopback: bool,
 ) -> Result<(String, Vec<std::net::SocketAddr>)> {

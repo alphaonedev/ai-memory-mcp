@@ -193,6 +193,9 @@ pub struct OllamaClient {
     /// name is preserved for call-site backward compatibility; a
     /// future rename to `LlmClient` is non-breaking.
     provider: LlmProvider,
+    /// Configured backend identifier (e.g. `"ollama"`, `"openrouter"`, `"vllm"`,
+    /// `"openai-compatible"`), preserved for accurate provider reporting (#10843).
+    backend_name: String,
     base_url: String,
     model: String,
     /// PERF-9 (v0.7.0 FX-C1, 2026-05-26) — async `reqwest::Client`.
@@ -229,6 +232,24 @@ impl OllamaClient {
             LlmProvider::Ollama => "ollama",
             LlmProvider::OpenAiCompatible { .. } => BACKEND_OPENAI_COMPATIBLE,
         }
+    }
+
+    /// Configured LLM backend identifier (e.g. `"ollama"`, `"openrouter"`,
+    /// `"vllm"`, `"openai-compatible"`), preserving vendor aliases (#10843).
+    #[must_use]
+    pub fn backend_name(&self) -> &str {
+        &self.backend_name
+    }
+
+    /// Override the recorded backend identifier (builder helper used by
+    /// resolved-config / alias constructors).
+    #[must_use]
+    pub fn with_backend_name(mut self, backend: impl Into<String>) -> Self {
+        let name = backend.into();
+        if !name.trim().is_empty() {
+            self.backend_name = name;
+        }
+        self
     }
 
     /// #1066 — Construct from environment variables. Returns `Ok(Some(client))`
@@ -319,7 +340,9 @@ impl OllamaClient {
                              AI_MEMORY_LLM_API_KEY to be set"
                         )
                     })?;
-                Self::new_openai_compatible(&base_url, &model, &api_key).map(Some)
+                Self::new_openai_compatible(&base_url, &model, &api_key)
+                    .map(|c| c.with_backend_name(backend))
+                    .map(Some)
             }
             alias => {
                 let Some(default_url) = default_base_url_for_alias(alias) else {
@@ -345,7 +368,9 @@ impl OllamaClient {
                             alias_api_key_env_vars(alias)
                         )
                     })?;
-                Self::new_openai_compatible(&base_url, &model, &api_key).map(Some)
+                Self::new_openai_compatible(&base_url, &model, &api_key)
+                    .map(|c| c.with_backend_name(backend))
+                    .map(Some)
             }
         }
     }

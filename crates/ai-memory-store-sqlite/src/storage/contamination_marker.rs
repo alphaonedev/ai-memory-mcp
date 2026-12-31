@@ -60,9 +60,6 @@ pub fn stamp_on_reflection_supersedes_sqlite(
     {
         return 0;
     }
-    let is_reflection = |m: Option<&crate::models::Memory>| {
-        m.is_some_and(|m| m.memory_kind == crate::models::MemoryKind::Reflection)
-    };
     let (src, tgt) = match (super::get(conn, source_id), super::get(conn, target_id)) {
         (Ok(s), Ok(t)) => (s, t),
         (Err(e), _) | (_, Err(e)) => {
@@ -75,11 +72,62 @@ pub fn stamp_on_reflection_supersedes_sqlite(
             return 0;
         }
     };
-    if !policy.should_stamp(
+    stamp_on_reflection_supersedes_with_rows_sqlite(
+        conn,
+        source_id,
+        target_id,
         relation,
-        is_reflection(src.as_ref()),
-        is_reflection(tgt.as_ref()),
-    ) {
+        authority,
+        src.as_ref(),
+        tgt.as_ref(),
+    )
+}
+
+/// `#10816` — variant of [`stamp_on_reflection_supersedes_sqlite`] accepting
+/// pre-captured endpoint rows (required when `ResolveMode::Archive` deletes
+/// `target_id` before post-commit hooks fire).
+#[allow(clippy::too_many_arguments)]
+pub fn stamp_on_reflection_supersedes_with_rows_sqlite(
+    conn: &rusqlite::Connection,
+    source_id: &str,
+    target_id: &str,
+    relation: &str,
+    authority: StampAuthority<'_>,
+    src: Option<&crate::models::Memory>,
+    tgt: Option<&crate::models::Memory>,
+) -> usize {
+    stamp_on_reflection_supersedes_with_descendants_sqlite(
+        conn, source_id, target_id, relation, authority, src, tgt, None,
+    )
+}
+
+/// `#10816` (`TB-R2-S1`) — variant accepting pre-captured descendant IDs so
+/// `ResolveMode::Archive` still stamps downstream rows after deleting
+/// `target_id` (whose live `memory_links` edges vanish on `ON DELETE CASCADE`).
+#[allow(clippy::too_many_arguments)]
+pub fn stamp_on_reflection_supersedes_with_descendants_sqlite(
+    conn: &rusqlite::Connection,
+    source_id: &str,
+    target_id: &str,
+    relation: &str,
+    authority: StampAuthority<'_>,
+    src: Option<&crate::models::Memory>,
+    tgt: Option<&crate::models::Memory>,
+    pre_descendants: Option<&[String]>,
+) -> usize {
+    let policy = AutoContaminatePolicy::from_env();
+    let supersedes = crate::models::MemoryLinkRelation::Supersedes.as_str();
+    let contradicts = crate::models::MemoryLinkRelation::Contradicts.as_str();
+    if policy == AutoContaminatePolicy::Off
+        || (relation != supersedes && relation != contradicts)
+        || (relation == contradicts && policy != AutoContaminatePolicy::All)
+    {
+        return 0;
+    }
+    let is_reflection = |m: Option<&crate::models::Memory>| {
+        m.is_some_and(|m| m.memory_kind == crate::models::MemoryKind::Reflection)
+    };
+    if !policy.should_stamp(relation, is_reflection(src), is_reflection(tgt)) {
         return 0;
     }
     let max_depth = super::LINEAGE_MAX_DEPTH;
@@ -87,11 +135,18 @@ pub fn stamp_on_reflection_supersedes_sqlite(
         crate::identity::owner_stamp::funnel::LINK,
     );
     if tgt.is_some_and(|t| !authority.admits(&t.metadata, &t.id, site)) {
-        let skipped = super::lineage_descendants(conn, target_id, max_depth).map_or(0, |d| d.len());
+        let skipped = pre_descendants.map_or_else(
+            || super::lineage_descendants(conn, target_id, max_depth).map_or(0, |d| d.len()),
+            <[String]>::len,
+        );
         warn_skipped_unauthorized(target_id, skipped);
         return 0;
     }
-    match super::stamp_contaminated_descendants_as(conn, target_id, max_depth, authority) {
+    let outcome = match pre_descendants {
+        Some(ids) => super::stamp_contaminated_ids_as(conn, target_id, ids, authority),
+        None => super::stamp_contaminated_descendants_as(conn, target_id, max_depth, authority),
+    };
+    match outcome {
         Ok(report) => report.stamped,
         Err(e) => {
             tracing::warn!(

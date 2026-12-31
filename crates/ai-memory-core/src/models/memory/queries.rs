@@ -81,6 +81,9 @@ pub struct ListQuery {
     /// Filter by `metadata.agent_id` (exact match).
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// v1.1.0 (#10817) — filter live memories with `review_due_at <= review_due_before` (RFC 3339).
+    #[serde(default)]
+    pub review_due_before: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,6 +178,9 @@ pub struct RecallQuery {
     /// v1.0.1 #10741 — optional minimum relevance score floor (finite >= 0.0).
     #[serde(default)]
     pub min_score: Option<f64>,
+    /// v1.1.0 #10839 — return only retracted/superseded claims matching query.
+    #[serde(default)]
+    pub retracted_only: Option<bool>,
 }
 
 #[allow(clippy::unnecessary_wraps)]
@@ -265,6 +271,9 @@ pub struct RecallBody {
     /// v1.0.1 #10741 — optional minimum relevance score floor (finite >= 0.0).
     #[serde(default)]
     pub min_score: Option<f64>,
+    /// v1.1.0 #10839 — return only retracted/superseded claims matching query.
+    #[serde(default)]
+    pub retracted_only: Option<bool>,
 }
 
 impl RecallBody {

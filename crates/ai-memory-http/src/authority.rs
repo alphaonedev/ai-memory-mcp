@@ -72,6 +72,7 @@ pub const AUTHORITY_EXEMPT_EXACT: &[&str] = &[
     super::routes::MONITORING_METRICS,
     super::routes::METRICS_BARE,
     super::routes::METRICS,
+    super::routes::AGENT_CARD,
 ];
 
 /// The federation receive path prefix (`/api/v1/sync/push`, `/sync/since`).

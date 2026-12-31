@@ -153,7 +153,7 @@ pub(crate) async fn set_namespace_standard_gated(
     .bind(resolved_parent.as_deref())
     .execute(&mut *tx)
     .await
-    .map_err(|e| to_store_err("set_namespace_standard", e))?;
+    .map_err(|e| to_store_err(ai_memory_core::OP_SET_NAMESPACE_STANDARD, e))?;
     if let Some(ref rt) = pg_ra_rt {
         super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
             rt,

@@ -53,6 +53,7 @@ fn policy_version_advisory_handles_missing_signed_events_and_warns_on_drift_cov1
         enabled: true,
         signature: None,
         attest_level: "unsigned".to_string(),
+        pinned: false,
     };
     rules_store::insert_signed(&conn, &rule, &sk, "operator").unwrap();
     conn.execute(

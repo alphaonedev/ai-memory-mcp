@@ -88,6 +88,9 @@ pub mod msg {
     /// `SYNTHETIC_RULES` only; durable store is #3580). Shared by MCP
     /// `memory_pending_approve`/`reject` and HTTP `POST /api/v1/approvals/{id}`.
     pub const REMEMBER_FOREVER_UNHONOURABLE: &str = "remember='forever' cannot be honoured durably (process-local only; durable store is #3580). Use remember='session' for this process, or omit remember";
+    /// #3030 — warning emitted on get-standard responses when the bound
+    /// standard memory was deleted and writes are owner-floored.
+    pub const NAMESPACE_STANDARD_SEVERED_WARNING: &str = "namespace standard was severed (standard memory deleted); writes are owner-floored until re-bound or cleared";
 
     // ---- ownership / identity ---------------------------------------------------
     pub const CALLER_NOT_SOURCE_MEMORY_OWNER: &str = "caller does not own this source memory";

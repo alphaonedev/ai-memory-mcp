@@ -301,6 +301,18 @@ pub struct StoreRequest {
     )]
     pub valid_until: Option<String>,
 
+    #[serde(default)]
+    #[schemars(
+        description = "Authority origin (operator_directive|verified_evidence|agent_inference|peer_agent|external_untrusted)"
+    )]
+    pub authority_origin: Option<String>,
+
+    #[serde(default)]
+    #[schemars(
+        description = "Disconfirming falsifiers (max 16 objects: {condition, evidence_kind?, check_uri?, status?, source_ref?})"
+    )]
+    pub falsifiers: Option<Vec<serde_json::Map<String, Value>>>,
+
     // #626 Layer-3 (C7) — detached Ed25519 agent-attestation signature,
     // standard base64, over the `SignableWrite` envelope
     // (agent_id+namespace+title+kind+created_at+sha256(content)). When
@@ -371,6 +383,10 @@ pub struct StoreRequest {
         description = "#10803 Memory IDs from recall_id used by this store; marks matching recall_observations consumed."
     )]
     pub cited_memory_ids: Option<Vec<String>>,
+
+    #[serde(default)]
+    #[schemars(description = "#10817 RFC3339 parked-note review trigger timestamp.")]
+    pub review_due_at: Option<String>,
 }
 
 /// v0.7.0 #972 D1.3 (#984) — `McpTool` impl for `memory_store`.

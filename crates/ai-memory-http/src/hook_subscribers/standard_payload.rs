@@ -64,6 +64,8 @@ pub struct SessionStartBody {
     pub limit: Option<u64>,
     #[serde(default)]
     pub agent_id: Option<String>,
+    #[serde(default)]
+    pub restore_anchor_id: Option<String>,
 }
 
 pub(super) fn flatten_standard_body(body: NamespaceStandardBody) -> NamespaceStandardBody {
@@ -144,5 +146,7 @@ pub(super) fn build_placeholder_memory(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }

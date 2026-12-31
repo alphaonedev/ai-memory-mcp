@@ -201,6 +201,8 @@ pub struct GovernanceRuleDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<HexBytes>,
     pub attest_level: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 impl From<&Rule> for GovernanceRuleDto {
@@ -217,6 +219,7 @@ impl From<&Rule> for GovernanceRuleDto {
             enabled: r.enabled,
             signature: r.signature.clone().map(HexBytes),
             attest_level: r.attest_level.clone(),
+            pinned: r.pinned,
         }
     }
 }
@@ -235,6 +238,7 @@ impl From<GovernanceRuleDto> for Rule {
             enabled: d.enabled,
             signature: d.signature.map(|h| h.0),
             attest_level: d.attest_level,
+            pinned: d.pinned,
         }
     }
 }
@@ -611,6 +615,7 @@ mod tests {
             enabled: true,
             signature: Some(vec![0x66; 64]),
             attest_level: "operator_signed".into(),
+            pinned: false,
         };
         let json = serde_json::to_string(&GovernanceRuleDto::from(&r)).unwrap();
         assert_no_number_array(&json);

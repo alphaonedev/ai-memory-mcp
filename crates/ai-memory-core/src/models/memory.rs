@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod authority_origin;
 mod confidence;
+mod falsifier;
 mod kinds;
 mod lifecycle;
 mod queries;
@@ -12,11 +14,22 @@ mod requests;
 mod responses;
 mod tier;
 
+pub use authority_origin::{
+    ACTION_STORE_AUTHORITY_ORIGIN, ACTION_UPDATE_AUTHORITY_ORIGIN, AuthorityOrigin,
+    OPERATOR_DIRECTIVE_REFUSAL, validate_authority_origin_update, validate_authority_origin_write,
+};
 #[cfg(feature = "sal-postgres")]
 pub use confidence::EFFECTIVE_CONFIDENCE_PG_SQL;
 pub use confidence::{
     Citation, ConfidenceSignals, ConfidenceSource, ConfidenceTier, DEFAULT_CONFIDENCE, EditSource,
     SourceSpan, default_metadata,
+};
+pub use falsifier::{
+    ACTIVE_SOURCE_REFS_ENV, Falsifier, FalsifierStatus, FalsifierSummary,
+    MAX_FALSIFIER_CHECK_URI_BYTES, MAX_FALSIFIER_CONDITION_BYTES,
+    MAX_FALSIFIER_EVIDENCE_KIND_BYTES, MAX_FALSIFIER_SOURCE_REF_BYTES, MAX_FALSIFIERS_PER_MEMORY,
+    attach_falsifier_signals, canonical_falsifiers_sha256, evaluate_falsifiers,
+    resolve_live_source_refs, resolve_live_source_refs_batch,
 };
 pub use kinds::{KindProvenance, METADATA_KIND_PROVENANCE_KEY, MemoryKind};
 pub use lifecycle::{
@@ -225,17 +238,24 @@ pub struct Memory {
     /// as `valid_from`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_until: Option<String>,
+    /// v1.1.0 (#10838, schema v110) — first-class, non-downgradeable authority
+    /// origin / sticky taint provenance. Stored on
+    /// `memories.authority_origin TEXT NOT NULL DEFAULT 'agent_inference'`.
+    /// `#[serde(default)]` keeps pre-v1.1.0 JSON payloads backward-compatible.
+    #[serde(default)]
+    pub authority_origin: AuthorityOrigin,
+    /// v1.1.0 (#10835, schema v110) — first-class per-record disconfirming
+    /// conditions (`falsifiers`) with optional evidence-bound `source_ref`.
+    /// Stored on `memories.falsifiers TEXT NOT NULL DEFAULT '[]'`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub falsifiers: Vec<Falsifier>,
 }
 
 impl Memory {
     /// Total number of declared `pub <name>: <type>` fields on the
-    /// `Memory` struct. SSOT for the "27-field struct at v0.8.0
-    /// (26 at v0.7.0, was 15 at v0.6.x)" narrative in CLAUDE.md /
-    /// README.md / ROADMAP.md / release-notes — the 27th field is the
-    /// v0.8.0 Pillar-2 (#1709) `lifecycle_state` column; the 28th field is
-    /// the v0.9.0 G8 (#1825) additive `cid` content-id column; the 29th + 30th
-    /// are the v1.0.0 #1834 claim-bitemporal `valid_from` + `valid_until`
-    /// VALID-TIME columns.
+    /// `Memory` struct. SSOT for the struct field count narrative across
+    /// docs and parity pins (30 at v1.0.0; +2 at v1.1.0 for #10838
+    /// `authority_origin` and #10835 `falsifiers` = 32).
     /// Adding or removing a field requires
     /// bumping this const in the same commit, OR the parity test pin
     /// at `tests/memory_field_count_invariant.rs` fails the build.
@@ -244,25 +264,25 @@ impl Memory {
     /// (Memory shape drift), mirrors the
     /// `MemoryLinkRelation::COUNT` + `EXPECTED_CLI_SUBCOMMANDS_*`
     /// drift-blocker pattern landed in commits 960578cfd + 233e8a247.
-    pub const FIELD_COUNT: usize = 30;
+    pub const FIELD_COUNT: usize = 32;
 
     /// #3404 — the ONE canonical `memories` row projection. Every
     /// `Memory`-materializing read on both backends (sqlite `storage`
     /// via `memory_row_columns`, postgres via `MEMORY_READ_COLUMNS`)
     /// projects exactly these columns, so `version`, `cid`,
-    /// `lifecycle_state`, the VALID-time bounds and
-    /// `confidence_source` always come from the row — never from the
-    /// `.unwrap_or(...)` fallbacks in the row mappers. 30 `Memory`
-    /// struct fields + `encrypted_envelope` (the at-rest decrypt input,
-    /// not a struct field). Keep in step with `FIELD_COUNT`; the
-    /// `pg_projection_column_fidelity_2585` census pins the same 31
+    /// `lifecycle_state`, the VALID-time bounds, `authority_origin`,
+    /// `falsifiers` and `confidence_source` always come from the row —
+    /// never from the `.unwrap_or(...)` fallbacks in the row mappers.
+    /// 32 `Memory` struct fields + `encrypted_envelope` (the at-rest
+    /// decrypt input, not a struct field). Keep in step with `FIELD_COUNT`;
+    /// the `pg_projection_column_fidelity_2585` census pins the same 33
     /// names against the postgres DDL.
     pub const READ_COLUMNS: &str = "id, tier, namespace, title, content, tags, \
          priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, \
          expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, \
          citations, source_uri, source_span, confidence_source, confidence_signals, \
          confidence_decayed_at, version, lifecycle_state, cid, valid_from, valid_until, \
-         encrypted_envelope";
+         authority_origin, falsifiers, encrypted_envelope";
 
     /// v0.7.0 #1466 — the `expires_at` value a fresh store must persist.
     /// An explicit value the caller supplied wins; otherwise a non-`Long`
@@ -417,6 +437,8 @@ impl Default for Memory {
             confidence_decayed_at: None,
             version: default_memory_version(),
             lifecycle_state: LifecycleState::Open,
+            authority_origin: AuthorityOrigin::AgentInference,
+            falsifiers: Vec::new(),
         }
     }
 }

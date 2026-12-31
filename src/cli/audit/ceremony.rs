@@ -8,36 +8,169 @@ use crate::cli::CliOutput;
 use anyhow::Result;
 use std::path::Path;
 
-/// The chain label the sqlite-endpoint re-anchor ceremony anchors — printed
-/// on every disposition so an operator on a POSTGRES-backed deployment (whose
-/// pg `signed_events` chain has NO re-anchor twin yet — issue #2217, PR #2214
-/// audit F2) can never mistake a local-sqlite anchor for a pg-chain ceremony.
+/// The chain label the sqlite-endpoint re-anchor ceremony anchors.
 pub(super) const REANCHOR_CHAIN_LABEL: &str = "sqlite:signed_events";
 
-/// v1.0.0 #2004 (spec §5.3) — the crypto-agility re-anchor ceremony for the
-/// LOCAL sqlite `signed_events` chain (the pg twin is issue #2217). Reads the
-/// current head, countersigns it under the enrolled suite with the
-/// audit-witness custody key, and persists a signed `re_anchor` checkpoint.
-/// The anchor is then RELOADED from the database (`checkpoints::get`, PR
-/// #2214 audit F3 — the persisted row, never the in-memory copy) and
-/// self-verified via the read-back path (K1-pinned to the enrolled witness
-/// pubkey) so the operator sees the true ceremony round-trip.
+/// The chain label the PostgreSQL re-anchor ceremony twin (#2217) anchors.
+pub(super) const REANCHOR_PG_CHAIN_LABEL: &str = "postgres:signed_events";
+
+#[cfg(feature = "sal-postgres")]
+fn run_pg_reanchor_and_reload(
+    url: &str,
+    target_suite: Option<crate::identity::suite::SuiteId>,
+) -> Result<(
+    crate::signed_events::ReAnchorOutcome,
+    Option<crate::models::Checkpoint>,
+)> {
+    use anyhow::Context;
+    let display = crate::url_display::store_url_display(url);
+    let url_owned = url.to_string();
+    crate::cli::doctor::run_pg_probe(move || async move {
+        let store = crate::store::postgres::PostgresStore::connect(&url_owned)
+            .await
+            .with_context(|| format!("audit re-anchor: connect postgres store ({display})"))?;
+        let outcome = store
+            .pg_emit_reanchor_ceremony(target_suite)
+            .await
+            .with_context(|| format!("audit re-anchor: emit postgres ceremony ({display})"))?;
+        let persisted = if let crate::signed_events::ReAnchorOutcome::Anchored(ref cp) = outcome {
+            store
+                .pg_get_checkpoint_by_id(&cp.id)
+                .await
+                .with_context(|| format!("audit re-anchor: reload postgres anchor {}", cp.id))?
+        } else {
+            None
+        };
+        Ok((outcome, persisted))
+    })?
+}
+
+#[cfg(not(feature = "sal-postgres"))]
+fn run_pg_reanchor_and_reload(
+    url: &str,
+    _target_suite: Option<crate::identity::suite::SuiteId>,
+) -> Result<(
+    crate::signed_events::ReAnchorOutcome,
+    Option<crate::models::Checkpoint>,
+)> {
+    anyhow::bail!(
+        "--store-url postgres:// requires the binary to be built with \
+         --features sal-postgres; this binary was built without it (re-anchoring {})",
+        crate::url_display::store_url_display(url)
+    )
+}
+
+fn err_unrecognised_store_url(url: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "unrecognised --store-url: {} (expected postgres://... or sqlite:///path)",
+        crate::url_display::store_url_display(url)
+    )
+}
+
+/// v1.0.0 #2004 / #2217 / #10521 (spec §5.3) — the crypto-agility re-anchor
+/// ceremony for BOTH SQLite and PostgreSQL `signed_events` chains. Reads the
+/// current head, countersigns it under the requested suite (`ed25519`,
+/// `mldsa87`, or `hybrid-ed25519-mldsa87`) with the audit-witness custody
+/// key(s), persists a signed `re_anchor` checkpoint, and reloads + K1-verifies
+/// the persisted row.
 pub(super) fn run_re_anchor(
     args: &ReAnchorArgs,
     db_path: &Path,
+    db_explicit: bool,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
+    use crate::identity::suite::SuiteId;
     use crate::signed_events::ReAnchorOutcome;
+    use crate::store_url::is_postgres_url;
+    use crate::url_display::store_url_display;
     use anyhow::Context;
-    let conn = crate::db::open(db_path)
-        .with_context(|| format!("audit re-anchor: open db at {}", db_path.display()))?;
-    let outcome =
-        crate::signed_events::emit_reanchor_ceremony(&conn).context("emit re-anchor ceremony")?;
-    // Opt-in no-ops (nothing enrolled / nothing to anchor) exit 0; an
-    // UNLOADABLE enrolled key is a ceremony FAILURE (exit 1, distinct
-    // reason — PR #2214 audit F4). Every disposition is EXPLICIT on
-    // stdout in JSON mode — an automation invoking `--json` must never
-    // have to distinguish "skipped" from "crashed" by an empty stdout.
+
+    let target_suite = match args.suite.as_deref() {
+        None => None,
+        Some(raw) => {
+            let parsed = SuiteId::from_name(raw).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown --suite {raw:?}; expected one of: ed25519, mldsa87, hybrid-ed25519-mldsa87"
+                )
+            })?;
+            Some(parsed)
+        }
+    };
+    let effective_suite = target_suite.unwrap_or(SuiteId::Ed25519Sha256);
+
+    let (outcome, persisted, target_display, chain_label): (
+        ReAnchorOutcome,
+        Option<crate::models::Checkpoint>,
+        String,
+        &'static str,
+    ) = match crate::store_url_writer::resolve(args.store_url.as_deref())? {
+        Some(url) if is_postgres_url(&url) => {
+            let display = store_url_display(&url);
+            if db_explicit {
+                anyhow::bail!(
+                    "ambiguous target: --db ({}) disagrees with configured Postgres store ({display}) \
+                     — refusing to guess which store `re-anchor` should anchor; pass --db alone \
+                     or unset AI_MEMORY_STORE_URL / AI_MEMORY_STORE_URL_FILE",
+                    db_path.display()
+                );
+            }
+            let (outcome, persisted) = run_pg_reanchor_and_reload(&url, target_suite)?;
+            (outcome, persisted, display, REANCHOR_PG_CHAIN_LABEL)
+        }
+        Some(url) => match parse_sqlite_store_url(&url)? {
+            Some(path) => {
+                let target_path = Path::new(path);
+                if db_explicit && target_path != db_path {
+                    anyhow::bail!(
+                        "ambiguous target: --db ({}) and configured store ({}) name different \
+                         SQLite databases — refusing to guess which store `re-anchor` should \
+                         anchor; pass matching paths or unset the store URL",
+                        db_path.display(),
+                        target_path.display()
+                    );
+                }
+                let conn = crate::db::open(target_path).with_context(|| {
+                    format!("audit re-anchor: open db at {}", target_path.display())
+                })?;
+                let outcome =
+                    crate::signed_events::emit_reanchor_ceremony_for_suite(&conn, target_suite)
+                        .context("emit re-anchor ceremony")?;
+                let persisted = if let ReAnchorOutcome::Anchored(ref cp) = outcome {
+                    crate::checkpoints::get(&conn, &cp.id)
+                        .with_context(|| format!("re-anchor: reload persisted anchor {}", cp.id))?
+                } else {
+                    None
+                };
+                (
+                    outcome,
+                    persisted,
+                    target_path.display().to_string(),
+                    REANCHOR_CHAIN_LABEL,
+                )
+            }
+            None => return Err(err_unrecognised_store_url(&url)),
+        },
+        None => {
+            let conn = crate::db::open(db_path)
+                .with_context(|| format!("audit re-anchor: open db at {}", db_path.display()))?;
+            let outcome =
+                crate::signed_events::emit_reanchor_ceremony_for_suite(&conn, target_suite)
+                    .context("emit re-anchor ceremony")?;
+            let persisted = if let ReAnchorOutcome::Anchored(ref cp) = outcome {
+                crate::checkpoints::get(&conn, &cp.id)
+                    .with_context(|| format!("re-anchor: reload persisted anchor {}", cp.id))?
+            } else {
+                None
+            };
+            (
+                outcome,
+                persisted,
+                db_path.display().to_string(),
+                REANCHOR_CHAIN_LABEL,
+            )
+        }
+    };
+
     match &outcome {
         ReAnchorOutcome::Anchored(_) => {}
         skip @ (ReAnchorOutcome::SkippedNoCustody | ReAnchorOutcome::SkippedEmptyChain) => {
@@ -46,8 +179,9 @@ pub(super) fn run_re_anchor(
                 let obj = serde_json::json!({
                     "status": "skipped",
                     "reason": reason,
-                    "db": db_path.display().to_string(),
-                    "chain": REANCHOR_CHAIN_LABEL,
+                    "db": target_display,
+                    "chain": chain_label,
+                    "suite": effective_suite.as_str(),
                 });
                 writeln!(out.stdout, "{obj}")?;
             }
@@ -59,9 +193,8 @@ pub(super) fn run_re_anchor(
             };
             writeln!(
                 out.stderr,
-                "re-anchor SKIPPED ({reason}) on db {} (chain {REANCHOR_CHAIN_LABEL}): \
-                 {guidance}",
-                db_path.display()
+                "re-anchor SKIPPED ({reason}) on db {target_display} (chain {chain_label}): \
+                 {guidance}"
             )?;
             return Ok(0);
         }
@@ -72,24 +205,21 @@ pub(super) fn run_re_anchor(
                     "status": "error",
                     "reason": reason,
                     "detail": detail,
-                    "db": db_path.display().to_string(),
-                    "chain": REANCHOR_CHAIN_LABEL,
+                    "db": target_display,
+                    "chain": chain_label,
+                    "suite": effective_suite.as_str(),
                 });
                 writeln!(out.stdout, "{obj}")?;
             }
             writeln!(
                 out.stderr,
-                "re-anchor FAILED ({reason}): a witness key IS enrolled but could not be \
-                 loaded ({detail}); repair the custody under AI_MEMORY_WITNESS_KEY_DIR — \
-                 nothing was persisted"
+                "re-anchor FAILED ({reason}): a witness key IS enrolled (or required for suite {}) \
+                 but could not be loaded ({detail}); repair the custody under \
+                 AI_MEMORY_WITNESS_KEY_DIR — nothing was persisted",
+                effective_suite.as_str()
             )?;
             return Ok(1);
         }
-        // v1.0.0 #2242 — the pre-countersign verify found the chain DIRTY:
-        // the ceremony REFUSES rather than blessing tampered history with a
-        // fresh signed anchor. Distinct reason + non-zero exit (the #2214 F4
-        // discipline: a refusal is a FAILURE the operator must see, never a
-        // skip). Nothing was persisted.
         fail @ ReAnchorOutcome::RefusedChainDirty(detail) => {
             let reason = fail.reason_tag().unwrap_or_default();
             if args.json {
@@ -97,8 +227,9 @@ pub(super) fn run_re_anchor(
                     "status": "error",
                     "reason": reason,
                     "detail": detail,
-                    "db": db_path.display().to_string(),
-                    "chain": REANCHOR_CHAIN_LABEL,
+                    "db": target_display,
+                    "chain": chain_label,
+                    "suite": effective_suite.as_str(),
                 });
                 writeln!(out.stdout, "{obj}")?;
             }
@@ -110,29 +241,51 @@ pub(super) fn run_re_anchor(
             )?;
             return Ok(1);
         }
+        fail @ ReAnchorOutcome::RefusedSuiteDowngrade { current, requested } => {
+            let reason = fail.reason_tag().unwrap_or_default();
+            if args.json {
+                let obj = serde_json::json!({
+                    "status": "error",
+                    "reason": reason,
+                    "current_suite_tag": current,
+                    "requested_suite_tag": requested,
+                    "db": target_display,
+                    "chain": chain_label,
+                    "suite": effective_suite.as_str(),
+                });
+                writeln!(out.stdout, "{obj}")?;
+            }
+            writeln!(
+                out.stderr,
+                "re-anchor REFUSED ({reason}): chain already anchored at suite tag {current}; \
+                 downgrading to suite tag {requested} is forbidden — nothing was persisted"
+            )?;
+            return Ok(1);
+        }
     }
     let ReAnchorOutcome::Anchored(cp) = outcome else {
         unreachable!("non-Anchored outcomes returned above");
     };
     let cp = *cp;
-    // PR #2214 audit F3 — the self-verify must READ BACK the persisted row
-    // (the same reload a fresh verifier performs), so a future insert /
-    // row-decode defect corrupting `resolution` / `signature` /
-    // `resolver_pubkey` is caught here, not just the in-memory struct.
-    let persisted = crate::checkpoints::get(&conn, &cp.id)
-        .with_context(|| format!("re-anchor: reload persisted anchor {}", cp.id))?;
-    // THREE-STATE + fail-closed: a verify FAILURE (e.g. enrolment drift where
-    // the enrolled pubkey does not match the custody signing key) MUST be
-    // distinguishable from "no pubkey enrolled to pin against", and MUST
-    // surface a non-zero exit so the operator sees a
-    // persisted-but-unverifiable anchor, not a silent "ok".
     let readback = match persisted {
         None => ReadBack::RowMissing,
         Some(row) => match crate::governance::audit::load_enrolled_witness_pubkey()? {
-            Some(vk) => match crate::governance::audit::verify_reanchor_checkpoint(&row, &vk) {
-                Ok(_) => ReadBack::Pass,
-                Err(e) => ReadBack::Fail(e),
-            },
+            Some(vk) => {
+                let pq_pk = if effective_suite.is_post_quantum() {
+                    crate::governance::audit::load_enrolled_witness_mldsa87_pubkey()?
+                } else {
+                    None
+                };
+                match crate::governance::audit::verify_reanchor_checkpoint_with_pqc(
+                    &row,
+                    &vk,
+                    effective_suite,
+                    pq_pk.as_deref(),
+                ) {
+                    Ok(_) => ReadBack::Pass,
+                    Err(e) => ReadBack::Fail(e),
+                }
+            }
             None => ReadBack::NoPin,
         },
     };
@@ -145,8 +298,9 @@ pub(super) fn run_re_anchor(
             "status": if exit == 0 { "ok" } else { "verify_failed" },
             crate::cli::JSON_KEY_CHECKPOINT_ID: cp.id,
             "namespace": cp.namespace,
-            "db": db_path.display().to_string(),
-            "chain": REANCHOR_CHAIN_LABEL,
+            "db": target_display,
+            "chain": chain_label,
+            "suite": effective_suite.as_str(),
             "verified": matches!(readback, ReadBack::Pass),
             "readback": readback.machine_tag(),
         });
@@ -166,18 +320,19 @@ pub(super) fn run_re_anchor(
             }
             ReadBack::Fail(e) => format!(
                 "FAILED ({}) — the persisted anchor did NOT verify against the enrolled \
-                 witness pubkey; check AI_MEMORY_WITNESS_PUBKEY matches the custody signing key",
+                 witness pubkey; check AI_MEMORY_WITNESS_PUBKEY / AI_MEMORY_WITNESS_MLDSA87_PUBKEY \
+                 matches the custody signing key",
                 e.tag()
             ),
         };
         writeln!(
             out.stdout,
-            "re-anchor {}: crypto-agility ceremony anchor {} recorded (namespace {}, db {}, \
-             chain {REANCHOR_CHAIN_LABEL}); read-back verify: {line}",
+            "re-anchor {}: crypto-agility ceremony anchor {} recorded (namespace {}, suite {}, \
+             db {target_display}, chain {chain_label}); read-back verify: {line}",
             if exit == 0 { "OK" } else { "WARN" },
             cp.id,
             cp.namespace,
-            db_path.display()
+            effective_suite.as_str(),
         )?;
     }
     Ok(exit)
@@ -396,10 +551,7 @@ fn read_restore_attest_head_and_db_id(
                 let (db_head, db_id) = read_sqlite_chain_head_and_db_id(target_path)?;
                 Ok((db_head, db_id, target_path.display().to_string()))
             }
-            None => anyhow::bail!(
-                "unrecognised --store-url: {} (expected postgres://... or sqlite:///path)",
-                store_url_display(&url)
-            ),
+            None => Err(err_unrecognised_store_url(&url)),
         },
         None => {
             let (db_head, db_id) = read_sqlite_chain_head_and_db_id(db_path)?;

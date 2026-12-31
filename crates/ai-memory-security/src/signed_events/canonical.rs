@@ -536,7 +536,7 @@ pub fn daemon_row_signing_input_v2(event: &SignedEvent) -> Vec<u8> {
 /// function returns a clear error and emits `tracing::error!` so an
 /// operator can run `ai-memory migrate` (or invoke
 /// `migrate_v34_backfill_chain` directly) to repair the chain.
-pub(super) fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
+pub fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
     // COR-9 diagnostic: hard-fail on NULL-sequence rows so a
     // partially-migrated DB never silently produces a duplicate
     // sequence. The v34 backfill is idempotent — operators recovering
@@ -626,7 +626,7 @@ pub(super) fn read_chain_head(conn: &Connection) -> Result<(i64, [u8; 32])> {
 /// (`SHA-256(canonical_chain_bytes_v2(row))`) and legacy v1 hash
 /// (`SHA-256(canonical_chain_bytes(row))`) as lowercase hex for the surviving
 /// `signed_events` row at `sequence`, or `None` when absent.
-pub(super) fn recompute_signed_row_hashes_at(
+pub fn recompute_signed_row_hashes_at(
     conn: &Connection,
     sequence: i64,
 ) -> Result<Option<(String, String)>> {
@@ -700,6 +700,52 @@ pub fn payload_hash(bytes: &[u8]) -> Vec<u8> {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hasher.finalize().to_vec()
+}
+
+/// `#10521` Phase 3 — compute a `signed_events` row's chain-link digest under
+/// an explicit [`crate::identity::hash_alg::HashAlgorithm`] (`Sha256`,
+/// `Sha384`, or `Sha512`) over either transitive v2 (`v2 == true`) or legacy
+/// v1 canonical chain bytes.
+#[must_use]
+pub fn chain_digest_with_alg(
+    event: &SignedEvent,
+    alg: crate::identity::hash_alg::HashAlgorithm,
+    v2: bool,
+) -> Vec<u8> {
+    let bytes = if v2 {
+        canonical_chain_bytes_v2(event)
+    } else {
+        canonical_chain_bytes(event)
+    };
+    alg.digest(&bytes)
+}
+
+/// `#10521` Phase 3 — compute an algorithm-tagged audit chain link digest
+/// (`sha256:<hex>`, `sha384:<hex>`, or `sha512:<hex>`).
+#[must_use]
+pub fn chain_hash_tagged_with_alg(
+    event: &SignedEvent,
+    alg: crate::identity::hash_alg::HashAlgorithm,
+    v2: bool,
+) -> String {
+    let digest = chain_digest_with_alg(event, alg, v2);
+    format!("{}{}", alg.tag_prefix(), hex_lower(&digest))
+}
+
+/// `#10521` Phase 3 — parse an algorithm-tagged audit chain link digest
+/// (`sha256:<hex>`, `sha384:<hex>`, `sha512:<hex>`) OR a legacy untagged
+/// 64-hex SHA-256 chain link digest.
+///
+/// # Errors
+/// Returns [`crate::identity::hash_alg::HashTagError`] fail-closed on unknown
+/// algorithm prefixes, non-hex characters, or wrong digest lengths.
+pub fn parse_chain_hash_tagged(
+    raw: &str,
+) -> Result<
+    (crate::identity::hash_alg::HashAlgorithm, Vec<u8>),
+    crate::identity::hash_alg::HashTagError,
+> {
+    crate::identity::hash_alg::parse_tagged_hex(raw)
 }
 
 /// Lowercase-hex encode a byte slice. Centralised so the #1850 watermark

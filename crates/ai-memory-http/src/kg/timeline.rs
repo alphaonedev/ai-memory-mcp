@@ -96,7 +96,7 @@ pub async fn kg_timeline(
     let since = p.since.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let until = p.until.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if let Some(s) = since
-        && let Err(e) = validate::validate_expires_at_format(s)
+        && let Err(e) = validate::validate_rfc3339_timestamp("since", s)
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -105,7 +105,7 @@ pub async fn kg_timeline(
             .into_response();
     }
     if let Some(u) = until
-        && let Err(e) = validate::validate_expires_at_format(u)
+        && let Err(e) = validate::validate_rfc3339_timestamp("until", u)
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -408,20 +408,27 @@ pub async fn kg_invalidate(
         )
             .into_response();
     }
-    let valid_until = body
-        .valid_until
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(ts) = valid_until
-        && let Err(e) = validate::validate_expires_at_format(ts)
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": format!("invalid valid_until: {e}")})),
-        )
-            .into_response();
-    }
+    let valid_until = match body.valid_until.as_deref() {
+        None => None,
+        Some(raw) => {
+            let ts = raw.trim();
+            if ts.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "valid_until must be an RFC3339 timestamp (got empty string)"})),
+                )
+                    .into_response();
+            }
+            if let Err(e) = validate::validate_rfc3339_timestamp("valid_until", ts) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": format!("invalid valid_until: {e}")})),
+                )
+                    .into_response();
+            }
+            Some(ts)
+        }
+    };
 
     // #2125 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
     // the #938 caller-vs-source-owner check below. Under `enforce`, a

@@ -430,6 +430,11 @@ impl PostgresStore {
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: ai_memory_core::models::AuthorityOrigin::propagate_derived(
+                ai_memory_core::models::AuthorityOrigin::AgentInference,
+                ordered_sources.iter().map(|s| s.authority_origin),
+            ),
+            falsifiers: Vec::new(),
         };
         // STD2-P1-6 (#10830) — run origin-blind storage redaction on the
         // consolidated candidate row (refusing residual hits) so Redact mode
@@ -567,11 +572,11 @@ impl PostgresStore {
                 id, tier, namespace, title, content, tags, priority, confidence,
                 source, access_count, created_at, updated_at, expires_at, metadata,
                 confidence_source, cid, cid_genesis, encrypted_envelope,
-                memory_kind, citations
+                memory_kind, citations, authority_origin, falsifiers
             -- v1.0.0 #2935 — `confidence` binds $17 (min over the source
             -- confidences, captured above), NOT the former hardcoded 1.0; the
             -- ON CONFLICT arm's `confidence = EXCLUDED.confidence` re-uses it.
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $17, $8, $9, $10, $10, $11, $12, $13, $14, $15, $16, $18, $19)
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $17, $8, $9, $10, $10, $11, $12, $13, $14, $15, $16, $18, $19, $20, $21)
             {conflict_target} DO UPDATE SET
                 tier = CASE
                     WHEN tier_rank(EXCLUDED.tier) >= tier_rank(memories.tier)
@@ -597,6 +602,8 @@ impl PostgresStore {
                 -- v1.0.0 #2935 — derived kind (Claim) moves on re-consolidation.
                 memory_kind = EXCLUDED.memory_kind,
                 citations = EXCLUDED.citations,
+                {PG_UPSERT_AUTHORITY_ORIGIN_JOIN},
+                falsifiers = EXCLUDED.falsifiers,
                 source = EXCLUDED.source,
                 access_count = EXCLUDED.access_count,
                 updated_at = EXCLUDED.updated_at,
@@ -661,6 +668,15 @@ impl PostgresStore {
         .bind(candidate.memory_kind.as_str())
         // #10830 (`STD1-P1-2`) — $19: unioned source + colliding-dest citations.
         .bind(&citations_json)
+        // v1.1.0 (#10838, #10835) — $20/$21: sticky authority_origin + falsifiers.
+        .bind(candidate.authority_origin.as_str())
+        .bind(
+            serde_json::to_string(&candidate.falsifiers).map_err(|e| {
+                StoreError::IntegrityFailed {
+                    detail: serialize_err(field_names::FALSIFIERS, e),
+                }
+            })?,
+        )
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| to_store_err("consolidate upsert", e))?

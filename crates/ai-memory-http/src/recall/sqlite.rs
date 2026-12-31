@@ -35,6 +35,7 @@ pub(super) async fn execute_sqlite_recall(
     let source_uri_prefix = req.source_uri_prefix.as_deref();
     let session_id = req.session_id.as_deref();
     let min_score = req.min_score;
+    let retracted_only = req.retracted_only.unwrap_or(false);
     let confidence_tier_filter = params.confidence_tier_filter;
     let caller_principal = params.caller_principal;
     let ledger_reader = params.ledger_reader;
@@ -84,7 +85,11 @@ pub(super) async fn execute_sqlite_recall(
     // byte-identical legacy. A fetch error degrades to the legacy
     // unfiltered search (WARN), never blocks the recall.
     let ns_allowlist: Option<Vec<String>> = match namespace {
-        Some(ns) if query_emb.is_some() && crate::hnsw::vector_ns_allowlist_enabled() => {
+        Some(ns)
+            if !retracted_only
+                && query_emb.is_some()
+                && crate::hnsw::vector_ns_allowlist_enabled() =>
+        {
             let ns_owned = ns.to_string();
             match transport::flatten_db_op(
                 read_pool::db_read_op(app.db.clone(), move |conn| {
@@ -108,7 +113,9 @@ pub(super) async fn execute_sqlite_recall(
     // Stage (a) — HNSW search OUTSIDE the DB lock using a parallel-read
     // `RwLock` guard (`#10830` `PERF-P1-4`) on the blocking pool so concurrent
     // recalls overlap their CPU-bound ANN walks without blocking Tokio workers.
-    let precomputed_hits: Option<Vec<crate::hnsw::VectorHit>> = if let Some(ref qe) = query_emb {
+    let precomputed_hits: Option<Vec<crate::hnsw::VectorHit>> = if retracted_only {
+        None
+    } else if let Some(ref qe) = query_emb {
         let vi_guard = std::sync::Arc::clone(&app.vector_index).read_owned().await;
         let qe_owned = qe.clone();
         let ann_limit = (limit * 5).max(50);
@@ -195,7 +202,32 @@ pub(super) async fn execute_sqlite_recall(
     // substrate's own errors take, so the handler renders one 500 rather than
     // re-panicking the connection task.
     let (result, mode) = match read_pool::db_read_op(app.db.clone(), move |conn| {
-        if let Some(qe) = qe_owned.as_deref() {
+        if retracted_only {
+            let r = db::recall_retracted_or_superseded(
+                conn,
+                &ctx_owned,
+                ns_owned.as_deref(),
+                limit.min(50),
+                tags_owned.as_deref(),
+                since_owned.as_deref(),
+                until_owned.as_deref(),
+                agent_owned.as_deref(),
+                caller_owned.as_deref(),
+            )
+            .map(|rows| {
+                (
+                    rows,
+                    db::BudgetOutcome {
+                        tokens_used: 0,
+                        tokens_remaining: None,
+                        memories_dropped: 0,
+                        budget_overflow: false,
+                    },
+                    crate::models::RecallTelemetry::default(),
+                )
+            });
+            (r, crate::models::RECALL_MODE_RETRACTED_ONLY)
+        } else if let Some(qe) = qe_owned.as_deref() {
             // SAFETY: `precomputed_hits` is Some when `query_emb` is
             // Some, by construction of the if-let above. The empty
             // slice case (no HNSW index) still threads through the
@@ -292,6 +324,9 @@ pub(super) async fn execute_sqlite_recall(
 
     match result {
         Ok((r, outcome, telemetry)) => {
+            let fetched_visible = r.len();
+            let budget_dropped = outcome.memories_dropped;
+            let total_candidates = fetched_visible.saturating_add(budget_dropped);
             // v0.7.0 Form 4 (issue #757) — fact-provenance post-filter.
             // Stage (c) — these post-filters run on OWNED Memory rows;
             // no DB connection needed. The lock is already dropped.
@@ -340,6 +375,7 @@ pub(super) async fn execute_sqlite_recall(
                 session_tracker,
                 min_score,
             );
+            let post_filter_dropped = fetched_visible.saturating_sub(r.len());
             // PHASE 2 (writer) — record ONLY the post-filter surviving set
             // into `recall_observations` and `swarm_guard` (parity with
             // Postgres HTTP, MCP, and CLI so filtered-out rows never inflate
@@ -348,7 +384,7 @@ pub(super) async fn execute_sqlite_recall(
             // wired (live daemon), enqueue `recall_observations` non-blockingly
             // and only touch SQLite if `swarm_guard` trips. Bare test scaffolds
             // with `recall_obs_queue: None` fall back to synchronous `db_op`.
-            {
+            if !retracted_only {
                 let sg = crate::swarm_guard::global_guard();
                 let ns_fallback = namespace.unwrap_or("default");
                 let batch_items: Vec<(&str, &str, Option<&str>, u64)> = r
@@ -455,18 +491,33 @@ pub(super) async fn execute_sqlite_recall(
             // latest_link_attest_level). Default HTTP shape stays
             // bare for v0.6.x backwards compat per the existing
             // contract on this surface.
-            let scored: Vec<serde_json::Value> = if provenance_shape.is_verbose() {
-                // Run the batched attestation lookup on the WAL read pool so
-                // synchronous SQLite I/O never blocks a Tokio worker thread.
-                // One IN(...) SQL emit covers the whole batch instead of N
-                // per-row round-trips.
+            let caller_ann = caller_principal.map(str::to_string);
+            let ns_ann = namespace.map(str::to_string);
+            let agent_ann = as_agent.map(str::to_string);
+            let (mut scored, annotations): (
+                Vec<serde_json::Value>,
+                std::collections::HashMap<String, crate::models::RecallAnnotations>,
+            ) = if provenance_shape.is_verbose() {
+                // Run BOTH batched attestation lookup AND #10839 batched
+                // correction/contradiction lookup in ONE WAL read-pool op.
                 let r_for_decorate = r;
                 match read_pool::db_read_op(app.db.clone(), move |conn| {
-                    crate::mcp::decorate_memory_many(&r_for_decorate, true, conn)
+                    let out = crate::mcp::decorate_memory_many(&r_for_decorate, true, conn);
+                    let id_refs: Vec<&str> =
+                        r_for_decorate.iter().map(|(m, _)| m.id.as_str()).collect();
+                    let anns = db::batch_recall_correction_annotations(
+                        conn,
+                        &id_refs,
+                        caller_ann.as_deref(),
+                        ns_ann.as_deref(),
+                        agent_ann.as_deref(),
+                    )
+                    .unwrap_or_default();
+                    (out, anns)
                 })
                 .await
                 {
-                    Ok(out) => out,
+                    Ok(pair) => pair,
                     Err(e) => {
                         tracing::error!(
                             target: crate::handlers::transport::DB_OP_TRACE_TARGET,
@@ -477,13 +528,22 @@ pub(super) async fn execute_sqlite_recall(
                     }
                 }
             } else {
-                // Verbose-OFF path: pure-CPU serde shape. No DB
-                // access required; the lock is NOT re-acquired here.
-                // Mirrors the pre-FX-4 bare-shape branch byte-for-
-                // byte, including the #869 `Value::Null` masking
-                // discipline (a Memory-serialise failure surfaces as
-                // a `Value::Null` row + tracing::error).
-                r.iter()
+                let ids_owned: Vec<String> = r.iter().map(|(m, _)| m.id.clone()).collect();
+                let live_refs = if r.iter().any(|(m, _)| !m.falsifiers.is_empty()) {
+                    let all_falsifiers: Vec<crate::models::Falsifier> = r
+                        .iter()
+                        .flat_map(|(m, _)| m.falsifiers.iter().cloned())
+                        .collect();
+                    tokio::task::spawn_blocking(move || {
+                        crate::models::resolve_live_source_refs_batch(all_falsifiers.iter())
+                    })
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    std::collections::BTreeMap::new()
+                };
+                let out: Vec<serde_json::Value> = r
+                    .iter()
                     .filter_map(|(m, s)| match serde_json::to_value(m) {
                         Ok(mut v) => {
                             if let Some(obj) = v.as_object_mut() {
@@ -494,6 +554,13 @@ pub(super) async fn execute_sqlite_recall(
                                             / crate::SCORE_DISPLAY_ROUND_FACTOR
                                     ),
                                 );
+                                if !m.falsifiers.is_empty() {
+                                    crate::models::attach_falsifier_signals(
+                                        obj,
+                                        &m.falsifiers,
+                                        &live_refs,
+                                    );
+                                }
                             }
                             Some(v)
                         }
@@ -505,8 +572,50 @@ pub(super) async fn execute_sqlite_recall(
                             None
                         }
                     })
-                    .collect()
+                    .collect();
+                let anns = if ids_owned.is_empty() {
+                    std::collections::HashMap::new()
+                } else {
+                    match read_pool::db_read_op(app.db.clone(), move |conn| {
+                        let id_refs: Vec<&str> = ids_owned.iter().map(String::as_str).collect();
+                        db::batch_recall_correction_annotations(
+                            conn,
+                            &id_refs,
+                            caller_ann.as_deref(),
+                            ns_ann.as_deref(),
+                            agent_ann.as_deref(),
+                        )
+                        .unwrap_or_default()
+                    })
+                    .await
+                    {
+                        Ok(map) => map,
+                        Err(e) => {
+                            tracing::warn!(
+                                "recall (sqlite): batch_recall_correction_annotations failed (non-fatal): {e}"
+                            );
+                            std::collections::HashMap::new()
+                        }
+                    }
+                };
+                (out, anns)
             };
+            let (contradictions_attached, superseded_annotated) =
+                crate::models::attach_correction_annotations(&mut scored, &annotations);
+            let coverage =
+                crate::models::RecallCoverage::build(crate::models::RecallCoverageInputs {
+                    total_candidates,
+                    returned: scored.len(),
+                    effective_limit: limit.min(50),
+                    fetched_pre_filter: fetched_visible,
+                    budget_dropped,
+                    post_filter_dropped,
+                    budget_tokens,
+                    contradictions_attached,
+                    superseded_annotated,
+                    hit_candidate_cap: false,
+                    hit_time_budget: false,
+                });
             let mut resp = json!({
                 "memories": scored,
                 "count": scored.len(),
@@ -515,6 +624,7 @@ pub(super) async fn execute_sqlite_recall(
                 "recall_id": recall_id,
                 (field_names::TOKENS_USED): outcome.tokens_used,
                 "mode": mode,
+                (field_names::RECALL_COVERAGE): coverage,
             });
             if let Some(b) = budget_tokens {
                 resp[field_names::BUDGET_TOKENS] = json!(b);

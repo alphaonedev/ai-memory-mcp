@@ -224,6 +224,26 @@ pub const COL_ORIGINAL_TIER: &str = "original_tier";
 /// Column name for `archived_memories.original_expires_at` (shared across SQLite/PG archive migration).
 pub const COL_ORIGINAL_EXPIRES_AT: &str = "original_expires_at";
 
+/// `#1771` / `#10392` / `#10639` — archive-link snapshot row preserved when a
+/// memory is archived, carried across SQLite and PostgreSQL migration without
+/// losing link signatures, temporal windows, or lineage-DAG CID pins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivedMemoryLinkRow {
+    pub source_id: String,
+    pub target_id: String,
+    pub relation: String,
+    pub created_at: String,
+    pub valid_from: Option<String>,
+    pub valid_until: Option<String>,
+    pub observed_by: Option<String>,
+    pub signature: Option<Vec<u8>>,
+    pub attest_level: Option<String>,
+    pub archived_at: String,
+    /// v91 (`#3250`) — lineage-DAG CID pins. `None` on pre-v91 snapshots.
+    pub source_cid: Option<String>,
+    pub target_cid: Option<String>,
+}
+
 // ---- Import quarantine/overlay helpers ----
 /// #10646 (`G-16`) — metadata key recording why an imported row landed
 /// [`crate::models::LifecycleState::Quarantined`].

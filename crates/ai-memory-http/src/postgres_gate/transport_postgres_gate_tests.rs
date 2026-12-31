@@ -677,12 +677,13 @@ fn registered_route_not_in_postgres_allowlist_1410() {
         &Method::POST,
         crate::handlers::routes::MEMORY_SMART_LOAD
     ));
-    // Skill surface — registered but not postgres-allowlisted (501 case).
+    // `#2804` — Skill surface is now SAL-backed on PostgreSQL (registered AND
+    // allowlisted; 109/109 HTTP routes are PostgreSQL-supported).
     assert!(path_is_registered_route(
         &Method::GET,
         crate::handlers::routes::SKILL_LIST
     ));
-    assert!(!postgres_endpoint_supported(
+    assert!(postgres_endpoint_supported(
         &Method::GET,
         crate::handlers::routes::SKILL_LIST
     ));

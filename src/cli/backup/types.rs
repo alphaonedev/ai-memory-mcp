@@ -601,6 +601,11 @@ pub struct RestoreArgs {
 pub struct BackupManifest {
     pub snapshot: String,
     pub sha256: String,
+    /// `#10521` Phase 2 — lowercase hex SHA-384 digest (96 hex chars, CNSA 2.0)
+    /// of the snapshot bytes. `#[serde(default, skip_serializing_if = "Option::is_none")]`
+    /// preserves full read/restore compatibility for legacy SHA-256-only manifests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha384: Option<String>,
     pub bytes: u64,
     pub source_db: String,
     pub version: String,
@@ -858,6 +863,24 @@ pub(super) fn sha256_hex(mut f: &std::fs::File) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// `#10521` Phase 2 — SHA-384 of an open file, read from its start, lowercase
+/// hex (96 hex chars, CNSA 2.0 digest).
+pub(super) fn sha384_hex(mut f: &std::fs::File) -> Result<String> {
+    use sha2::Digest;
+    use std::io::{Read, Seek};
+    let mut hasher = sha2::Sha384::new();
+    f.rewind()?;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 /// v1.0.0 #3550 — how the snapshot being restored was chosen, reported as
 /// `selected_by` under `--json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -927,6 +950,7 @@ impl ManifestVerification {
 /// signed manifest they come ONLY from the verified payload.
 pub(super) struct ManifestFacts {
     pub(super) sha256: String,
+    pub(super) sha384: Option<String>,
     pub(super) backend: Option<String>,
     pub(super) schema_version: Option<i64>,
 }

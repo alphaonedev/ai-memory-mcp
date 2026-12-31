@@ -194,11 +194,7 @@ pub fn age_graph_name_for_schema(schema: &str) -> String {
     }
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(trimmed.as_bytes());
-    let mut hash_hex = String::with_capacity(12);
-    for byte in &digest[..6] {
-        use std::fmt::Write as _;
-        let _ = write!(hash_hex, "{byte:02x}");
-    }
+    let hash_hex = hex::encode(&digest[..6]);
     let sanitized: String = trimmed
         .chars()
         .map(|c| {
@@ -342,6 +338,7 @@ pub(super) struct ConsolidateSourceRow {
     pub citations: Vec<ai_memory_core::models::Citation>,
     pub metadata: serde_json::Value,
     pub lifecycle_state: ai_memory_core::models::LifecycleState,
+    pub authority_origin: ai_memory_core::models::AuthorityOrigin,
 }
 
 /// Inputs for batched tombstone + link + AGE projection in `consolidate`.
@@ -1093,7 +1090,7 @@ impl PostgresStore {
     ) -> StoreResult<HashMap<String, ConsolidateSourceRow>> {
         let rows = sqlx::query(
             "SELECT id, namespace, tags, priority, confidence, access_count, \
-                    metadata, cid, version, lifecycle_state, citations \
+                    metadata, cid, version, lifecycle_state, citations, authority_origin \
              FROM memories \
              WHERE id = ANY($1) \
              ORDER BY id COLLATE \"C\" \
@@ -1161,6 +1158,12 @@ impl PostgresStore {
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_default();
+            let authority_origin = row
+                .try_get::<Option<String>, _>(ai_memory_core::models::field_names::AUTHORITY_ORIGIN)
+                .map_err(|e| to_store_err("read source authority_origin", e))?
+                .as_deref()
+                .and_then(ai_memory_core::models::AuthorityOrigin::parse_str)
+                .unwrap_or_default();
             map.insert(
                 id.clone(),
                 ConsolidateSourceRow {
@@ -1175,6 +1178,7 @@ impl PostgresStore {
                     citations,
                     metadata,
                     lifecycle_state,
+                    authority_origin,
                 },
             );
         }

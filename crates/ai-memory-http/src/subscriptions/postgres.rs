@@ -90,6 +90,17 @@ pub(super) async fn notify_fanout_and_receipt(
         },
     )
     .await;
+    // #10795 / #10813 — bridge live `POST /api/v1/notify` into
+    // `a2a_delivery_events` and the live `/api/v1/a2a/stream` SSE wake bus.
+    let a2a_evt = crate::a2a::NewA2aDeliveryEvent {
+        message_id: delivery.id.to_string(),
+        task_id: format!("notify:{}", delivery.id),
+        recipient_agent_id: delivery.recipient.to_string(),
+        namespace: namespace.clone(),
+        event_kind: crate::a2a::A2aDeliveryEventKind::MessageDelivered,
+        created_at: crate::a2a::now_timestamp(),
+    };
+    crate::a2a_http::record_and_publish_delivery_event(app, &a2a_evt).await;
     // Re-fetch the just-written inbox memory so we can hand the full
     // wire-shape (id + metadata + namespace + ts) to the peers via
     // `broadcast_store_quorum`. The trait `notify()` returns only
@@ -215,6 +226,8 @@ pub(super) async fn subscribe(
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let ctx = crate::store::CallerContext::for_agent(spec.caller);
     let stored_id = match app.store.store(&ctx, &mem).await {
@@ -240,7 +253,6 @@ pub(super) async fn subscribe(
             (field_names::AGENT_FILTER): target.agent_filter,
             "agent_id": spec.caller,
             (field_names::CREATED_BY): spec.caller,
-            (field_names::STORAGE_BACKEND): "postgres",
         })),
     )
         .into_response()
@@ -295,20 +307,10 @@ pub(super) async fn unsubscribe(
     };
     match target_id {
         Some(id) => match app.store.delete(&ctx, &id).await {
-            Ok(()) => (
-                StatusCode::OK,
-                Json(
-                    json!({"id": id, "removed": true, (field_names::STORAGE_BACKEND): "postgres"}),
-                ),
-            )
-                .into_response(),
-            Err(crate::store::StoreError::NotFound { .. }) => (
-                StatusCode::OK,
-                Json(
-                    json!({"id": id, "removed": false, (field_names::STORAGE_BACKEND): "postgres"}),
-                ),
-            )
-                .into_response(),
+            Ok(()) => (StatusCode::OK, Json(json!({"id": id, "removed": true}))).into_response(),
+            Err(crate::store::StoreError::NotFound { .. }) => {
+                (StatusCode::OK, Json(json!({"id": id, "removed": false}))).into_response()
+            }
             // #3407 — another agent's subscription: the ONE closed
             // refusal shape (403 `NOT_OWNER`), byte-identical to the
             // sqlite arm below. The SAL gate already logged the owner
@@ -329,7 +331,6 @@ pub(super) async fn unsubscribe(
             Json(json!({
                 "id": "",
                 "removed": false,
-                (field_names::STORAGE_BACKEND): "postgres",
             })),
         )
             .into_response(),
@@ -390,7 +391,6 @@ pub(super) async fn list_subscriptions(
         Json(json!({
             "count": count,
             (field_names::SUBSCRIPTIONS): rows,
-            (field_names::STORAGE_BACKEND): "postgres",
         })),
     )
         .into_response()

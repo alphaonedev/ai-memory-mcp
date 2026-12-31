@@ -73,6 +73,15 @@ impl EnvSnapshot {
         self.vars.get(key).map(String::as_str)
     }
 
+    /// Iterate over all captured environment variable names (both UTF-8 and
+    /// non-UTF-8 keys), without ever exposing values (`#8258`).
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.vars
+            .keys()
+            .chain(self.non_utf8.iter())
+            .map(String::as_str)
+    }
+
     /// Returns `true` when `key` was present in the process environment with a
     /// non-UTF-8 value.
     #[must_use]

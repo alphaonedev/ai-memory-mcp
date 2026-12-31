@@ -10,6 +10,12 @@
               "null"
             ]
           },
+          "authority_origin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capability": {
             "type": [
               "string",
@@ -39,6 +45,16 @@
           "created_at": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "falsifiers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -87,6 +103,12 @@
             ]
           },
           "recall_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review_due_at": {
             "type": [
               "string",
               "null"
@@ -183,7 +205,6 @@
         },
         "properties": {
           "agent_id": {
-            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
             "type": [
               "string",
               "null"
@@ -257,7 +278,6 @@
           },
           "min_score": {
             "format": "double",
-            "title": "10741: drop rows with score below this finite >= 0.0 floor.",
             "type": [
               "number",
               "null"
@@ -266,6 +286,12 @@
           "namespace": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "retracted_only": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -306,7 +332,6 @@
             ]
           },
           "valid_at": {
-            "title": "1834 claim-bitemporal AS-OF: RFC3339 point in VALID-time. Returns only",
             "type": [
               "string",
               "null"
@@ -371,7 +396,6 @@
             "type": "string"
           },
           "source_uri": {
-            "title": "3171 — exact `source_uri` filter (honoured but undeclared until the",
             "type": [
               "string",
               "null"
@@ -420,6 +444,12 @@
               "null"
             ]
           },
+          "review_due_before": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tier": {
             "type": [
               "string",
@@ -427,7 +457,6 @@
             ]
           },
           "valid_at": {
-            "title": "1834 claim-bitemporal as-of: RFC3339 point in valid-time. Returns only",
             "type": [
               "string",
               "null"
@@ -499,7 +528,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
             "type": [
               "string",
               "null"
@@ -527,7 +555,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — the governance / capability-binding subject for this promote.",
             "type": [
               "string",
               "null"
@@ -606,7 +633,12 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authority_origin": {
             "type": [
               "string",
               "null"
@@ -668,6 +700,16 @@
               "null"
             ]
           },
+          "falsifiers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -694,6 +736,12 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "review_due_at": {
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -743,7 +791,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
             "type": [
               "string",
               "null"
@@ -862,6 +909,14 @@
             ]
           },
           "role": {
+            "enum": [
+              "user",
+              "assistant",
+              "tool_use",
+              "tool_result",
+              "system",
+              "other"
+            ],
             "type": "string"
           },
           "timestamp_iso": {
@@ -889,7 +944,7 @@
       "name": "memory_capture_turn"
     },
     {
-      "description": "Trigger garbage collection on expired memories (archives first WHEN ENABLED)",
+      "description": "GC expired memories",
       "inputSchema": {
         "properties": {
           "dry_run": {
@@ -908,7 +963,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — the principal the #929/#2541 ownership gate compares against",
             "type": [
               "string",
               "null"
@@ -962,7 +1016,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — the principal the #1777 ownership gate compares against the",
             "type": [
               "string",
               "null"
@@ -1021,7 +1074,6 @@
         },
         "properties": {
           "agent_id": {
-            "title": "3171 — the APPROVER identity: the subject of the self-approval",
             "type": [
               "string",
               "null"
@@ -1058,7 +1110,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — the id written as `decided_by` on the governance-ledger row.",
             "type": [
               "string",
               "null"

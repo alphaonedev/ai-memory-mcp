@@ -548,6 +548,86 @@ impl SqliteStore {
         .await
     }
 
+    pub(super) async fn compaction_anchor_create_impl(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+        title: &str,
+        input: &crate::models::compaction_anchor::CompactionSnapshotInput,
+        keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    ) -> StoreResult<crate::models::compaction_anchor::CompactionAnchorCreated> {
+        let namespace = namespace.to_string();
+        let title = title.to_string();
+        let created_by = ctx.effective_principal().to_string();
+        let caller = if ctx.bypass_visibility {
+            None
+        } else {
+            Some(created_by.clone())
+        };
+        let input = input.clone();
+        let keypair = keypair.cloned();
+        self.with_write(move |conn| {
+            crate::checkpoints::compaction::create_compaction_anchor(
+                conn,
+                &namespace,
+                &title,
+                &created_by,
+                caller.as_deref(),
+                &input,
+                keypair.as_ref(),
+            )
+            .map_err(|e| crate::store::StoreError::IntegrityFailed {
+                detail: e.to_string(),
+            })
+        })
+        .await
+    }
+
+    pub(super) async fn compaction_anchor_verify_impl(
+        &self,
+        _ctx: &CallerContext,
+        anchor_id: &str,
+        caller: Option<&str>,
+        expected_pubkey: Option<&[u8; 32]>,
+        require_offbox_witness: bool,
+    ) -> StoreResult<crate::models::compaction_anchor::ContinuityVerificationReport> {
+        let anchor_id = anchor_id.to_string();
+        let caller = caller.map(str::to_string);
+        let expected_pubkey = expected_pubkey.copied();
+        self.with_read(move |conn| {
+            crate::checkpoints::compaction::verify_compaction_anchor(
+                conn,
+                &anchor_id,
+                caller.as_deref(),
+                expected_pubkey.as_ref(),
+                require_offbox_witness,
+            )
+            .map_err(|e| crate::store::StoreError::IntegrityFailed {
+                detail: e.to_string(),
+            })
+        })
+        .await
+    }
+
+    pub(super) async fn read_witness_db_snapshot_impl(
+        &self,
+        anchored_seq: Option<i64>,
+        audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+    ) -> StoreResult<ai_memory_security::signed_events::witness_push::WitnessDbSnapshot> {
+        let audit_pubkey = audit_pubkey.copied();
+        self.with_read(move |conn| {
+            crate::checkpoints::compaction::read_sqlite_witness_db_snapshot(
+                conn,
+                anchored_seq,
+                audit_pubkey.as_ref(),
+            )
+            .map_err(|e| crate::store::StoreError::IntegrityFailed {
+                detail: e.to_string(),
+            })
+        })
+        .await
+    }
+
     pub(super) async fn routine_create_impl(
         &self,
         _ctx: &CallerContext,

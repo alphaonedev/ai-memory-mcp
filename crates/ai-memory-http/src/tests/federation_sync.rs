@@ -438,6 +438,8 @@ async fn http_contradictions_surfaces_same_topic_candidates_and_synth_link() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: crate::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
             };
             db::insert(&lock.0, &mem).unwrap();
         }
@@ -539,6 +541,8 @@ fn http_sync_push_applies_deletions() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: crate::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
             };
             db::insert(&lock.0, &mem).unwrap()
         };
@@ -628,6 +632,8 @@ fn http_sync_push_applies_incoming_links() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: crate::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
             };
             let m1_id = db::insert(&lock.0, &m1).unwrap();
             let m2 = Memory {
@@ -661,6 +667,8 @@ fn http_sync_push_applies_incoming_links() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: crate::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
             };
             let m2_id = db::insert(&lock.0, &m2).unwrap();
             (m1_id, m2_id)
@@ -768,6 +776,8 @@ fn http_sync_push_refuses_reflection_cycle_from_peer() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: crate::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
             };
             let a_id = db::insert(&lock.0, &a).unwrap();
             let b = Memory {
@@ -801,6 +811,8 @@ fn http_sync_push_refuses_reflection_cycle_from_peer() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: crate::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
             };
             let b_id = db::insert(&lock.0, &b).unwrap();
             db::create_link(&lock.0, &a_id, &b_id, "reflects_on").unwrap();
@@ -916,6 +928,8 @@ fn http_sync_push_governance_bypass_on_peer_attested() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: crate::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
             };
             let s_id = db::insert(&lock.0, &s).unwrap();
             let t = Memory {
@@ -949,6 +963,8 @@ fn http_sync_push_governance_bypass_on_peer_attested() {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: crate::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
             };
             let t_id = db::insert(&lock.0, &t).unwrap();
             (s_id, t_id)

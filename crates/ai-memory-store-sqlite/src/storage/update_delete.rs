@@ -75,6 +75,53 @@ pub fn update_with_expected_version(
         source_uri,
         expected_version,
         valid_until,
+        None,
+        None,
+        false,
+    )
+}
+
+/// v1.1.0 (`#10835`, `#10838`) — [`update_with_expected_version`] extended with
+/// opt-in `authority_origin` (non-laundering / operator privilege gated) and
+/// `falsifiers` replacement patches.
+#[allow(clippy::too_many_arguments)]
+pub fn update_with_continuity_fields(
+    conn: &Connection,
+    id: &str,
+    title: Option<&str>,
+    content: Option<&str>,
+    tier: Option<&Tier>,
+    namespace: Option<&str>,
+    tags: Option<&Vec<String>>,
+    priority: Option<i32>,
+    confidence: Option<f64>,
+    expires_at: Option<&str>,
+    metadata: Option<&serde_json::Value>,
+    source_uri: Option<&str>,
+    expected_version: Option<i64>,
+    valid_until: Option<&str>,
+    authority_origin: Option<crate::models::AuthorityOrigin>,
+    falsifiers: Option<&[crate::models::Falsifier]>,
+    is_operator: bool,
+) -> Result<(bool, bool)> {
+    versioned_update_txn::update_with_expected_version_gated(
+        conn,
+        id,
+        title,
+        content,
+        tier,
+        namespace,
+        tags,
+        priority,
+        confidence,
+        expires_at,
+        metadata,
+        source_uri,
+        expected_version,
+        valid_until,
+        authority_origin,
+        falsifiers,
+        is_operator,
     )
 }
 
@@ -320,6 +367,11 @@ pub fn update_with_archive_on_supersede(
                         .as_deref()
                         .map(std::borrow::Cow::Borrowed),
                     lifecycle_state: existing.lifecycle_state.as_str(),
+                    authority_origin: existing.authority_origin.as_str(),
+                    falsifiers_sha256:
+                        crate::identity::attest::SignedEnvelopeFields::falsifiers_sha256_for(
+                            &existing.falsifiers,
+                        ),
                 },
             );
             if let Some(reconciled) =

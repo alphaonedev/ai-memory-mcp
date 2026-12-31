@@ -985,12 +985,8 @@ async fn pg_row_attest_cov_coord_identity_swarm_fed_10857() {
         .expect("decontaminate_subtree");
     assert!(dec.released_count >= 1);
 
-    let mut q_mem = make_mem("ra-quar-1", "ns-cov-sw", "quarantined memory");
-    q_mem.lifecycle_state = LifecycleState::Quarantined;
-    q_mem.metadata = json!({"agent_id": ADMIN, "attest_level": "agent_attested"});
-    store.store(&ctx, &q_mem).await.expect("store q_mem");
-    assert!(store.dequarantine(&q_mem.id).await.expect("dequarantine"));
-
+    // #6224 — raw unverified `dequarantine` is retired; `dequarantine_verified`
+    // is the evidence-bound release path and exercises PG row-attestation.
     let mut q_mem2 = make_mem("ra-quar-ver-1", "ns-cov-sw", "quarantined verified memory");
     q_mem2.lifecycle_state = LifecycleState::Quarantined;
     store.store(&ctx, &q_mem2).await.expect("store q_mem2");

@@ -260,6 +260,7 @@ fn advance_policy(conn: &rusqlite::Connection, sk: &SigningKey, id: &str) {
         enabled: true,
         signature: None,
         attest_level: "unsigned".to_string(),
+        pinned: false,
     };
     rules_store::insert_signed(conn, &rule, sk, "operator").unwrap();
 }

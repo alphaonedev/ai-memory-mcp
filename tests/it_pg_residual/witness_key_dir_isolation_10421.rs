@@ -30,13 +30,13 @@ use ai_memory::signed_events::{
     SignedEvent, append_signed_event, payload_hash, try_force_emit_audit_head_witness,
 };
 
-const PROBE_SQLITE_ENV: &str = "AI_MEMORY_WITNESS_SQLITE_PROBE_10421";
-const PROBE_EMPTY_ENV: &str = "AI_MEMORY_WITNESS_EMPTY_PROBE_10421";
-const PROBE_COMMON_CHILD_ENV: &str = "AI_MEMORY_WITNESS_COMMON_CHILD_PROBE_10421";
+const PROBE_SQLITE_ENV: &str = "AI_MEMORY_TEST_WITNESS_SQLITE_PROBE_10421";
+const PROBE_EMPTY_ENV: &str = "AI_MEMORY_TEST_WITNESS_EMPTY_PROBE_10421";
+const PROBE_COMMON_CHILD_ENV: &str = "AI_MEMORY_TEST_WITNESS_COMMON_CHILD_PROBE_10421";
 #[cfg(feature = "sal-postgres")]
-const PROBE_PG_ENV: &str = "AI_MEMORY_WITNESS_PG_PROBE_10421";
-const SCRATCH_HOME_ENV: &str = "AI_MEMORY_WITNESS_SCRATCH_HOME_10421";
-const SCRATCH_WORK_ENV: &str = "AI_MEMORY_WITNESS_SCRATCH_WORK_10421";
+const PROBE_PG_ENV: &str = "AI_MEMORY_TEST_WITNESS_PG_PROBE_10421";
+const SCRATCH_HOME_ENV: &str = "AI_MEMORY_TEST_WITNESS_SCRATCH_HOME_10421";
+const SCRATCH_WORK_ENV: &str = "AI_MEMORY_TEST_WITNESS_SCRATCH_WORK_10421";
 
 fn scratch_dir(label: &str) -> tempfile::TempDir {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -427,8 +427,8 @@ fn marked_test_child_binary_isolates_witness_dir_even_without_env_10421() {
     }
 }
 
-const PROBE_OVERRIDE_ENV: &str = "AI_MEMORY_WITNESS_OVERRIDE_PROBE_10421";
-const PROBE_OVERRIDE_EXPECT_ENV: &str = "AI_MEMORY_WITNESS_OVERRIDE_EXPECT_10421";
+const PROBE_OVERRIDE_ENV: &str = "AI_MEMORY_TEST_WITNESS_OVERRIDE_PROBE_10421";
+const PROBE_OVERRIDE_EXPECT_ENV: &str = "AI_MEMORY_TEST_WITNESS_OVERRIDE_EXPECT_10421";
 
 #[test]
 fn explicit_override_probe_10421() {
@@ -525,7 +525,7 @@ fn witness_guard_env_isolates_spawned_child_without_key_guard_10421() {
     }
 }
 
-const PROBE_AMBIENT_DEFAULT_ENV: &str = "AI_MEMORY_WITNESS_AMBIENT_DEFAULT_PROBE_10421";
+const PROBE_AMBIENT_DEFAULT_ENV: &str = "AI_MEMORY_TEST_WITNESS_AMBIENT_DEFAULT_PROBE_10421";
 
 #[test]
 fn ambient_host_default_probe_10421() {
@@ -584,7 +584,7 @@ fn ambient_host_default_witness_dir_override_is_refused_10421() {
     );
 }
 
-const PROBE_SERVE_OVERRIDE_ENV: &str = "AI_MEMORY_WITNESS_SERVE_OVERRIDE_10421";
+const PROBE_SERVE_OVERRIDE_ENV: &str = "AI_MEMORY_TEST_WITNESS_SERVE_OVERRIDE_10421";
 
 #[test]
 #[expect(
@@ -692,7 +692,7 @@ fn serve_test_env_preserves_explicit_witness_override_10421() {
     );
 }
 
-const PROBE_SERVE_HOST_DEFAULT_ENV: &str = "AI_MEMORY_WITNESS_SERVE_HOST_DEFAULT_10421";
+const PROBE_SERVE_HOST_DEFAULT_ENV: &str = "AI_MEMORY_TEST_WITNESS_SERVE_HOST_DEFAULT_10421";
 
 #[test]
 #[expect(

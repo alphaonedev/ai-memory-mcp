@@ -232,6 +232,8 @@ pub fn handle_share(
         // share row starts at version 1.
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
 
     // #3379 — chain the share intent against the RESOLVED caller (never the
@@ -383,6 +385,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         }
     }
 

@@ -12,6 +12,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -158,13 +159,16 @@ class UrlAndCredentialTests(unittest.TestCase):
     def test_load_url_rejects_world_readable_file_and_unset_env(self) -> None:
         url_file = self.root / "url.txt"
         url_file.write_text(SAMPLE_URL + "\n", encoding="utf-8")
-        os.chmod(url_file, 0o644)
-        with self.assertRaises(boot.BootstrapError) as ctx:
-            boot.load_url(url_file, env={})
+        os.chmod(url_file, 0o600)
+        permissive_stat = os.stat_result(
+            (stat.S_IFREG | 0o644, 0, 0, 1, 0, 0, len(SAMPLE_URL) + 1, 0, 0, 0)
+        )
+        with mock.patch.object(boot.os, "fstat", return_value=permissive_stat):
+            with self.assertRaises(boot.BootstrapError) as ctx:
+                boot.load_url(url_file, env={})
         self.assertIn("insecure mode", str(ctx.exception))
         self.assertNotIn(TEST_CRED_MARKER, str(ctx.exception))
 
-        os.chmod(url_file, 0o600)
         loaded = boot.load_url(url_file, env={})
         self.assertEqual(loaded.database, "ai_memory_lane")
 
@@ -220,7 +224,7 @@ class SetupAndTeardownFlowTests(unittest.TestCase):
                     cmd, 0, stdout="memories_metadata_is_object\nschema_version_bounded\n", stderr=""
                 )
             if "SELECT COALESCE(MAX(version), 0)" in (input or "") or "SELECT 0;" in (input or ""):
-                return subprocess.CompletedProcess(cmd, 0, stdout="109\n2\n1\n1\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="112\n2\n1\n1\n", stderr="")
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         gh_env = self.root / "github_env"
@@ -585,7 +589,7 @@ class CachedTemplateTests(unittest.TestCase):
         )
         self.assertNotEqual(
             d1,
-            boot.compute_migration_digest(self.root, schema_version=110, embedding_dim=384, migrated=False),
+            boot.compute_migration_digest(self.root, schema_version=112, embedding_dim=384, migrated=False),
         )
         self.assertNotEqual(
             d1,

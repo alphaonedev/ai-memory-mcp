@@ -116,7 +116,6 @@ pub fn handle_subscribe_as_created_by(
     let url = params["url"]
         .as_str()
         .ok_or_else(|| MemoryError::ValidationFailed("url is required".into()))?;
-    let events = params["events"].as_str().unwrap_or("*");
     let secret = params["secret"].as_str();
     let namespace_filter = params[param_names::NAMESPACE_FILTER].as_str();
     let agent_filter = params[param_names::AGENT_FILTER].as_str();
@@ -137,16 +136,80 @@ pub fn handle_subscribe_as_created_by(
         ));
     }
 
-    // P5 (G9): optional structured per-event-type opt-in. Callers pass
-    // `event_types: ["memory_store", "memory_link_created"]` to scope a
-    // subscription to a narrow event subset. When omitted, the legacy
-    // `events` (comma-separated / `*`) field governs — preserves
-    // backward compatibility for pre-P5 subscribers.
-    let event_types: Option<Vec<String>> = params[field_names::EVENT_TYPES].as_array().map(|arr| {
-        arr.iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect()
-    });
+    // P5 (G9) + #3370: strict validation of `event_types` (reject non-array,
+    // non-string elements, empty array, and unknown event names) and `events`
+    // (reject non-string or unknown tokens when `event_types` is absent).
+    let event_types: Option<Vec<String>> = match params.get(field_names::EVENT_TYPES) {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) => {
+            if arr.is_empty() {
+                return Err(MemoryError::ValidationFailed(format!(
+                    "event_types must not be empty; valid types: {:?}",
+                    crate::subscriptions::WEBHOOK_EVENT_TYPES
+                )));
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item.as_str().ok_or_else(|| {
+                    MemoryError::ValidationFailed(
+                        "event_types entries must all be strings".to_string(),
+                    )
+                })?;
+                if !crate::subscriptions::WEBHOOK_EVENT_TYPES.contains(&s) {
+                    return Err(MemoryError::ValidationFailed(format!(
+                        "unknown webhook event type {s:?}; valid types: {:?}",
+                        crate::subscriptions::WEBHOOK_EVENT_TYPES
+                    )));
+                }
+                out.push(s.to_string());
+            }
+            Some(out)
+        }
+        Some(_) => {
+            return Err(MemoryError::ValidationFailed(
+                "event_types must be an array of strings".to_string(),
+            ));
+        }
+    };
+    let effective_events: String = if let Some(ref et) = event_types {
+        et.join(",")
+    } else {
+        match params.get("events") {
+            None | Some(Value::Null) => "*".to_string(),
+            Some(Value::String(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(MemoryError::ValidationFailed(
+                        "events must not be empty".to_string(),
+                    ));
+                }
+                if trimmed == "*" {
+                    "*".to_string()
+                } else {
+                    let mut normalized = Vec::new();
+                    for part in trimmed.split(',') {
+                        let tok = part.trim();
+                        if tok.is_empty()
+                            || (tok != "*"
+                                && !crate::subscriptions::WEBHOOK_EVENT_TYPES.contains(&tok))
+                        {
+                            return Err(MemoryError::ValidationFailed(format!(
+                                "unknown webhook event type {tok:?}; valid types: {:?}",
+                                crate::subscriptions::WEBHOOK_EVENT_TYPES
+                            )));
+                        }
+                        normalized.push(tok);
+                    }
+                    normalized.join(",")
+                }
+            }
+            Some(_) => {
+                return Err(MemoryError::ValidationFailed(
+                    "events must be a string".to_string(),
+                ));
+            }
+        }
+    };
 
     // Require the caller to be a registered agent (#301 item 4).
     // MCP stdio is single-tenant per process, but the same tool set is
@@ -172,7 +235,7 @@ pub fn handle_subscribe_as_created_by(
         conn,
         &crate::subscriptions::NewSubscription {
             url,
-            events,
+            events: &effective_events,
             secret,
             namespace_filter,
             agent_filter,
@@ -182,10 +245,12 @@ pub fn handle_subscribe_as_created_by(
     )
     .map_err(|e| crate::error_text::log_foreign("subscription_insert", e))?;
 
+    // `#3370` — Echo the actually stored `events` CSV (reflecting `event_types`
+    // when provided) instead of the raw default `"*"`.
     let mut response = json!({
         "id": id,
         "url": url,
-        "events": events,
+        "events": effective_events,
         (field_names::NAMESPACE_FILTER): namespace_filter,
         (field_names::AGENT_FILTER): agent_filter,
         (field_names::CREATED_BY): created_by,
@@ -758,5 +823,84 @@ mod d1_4_985_tests {
     fn memory_unsubscribe_tool_metadata_985() {
         assert_eq!(UnsubscribeTool::name(), "memory_unsubscribe");
         assert_eq!(UnsubscribeTool::family(), "governance");
+    }
+
+    #[test]
+    fn subscribe_validates_event_types_and_echoes_stored_events_3370() {
+        let _agent_id_env_guard = crate::identity::agent_id_env_test_lock();
+        let conn = crate::db::open(std::path::Path::new(":memory:")).expect("open in-memory db");
+        crate::db::register_agent(&conn, "ai:sub-3370", "test", &[]).expect("register agent");
+        // Empty event_types rejected
+        let err = handle_subscribe_as_created_by(
+            &conn,
+            &json!({
+                "url": "https://example.com/hook",
+                "secret": "sek-3370",
+                "event_types": [],
+            }),
+            "ai:sub-3370",
+        )
+        .expect_err("empty event_types must fail");
+        assert!(err.to_string().contains("event_types"), "got: {err}");
+
+        // Non-array event_types rejected
+        let err = handle_subscribe_as_created_by(
+            &conn,
+            &json!({
+                "url": "https://example.com/hook",
+                "secret": "sek-3370",
+                "event_types": "memory_store",
+            }),
+            "ai:sub-3370",
+        )
+        .expect_err("non-array event_types must fail");
+        assert!(err.to_string().contains("array"), "got: {err}");
+
+        // Non-string element in event_types rejected
+        let err = handle_subscribe_as_created_by(
+            &conn,
+            &json!({
+                "url": "https://example.com/hook",
+                "secret": "sek-3370",
+                "event_types": [123],
+            }),
+            "ai:sub-3370",
+        )
+        .expect_err("non-string event_types entry must fail");
+        assert!(err.to_string().contains("strings"), "got: {err}");
+
+        // Unknown legacy events string rejected
+        let err = handle_subscribe_as_created_by(
+            &conn,
+            &json!({
+                "url": "https://example.com/hook",
+                "secret": "sek-3370",
+                "events": "bogus_event_name",
+            }),
+            "ai:sub-3370",
+        )
+        .expect_err("unknown events token must fail");
+        assert!(
+            err.to_string().contains("unknown webhook event"),
+            "got: {err}"
+        );
+
+        // When event_types is supplied, response `events` echoes the actually
+        // stored CSV (not unstored raw `events`).
+        let ok = handle_subscribe_as_created_by(
+            &conn,
+            &json!({
+                "url": "https://example.com/hook",
+                "secret": "sek-3370",
+                "events": "*",
+                "event_types": ["memory_store", "memory_promote"],
+            }),
+            "ai:sub-3370",
+        )
+        .expect("valid event_types must succeed");
+        assert_eq!(
+            ok["events"], "memory_store,memory_promote",
+            "#3370: response must echo actually stored events CSV; got: {ok}"
+        );
     }
 }

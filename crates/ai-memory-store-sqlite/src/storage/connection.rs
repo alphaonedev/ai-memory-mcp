@@ -551,7 +551,57 @@ fn apply_unmigrated_pragmas(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// #10840 — Unix mode applied to newly created SQLite database files and WAL
+/// sidecars (`-wal` / `-shm`) so unencrypted local databases are never created
+/// world-readable (`0o644`).
+#[cfg(unix)]
+const SQLITE_PRIVATE_FILE_MODE: u32 = 0o600;
+
+/// #10840 — atomically pre-create a non-existent file-backed SQLite database
+/// with `0o600` permissions on Unix before `rusqlite::Connection::open` runs,
+/// eliminating any brief `0o644` creation race window.
+#[cfg(unix)]
+fn precreate_sqlite_file_0600(path: &Path) {
+    let raw = path.to_string_lossy();
+    if raw.is_empty() || raw == ":memory:" || raw.starts_with("file:") {
+        return;
+    }
+    let _ = ai_memory_security::models::fs_durability::open_new_private_io(path);
+}
+
+#[cfg(not(unix))]
+fn precreate_sqlite_file_0600(_path: &Path) {}
+
+/// #10840 — tighten `-wal` and `-shm` sidecar files created beside a SQLite
+/// database to `0o600` on Unix whenever group/world permission bits are set.
+#[cfg(unix)]
+fn tighten_wal_sidecars_0600(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let raw = path.to_string_lossy();
+    if raw.is_empty() || raw == ":memory:" || raw.starts_with("file:") {
+        return;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let sidecar_path = Path::new(&sidecar);
+        if let Ok(meta) = std::fs::symlink_metadata(sidecar_path)
+            && meta.file_type().is_file()
+            && (meta.permissions().mode() & 0o077 != 0)
+        {
+            let _ = std::fs::set_permissions(
+                sidecar_path,
+                std::fs::Permissions::from_mode(SQLITE_PRIVATE_FILE_MODE),
+            );
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn tighten_wal_sidecars_0600(_path: &Path) {}
+
 pub fn open_unmigrated(path: &Path) -> Result<Connection> {
+    precreate_sqlite_file_0600(path);
     let conn = Connection::open(path)
         .map_err(|e| scrub_open_error(e, path))
         .context(MSG_FAILED_OPEN_DB)?;
@@ -577,11 +627,13 @@ pub fn open_unmigrated(path: &Path) -> Result<Connection> {
 /// #2445 downgrade refusal (checked before anything is armed or written), or
 /// the arm failure (fail closed: the caller gets no handle).
 pub fn open_armed(path: &Path) -> Result<Connection> {
+    precreate_sqlite_file_0600(path);
     let conn = Connection::open(path).context(MSG_FAILED_OPEN_DB)?;
     apply_sqlcipher_key(&conn)?;
     apply_pre_guard_pragmas(&conn)?;
     assert_schema_not_ahead(&conn, &path.display().to_string())?;
     apply_writer_pragmas(&conn)?;
+    tighten_wal_sidecars_0600(path);
     arm_session_write_seal(&conn)?;
     Ok(conn)
 }
@@ -636,6 +688,7 @@ pub fn open_sidecar_skip_rollback_check(path: &Path) -> Result<Connection> {
 }
 
 fn open_with_rollback_policy(path: &Path, run_rollback_check: bool) -> Result<Connection> {
+    precreate_sqlite_file_0600(path);
     let conn = Connection::open(path)
         .map_err(|e| scrub_open_error(e, path))
         .context(MSG_FAILED_OPEN_DB)?;
@@ -655,6 +708,7 @@ fn open_with_rollback_policy(path: &Path, run_rollback_check: bool) -> Result<Co
     // disagreement is a live class here.
     let posture = resolve_schema_posture(&conn, &crate::url_display::db_path_display(path))?;
     apply_writer_pragmas(&conn)?;
+    tighten_wal_sidecars_0600(path);
     if posture == SchemaPosture::AheadButAuthorised {
         // The operator hatch authorised THIS database. Hand it back exactly as
         // found: no bootstrap replay, no ladder, no trigger install, and no
@@ -890,6 +944,17 @@ fn open_existing_guarded(path: &Path, access: ExistingAccess) -> Result<Connecti
             crate::url_display::db_path_display(path)
         ),
     }
+    // #7068 / #8950 — guard against FIFO / special-file hang and final-component
+    // symlinks in read-only/unmigrated opens by routing through the shared
+    // `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` + `fstat()` regular-file probe.
+    let _probe = ai_memory_security::models::fs_durability::open_regular_nofollow(path).map_err(
+        |e| {
+            anyhow::anyhow!(
+                "refusing to open non-regular database path {} (FIFO, socket, device, symlink, or directory): {e}",
+                crate::url_display::db_path_display(path)
+            )
+        },
+    )?;
     let conn = match access {
         ExistingAccess::ReadOnly => open_read_only(path)?,
         ExistingAccess::Append => {

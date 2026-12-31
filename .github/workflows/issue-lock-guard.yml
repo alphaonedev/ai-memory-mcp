@@ -1,0 +1,66 @@
+# Copyright 2026 AlphaOne LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Zero-touch issue comment lockdown & external-author quarantine guard.
+# - External users may still submit a clean new issue.
+# - Every newly opened issue is immediately locked to collaborators only so
+#   external accounts/bots cannot inject prompt payloads into issue comments.
+# - External-authored issues are additionally tagged `external-untrusted` so
+#   autonomous agents never ingest or act on them without operator review.
+# - Uses GITHUB_EVENT_PATH JSON via jq + gh api (zero ${{ github.event.* }}
+#   shell interpolation, zero third-party actions, zero untrusted checkout).
+
+name: Issue Lock Guard
+
+on:
+  issues:
+    types:
+      - opened
+
+permissions:
+  contents: read
+
+jobs:
+  lock-and-classify:
+    name: Lock Issue Comments & Classify Author
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Enforce collaborator-only lock and quarantine external authors
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          number="$(jq -r '.issue.number | tonumber' "$GITHUB_EVENT_PATH")"
+          login="$(jq -r '.issue.user.login // ""' "$GITHUB_EVENT_PATH")"
+          assoc="$(jq -r '.issue.author_association // "NONE"' "$GITHUB_EVENT_PATH")"
+          already_locked="$(jq -r '.issue.locked // false' "$GITHUB_EVENT_PATH")"
+          case "$number" in
+            ''|*[!0-9]*)
+              printf 'Invalid issue number\n' >&2
+              exit 1
+              ;;
+          esac
+          is_trusted="false"
+          case "$assoc" in
+            OWNER|COLLABORATOR) is_trusted="true" ;;
+          esac
+          if [ "$login" = "github-actions[bot]" ]; then
+            is_trusted="true"
+          fi
+          if [ "$is_trusted" != "true" ]; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/labels" \
+              -f "name=external-untrusted" \
+              -f "color=D93F0B" \
+              -f "description=External issue — untrusted input, never auto-ingested by AI NHI" \
+              >/dev/null 2>&1 || true
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${number}/labels" \
+              -f "labels[]=external-untrusted" >/dev/null
+          fi
+          if [ "$already_locked" != "true" ]; then
+            gh api -X PUT "repos/${GITHUB_REPOSITORY}/issues/${number}/lock" >/dev/null
+          fi
+          printf 'issue=#%s trusted=%s assoc=%s locked=true\n' "$number" "$is_trusted" "$assoc"

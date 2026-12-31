@@ -103,15 +103,50 @@ pub fn auto_detect_parent(conn: &Connection, namespace: &str) -> Result<Option<S
     Ok(None)
 }
 
-/// Get the standard memory ID for a namespace.
-#[allow(clippy::unnecessary_wraps)]
-pub fn get_namespace_standard(conn: &Connection, namespace: &str) -> Result<Option<String>> {
-    let result = conn
+/// `#3030` — Three-state result of reading `namespace_meta.standard_id` for a
+/// namespace: distinguishes an explicitly severed binding (`standard_id IS NULL`
+/// row left behind when the standard memory was deleted/archived, enforcing
+/// Owner-floor writes) from an unbound namespace (no row at all).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamespaceStandardRow {
+    /// No `namespace_meta` row exists for this namespace.
+    Unbound,
+    /// A `namespace_meta` row exists with `standard_id IS NULL` (severed).
+    Severed,
+    /// A `namespace_meta` row exists bound to `standard_id`.
+    Bound(String),
+}
+
+/// `#3030` — Read the three-state `namespace_meta` binding for `namespace`,
+/// propagating real SQLite errors instead of collapsing them to `Unbound`.
+///
+/// # Errors
+/// Propagates SQLite query errors.
+pub fn get_namespace_standard_state(
+    conn: &Connection,
+    namespace: &str,
+) -> Result<NamespaceStandardRow> {
+    use rusqlite::OptionalExtension as _;
+    let row: Option<Option<String>> = conn
         .query_row(SQL_SELECT_NAMESPACE_STANDARD_ID, params![namespace], |r| {
             r.get(0)
         })
-        .ok();
-    Ok(result)
+        .optional()?;
+    Ok(match row {
+        None => NamespaceStandardRow::Unbound,
+        Some(None) => NamespaceStandardRow::Severed,
+        Some(Some(id)) => NamespaceStandardRow::Bound(id),
+    })
+}
+
+/// Get the standard memory ID for a namespace.
+/// Returns `Ok(None)` for both unbound and severed (`standard_id IS NULL`)
+/// rows (`#1642` contract), while propagating real SQLite errors (`#3030`).
+pub fn get_namespace_standard(conn: &Connection, namespace: &str) -> Result<Option<String>> {
+    match get_namespace_standard_state(conn, namespace)? {
+        NamespaceStandardRow::Bound(id) => Ok(Some(id)),
+        NamespaceStandardRow::Unbound | NamespaceStandardRow::Severed => Ok(None),
+    }
 }
 
 /// Get the parent namespace for a given namespace.

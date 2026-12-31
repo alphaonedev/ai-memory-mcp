@@ -409,7 +409,7 @@ async fn register_agent_postgres_sal_path_returns_201() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
-    assert_eq!(v["storage_backend"], json!("postgres"), "{v}");
+    assert!(v.get("storage_backend").is_none(), "#8962: {v}");
     assert!(v.get("id").is_some(), "{v}");
 }
 
@@ -588,7 +588,7 @@ async fn import_memories_admin_postgres_via_sal_imports_rows() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["storage_backend"], json!("postgres"), "{v}");
+    assert!(v.get("storage_backend").is_none(), "#8962: {v}");
     assert!(v.get("imported").is_some(), "{v}");
 }
 

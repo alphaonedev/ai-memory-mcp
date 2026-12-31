@@ -128,7 +128,7 @@ impl PostgresStore {
                             -- #2196 - carry lifecycle_state so a non-open archived state
                             -- survives the archive->restore round-trip (restore no longer
                             -- COALESCEs a NULL to 'open'); mirrors the sqlite archive.
-                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers, review_due_at
                         )
                         SELECT id, tier, namespace, title, content, tags, priority, confidence,
                                source, access_count, created_at, updated_at, last_accessed_at,
@@ -137,7 +137,7 @@ impl PostgresStore {
                                reflection_depth, atomised_into, atom_of, memory_kind,
                                entity_id, persona_version, citations, source_uri, source_span,
                                confidence_source, confidence_signals, confidence_decayed_at,
-                               mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                               mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers, review_due_at
                         FROM memories
                         WHERE ($1::text IS NULL OR namespace = $1)
                           AND ($2::text IS NULL OR tier = $2)
@@ -469,26 +469,28 @@ impl PostgresStore {
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(|e| to_store_err("delete namespace lookup", e))?;
-        let retains = namespace
+        let inbox_retains = namespace
             .as_deref()
             .is_some_and(ai_memory_core::visibility::inbox_delete_retains);
+        let archive_first = inbox_retains || ai_memory_security::config::append_only_enabled();
 
-        // #3730 — retention policy by namespace, the twin of the sqlite
-        // adapter: an inbox message is ARCHIVED through the existing
-        // `archive_by_ids` path (`archive_reason = "delete"`, same owner /
-        // recipient predicate, same AGE unprojection), every other row is
-        // erased below.
-        if retains {
+        // #3730 / #10843 — retention policy by namespace AND
+        // `AI_MEMORY_APPEND_ONLY=1`: an inbox message OR any row deleted under
+        // append-only mode is ARCHIVED through `archive_by_ids`
+        // (`archive_reason = "delete"`), while recipient carve-out stays
+        // strictly scoped to `inbox_retains`. Explicit GDPR crypto-erase stays
+        // on `memory_forget`.
+        if archive_first {
             // #3953 — ADVISORY pool pre-check: it keeps the `delete` refusal
             // envelope for a non-recipient. The gate of record is the one
-            // `archive_by_ids` runs on its own tx (`FOR UPDATE`, inbox arm).
+            // `archive_by_ids` runs on its own tx (`FOR UPDATE`).
             Self::assert_caller_owns_for_mutation_on(
                 &self.pool,
                 ctx,
                 id,
                 "delete",
                 REASON_UNSTAMPED_TENANT_DELETE,
-                true,
+                inbox_retains,
             )
             .await?;
             let moved = self

@@ -132,6 +132,10 @@ pub struct RecallArgs {
     /// up to `--limit` (100% backwards-compatible default).
     #[arg(long = "min-score", value_name = "SCORE", allow_hyphen_values = true)]
     pub min_score: Option<f64>,
+    /// v1.1.0 (#10839) — return only retracted or superseded memories matching
+    /// the query context (CLI parity with MCP/HTTP `retracted_only`).
+    #[arg(long = "retracted-only", default_value_t = false)]
+    pub retracted_only: bool,
 }
 
 /// CLI surface: marshal a [`RecallArgs`] (clap-derived) into the
@@ -181,5 +185,6 @@ pub fn recall_request_from_cli_args(
         // caller from the environment, never from an argument.
         agent_id: None,
         min_score: args.min_score,
+        retracted_only: Some(args.retracted_only),
     }
 }

@@ -98,10 +98,10 @@ pub(crate) use ai_memory_engine::{
     expand_query, export_reflection, find_paths, forget, get, get_taxonomy, ingest_multistep,
     kg_invalidate, kg_query, kg_timeline, lineage, link, list, namespace, notify, pending, promote,
     quota_status, recall, recall_observations, reflect, reflection_origin, registry_wire, replay,
-    routine, rule_list, search, session_start, signal, skill_compositional_context, skill_export,
-    skill_get, skill_list, skill_promote, skill_register, skill_resource, skill_retire, subscribe,
-    swarm_rewind, tool_cost as cost, tool_offload as offload, tool_persona as persona,
-    tool_store as store, update, verify,
+    resolve, routine, rule_list, search, session_start, signal, skill_compositional_context,
+    skill_export, skill_get, skill_list, skill_promote, skill_register, skill_resource,
+    skill_retire, subscribe, swarm_rewind, tool_cost as cost, tool_offload as offload,
+    tool_persona as persona, tool_store as store, update, verify,
 };
 
 // --- L5 MCP stdio JSON-RPC server modules ---
@@ -110,6 +110,9 @@ pub mod server_identity;
 pub mod shutdown;
 pub mod stdio_drain;
 pub(crate) mod stdio_guard;
+/// v1.1.0 (#10765, #10806) — outer-loop MCP handlers (CV-B2, D7, CV-B6, D11, D12).
+#[path = "tools/v110_surfaces.rs"]
+pub mod v110_surfaces;
 
 mod ack_barrier;
 mod backfill;
@@ -119,6 +122,7 @@ mod signal_hooks;
 mod dispatch;
 #[doc(hidden)]
 pub mod dispatch_test_hook;
+mod dispatch_v110;
 mod dispatch_wrappers;
 mod server;
 

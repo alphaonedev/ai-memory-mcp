@@ -84,6 +84,14 @@ pub const RECALL_ATTESTATION_V1_DOMAIN: &str = "ai-memory/recall-attestation/v1"
 /// stronger / PQ suite can be enabled on a live corpus with zero write
 /// failures and zero record rewrites. See [`crate::identity::re_anchor`].
 pub const RE_ANCHOR_V1_DOMAIN: &str = "ai-memory/re-anchor/v1";
+/// v1.1.0 `D7` skill outcome evidence discriminator (`CV-B3`, Appendix A.5).
+pub const SKILL_OUTCOME_V1_DOMAIN: &str = "ai-memory/skill-outcome/v1";
+/// v1.1.0 `D10` quorum attestation discriminator (`CV-B3`, Appendix A.5).
+pub const QUORUM_ATTEST_V1_DOMAIN: &str = "ai-memory/quorum-attest/v1";
+/// v1.1.0 `D11` cross-org sovereign export agreement discriminator (`CV-B4`, Appendix A.5).
+pub const CROSS_ORG_AGREEMENT_V1_DOMAIN: &str = "ai-memory/cross-org-agreement/v1";
+/// v1.1.0 `D12` peer-signed crypto-erase receipt discriminator (`CV-B4`, Appendix A.5).
+pub const CRYPTO_ERASE_RECEIPT_V1_DOMAIN: &str = "ai-memory/crypto-erase-receipt/v1";
 
 // ---------------------------------------------------------------------------
 // CBOR head encoding (RFC 8949 §3, shortest-form only).

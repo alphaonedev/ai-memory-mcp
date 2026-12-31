@@ -37,6 +37,13 @@ pub trait MemoryStoreIntrospectionKg: Send + Sync {
         })
     }
 
+    /// `#8259` — Inspect the stored corpus embedding dimension (`None` when
+    /// no embedded rows exist yet). Used by `/api/v1/capabilities` to expose
+    /// additive `embedding.dimension_stored`.
+    async fn stored_embedding_dim(&self) -> StoreResult<Option<i32>> {
+        Ok(None)
+    }
+
     /// Hierarchical namespace taxonomy. Closes `db::get_taxonomy`
     /// (handler reach at `power.rs:620`).
     ///
@@ -532,6 +539,48 @@ pub trait MemoryStoreIntrospectionKg: Send + Sync {
         _now_unix: i64,
     ) -> StoreResult<()> {
         Ok(())
+    }
+
+    /// `#10839` — Fetch active `supersedes` (`superseded_by`) and `contradicts`
+    /// (`contradicted_by`) summary annotations for a batch of recalled memory
+    /// IDs in a single batched query (zero N+1).
+    async fn batch_recall_correction_annotations(
+        &self,
+        _ctx: &CallerContext,
+        _ids: &[&str],
+        _namespace: Option<&str>,
+        _as_agent: Option<&str>,
+    ) -> StoreResult<std::collections::HashMap<String, crate::models::RecallAnnotations>> {
+        Ok(std::collections::HashMap::new())
+    }
+
+    /// `#10839` — Close a superseded target claim (`valid_until` +
+    /// `lifecycle_state = 'abandoned'`) when `memory_link(relation = "supersedes",
+    /// auto_close_superseded = true)` is requested by an authorized caller.
+    async fn close_superseded_memory(
+        &self,
+        _ctx: &CallerContext,
+        _target_id: &str,
+        _closed_at: &str,
+    ) -> StoreResult<bool> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "CLOSE_SUPERSEDED_MEMORY".to_string(),
+        })
+    }
+
+    /// `#10839` — Query retracted or superseded claims matching `context` /
+    /// `namespace` for `memory_recall(retracted_only = true)`.
+    async fn recall_retracted_or_superseded(
+        &self,
+        _ctx: &CallerContext,
+        _context: &str,
+        _namespace: Option<&str>,
+        _limit: usize,
+        _as_agent: Option<&str>,
+    ) -> StoreResult<Vec<(Memory, f64)>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "RECALL_RETRACTED".to_string(),
+        })
     }
 }
 

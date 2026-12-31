@@ -162,7 +162,7 @@ impl McpTool for DependentsOfInvalidatedTool {
         crate::tool_schema::tool_names::MEMORY_DEPENDENTS_OF_INVALIDATED
     }
     fn description() -> &'static str {
-        "List dependents flagged by the L2-3 invalidation walker."
+        "List invalidated dependents."
     }
     fn docs() -> &'static str {
         "L2-3 (#668): read-only list of memories with reflects_on->memory_id. Notification, NOT cascade — dependents are flagged for curator review. Returns {memory_id, count, dependents:[{id, namespace}]}. Unknown ids => empty."
@@ -248,6 +248,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         }
     }
 
@@ -348,6 +350,8 @@ mod authority_gate_3599_tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         }
     }
 

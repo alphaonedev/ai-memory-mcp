@@ -150,8 +150,9 @@ row mappers onto `open_content_bound`.
 ### Crypto-erase
 
 `0x04` stays valid for `0x05` rows. The erasable version bytes are one
-source of truth, `CRYPTO_ERASABLE_ENVELOPE_VERSIONS` (`0x03` and `0x05`, built
-from `RECORD_ENVELOPE_VERSION` and `SCOPE_ENVELOPE_VERSION`), read by
+source of truth, `CRYPTO_ERASABLE_ENVELOPE_VERSIONS` (`0x03`, `0x05`, and
+`0x06`, built from `RECORD_ENVELOPE_VERSION`, `SCOPE_ENVELOPE_VERSION`, and
+`ENVELOPE_V3_VERSION`), read by
 `envelope_is_crypto_erasable` on SQLite and bound into the Postgres erase
 predicates (single-row delete, forget, eviction) (R16). On both backends every
 hard-delete funnel rewrites a `0x05` row to the marker before the `DELETE` and

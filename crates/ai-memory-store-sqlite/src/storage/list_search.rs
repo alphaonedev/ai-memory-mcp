@@ -78,6 +78,39 @@ pub fn build_list_query(
     until: Option<&str>,
     tags_filter: Option<&str>,
     agent_id: Option<&str>,
+    valid_at: Option<&str>,
+    metadata_eq: Option<(&str, &str)>,
+    limit: usize,
+    offset: usize,
+) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
+    build_list_query_with_review_due(
+        namespace,
+        tier,
+        min_priority,
+        now,
+        since,
+        until,
+        tags_filter,
+        agent_id,
+        valid_at,
+        metadata_eq,
+        None,
+        limit,
+        offset,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn build_list_query_with_review_due(
+    namespace: Option<&str>,
+    tier: Option<&Tier>,
+    min_priority: Option<i32>,
+    now: &str,
+    since: Option<&str>,
+    until: Option<&str>,
+    tags_filter: Option<&str>,
+    agent_id: Option<&str>,
     // v1.0.0 #1834 — claim-bitemporal AS-OF (RFC3339). When set, restrict to
     // rows whose half-open [valid_from, valid_until) window (END-EXCLUSIVE;
     // NULL bounds = unbounded) contains the instant. `None` = no filter.
@@ -87,6 +120,8 @@ pub fn build_list_query(
     // pushdown. `None` = no narrowing (byte-identical legacy SQL). See
     // `crate::store::MetadataEq`.
     metadata_eq: Option<(&str, &str)>,
+    // v1.1.0 #10817 — indexed parked-note `memories.review_due_at <= ?` bound.
+    review_due_before: Option<&str>,
     limit: usize,
     offset: usize,
 ) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
@@ -166,6 +201,12 @@ pub fn build_list_query(
         params_vec.push(Box::new(k.to_string()));
         params_vec.push(Box::new(v.to_string()));
     }
+    if let Some(due_before) = review_due_before {
+        let canon = crate::models::review_due::validate_review_due_at(due_before)
+            .unwrap_or_else(|_| due_before.to_string());
+        sql.push_str(" AND review_due_at IS NOT NULL AND review_due_at <= ?");
+        params_vec.push(Box::new(canon));
+    }
     // #3730 — no read-state narrowing here (see the note beside
     // `SQL_LIST_ORDER_LIMIT`, where the #3463 fragment used to live).
     // v1.0.0 R19/A3 (#1948) — fail-closed lifecycle allow-list hides
@@ -174,8 +215,8 @@ pub fn build_list_query(
     sql.push(' ');
     sql.push_str(&crate::models::lifecycle_visible_clause(""));
     sql.push_str(SQL_LIST_ORDER_LIMIT);
-    params_vec.push(Box::new(limit));
-    params_vec.push(Box::new(offset));
+    params_vec.push(Box::new(i64::try_from(limit).unwrap_or(i64::MAX)));
+    params_vec.push(Box::new(i64::try_from(offset).unwrap_or(i64::MAX)));
     (sql, params_vec)
 }
 
@@ -240,8 +281,43 @@ pub fn list_filtered(
     valid_at: Option<&str>,
     metadata_eq: Option<(&str, &str)>,
 ) -> Result<Vec<Memory>> {
+    list_with_review_due_before(
+        conn,
+        namespace,
+        tier,
+        limit,
+        offset,
+        min_priority,
+        since,
+        until,
+        tags_filter,
+        agent_id,
+        valid_at,
+        metadata_eq,
+        None,
+    )
+}
+
+/// v1.1.0 #10817 — [`list_filtered`] plus the indexed `memories.review_due_at <= ?`
+/// filter axis (`review_due_before`), using the shared `build_list_query_with_review_due`.
+#[allow(clippy::too_many_arguments)]
+pub fn list_with_review_due_before(
+    conn: &Connection,
+    namespace: Option<&str>,
+    tier: Option<&Tier>,
+    limit: usize,
+    offset: usize,
+    min_priority: Option<i32>,
+    since: Option<&str>,
+    until: Option<&str>,
+    tags_filter: Option<&str>,
+    agent_id: Option<&str>,
+    valid_at: Option<&str>,
+    metadata_eq: Option<(&str, &str)>,
+    review_due_before: Option<&str>,
+) -> Result<Vec<Memory>> {
     let now = Utc::now().to_rfc3339();
-    let (sql, params_vec) = build_list_query(
+    let (sql, params_vec) = build_list_query_with_review_due(
         namespace,
         tier,
         min_priority,
@@ -252,6 +328,7 @@ pub fn list_filtered(
         agent_id,
         valid_at,
         metadata_eq,
+        review_due_before,
         limit,
         offset,
     );

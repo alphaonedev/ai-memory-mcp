@@ -425,7 +425,7 @@ MAP=(
   # unregistered consume return true => `assert!(!consume(...))` goes RED. Pure
   # process-global registry (no I/O, no backend) — both backends' approve
   # funnels + the producer consult this ONE fn, so it is composite-covered.
-  "consume_execution_exemption|return|return true;|src/approvals.rs|r40_approval_chokepoint|exemption_discriminates_unregistered_cid"
+  "consume_execution_exemption|return|return true;|crates/ai-memory-security/src/approvals.rs|r40_approval_chokepoint|exemption_discriminates_unregistered_cid"
   # #3472 (EPIC #3466) — the WAKE-PLANE REMOVABILITY row, and the only row here
   # that runs in the OPPOSITE direction to the others. Every row above proves a
   # control the certification COVERS is load-bearing. This one proves that a
@@ -454,6 +454,21 @@ MAP=(
   # before any hint is minted. The #3119 trap/start-guard/end-assertion substrate
   # covers it identically to every other row.
   "wake_backstop_always_armed_3472|subst|backstop_loop(interval, tx, read_done, metrics).await;>>>let _ = (interval, tx, read_done, metrics); // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-engine/src/wake_client/mod.rs|wake_client_3470|inbox_wait_returns_on_the_bounded_backstop_with_no_hub_3470"
+  # v1.1.0 M-13 (#10765, #10806, CV-B1) — unconditional anti-echo same-family
+  # collapse in `fold_independent_corroboration`. Neutralizing the
+  # `if !seen_families.insert(family)` guard lets multiple pubkeys sharing one
+  # canonical model family inflate `effective_count` past 1, turning the M-13
+  # Sybil-collapse test RED.
+  "m13_anti_echo_same_family_collapse|subst|if !seen_families.insert(family) {>>>if false && !seen_families.insert(family) { // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-core/src/models/verifier_kind.rs|it_pg_pool_core|v110_p0_6_7_tests::m13_anti_echo_quorum_collapses_same_family_sybil_claims"
+  # v1.1.0 M-14 (#10765, CV-B5) — single shared `sovereign_export_allowed`
+  # chokepoint blocking LOCAL-ONLY and cross-org export without verified D11.
+  # Short-circuiting to always-permit turns the M-14 sovereign-egress test RED.
+  "m14_sovereign_export_allowed|subst|if target.channel == ExportChannel::E1Sync && target.shadow_mode {>>>if true { // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-security/src/sovereign_export.rs|it_pg_pool_core|v110_p0_6_7_tests::m14_sovereign_export_blocks_local_only_and_cross_org_without_d11"
+  # v1.1.0 M-15 (#10765, #10806, CV-B6) — constitutional `operator_signed`
+  # protection lock in `evaluate_skill_rollback`. Neutralizing the
+  # `if target.operator_signed` guard permits automatic rollback of an
+  # operator-signed skill, turning the M-15 constitutional-lock test RED.
+  "m15_operator_signed_skill_lock|subst|if target.operator_signed {>>>if false && target.operator_signed { // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-sal/src/sal_v110.rs|it_pg_pool_core|v110_p0_6_7_tests::m15_operator_signed_skill_refuses_automatic_rollback"
 )
 
 # Apply MUTATION to function CTL in TARGET, per SHAPE.
@@ -585,7 +600,7 @@ list_map() {
 # --self-test — prove ALL THREE mutation grammars rewrite Rust source as intended,
 # WITHOUT compiling anything. Mirrors the plant-a-violation discipline the repo's
 # other gates carry; the cargo RED/GREEN acceptance run below exercises the shipped
-# MAP (all 15 shipped rows across the three shapes — return/body/subst), so this is
+# MAP (all 18 shipped rows across the three shapes — return/body/subst), so this is
 # the mechanical, compile-free proof that each grammar — including the PR-0 `body`
 # grammar and the 2x7 `subst` grammar — rewrites exactly what it claims to.
 self_test() {

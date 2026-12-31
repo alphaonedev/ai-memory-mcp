@@ -18,14 +18,16 @@ use crate::hnsw::VectorSearchIndex;
 use crate::llm::OllamaClient;
 use crate::reranker::BatchedReranker;
 
-use super::governance_gates::{consolidate_pre_event_namespaces, consult_pre_event_gate};
+use super::governance_gates::{
+    consolidate_pre_event_namespaces, consult_pre_event_gate, pre_event_namespaces_for_arg_ids,
+};
 use super::{
     action, agent, archive, atomise, check_agent_action, checkpoint, consolidate, corroborate,
     cost, entity_register, expand_query, export_reflection, find_paths, forget, get, get_taxonomy,
     ingest_multistep, kg_invalidate, kg_query, kg_timeline, lineage, link, list, load_family,
-    namespace, pending, persona, quota_status, recall_observations, routine, rule_list, search,
-    signal, skill_compositional_context, skill_get, skill_list, skill_promote, skill_resource,
-    store, subscribe, swarm_rewind, verify,
+    namespace, pending, persona, quota_status, recall_observations, resolve, routine, rule_list,
+    search, signal, skill_compositional_context, skill_get, skill_list, skill_promote,
+    skill_resource, store, subscribe, swarm_rewind, verify,
 };
 use args::CallArgs;
 
@@ -181,7 +183,13 @@ fn dispatch_memory_signal_ack(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String
     coordination::signal_ack(&args(ctx))
 }
 fn dispatch_memory_checkpoint_create(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    checkpoint::handle_checkpoint_create(ctx.conn, ctx.arguments)
+    checkpoint::handle_checkpoint_create_with_signer(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        ctx.authority.read_caller(),
+    )
+    .map_err(checkpoint::CheckpointToolError::into_wire_message)
 }
 fn dispatch_memory_checkpoint_resolve(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     checkpoint::handle_checkpoint_resolve(ctx.conn, ctx.arguments, ctx.active_keypair)
@@ -190,7 +198,12 @@ fn dispatch_memory_checkpoint_query(ctx: &ToolDispatchCtx<'_>) -> Result<Value, 
     checkpoint::handle_checkpoint_query(ctx.conn, ctx.arguments)
 }
 fn dispatch_memory_checkpoint_verify(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    checkpoint::handle_checkpoint_verify(ctx.conn, ctx.arguments)
+    checkpoint::handle_checkpoint_verify_for_caller(
+        ctx.conn,
+        ctx.arguments,
+        ctx.authority.read_caller(),
+    )
+    .map_err(checkpoint::CheckpointToolError::into_wire_message)
 }
 fn dispatch_memory_routine_create(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     routine::handle_routine_create(ctx.conn, ctx.arguments)
@@ -295,6 +308,22 @@ fn dispatch_memory_verify(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
 }
 fn dispatch_memory_replay(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     governance::replay(&args(ctx))
+}
+fn dispatch_memory_resolve(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
+    consult_pre_event_gate(
+        crate::hooks::HookEvent::PreLink,
+        pre_event_namespaces_for_arg_ids(ctx.conn, ctx.arguments, &["winner_id", "loser_id"]),
+        ctx.arguments.clone(),
+    )?;
+    resolve::handle_resolve(
+        ctx.conn,
+        ctx.db_path,
+        ctx.arguments,
+        ctx.active_keypair,
+        ctx.authority.read_caller(),
+        ctx.vector_index,
+    )
+    .map_err(resolve::ResolveToolError::into_wire_message)
 }
 fn dispatch_memory_consolidate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
     // #1885 / #2390 (N9) — pre-event enforcement gate across target + sources.
@@ -549,6 +578,7 @@ pub(crate) static TOOL_DISPATCH_TABLE: &[(&str, DispatchFn)] = {
         register_mcp_tool!(tool_names::MEMORY_GET_LINKS, dispatch_memory_get_links),
         register_mcp_tool!(tool_names::MEMORY_VERIFY, dispatch_memory_verify),
         register_mcp_tool!(tool_names::MEMORY_REPLAY, dispatch_memory_replay),
+        register_mcp_tool!(tool_names::MEMORY_RESOLVE, dispatch_memory_resolve),
         register_mcp_tool!(tool_names::MEMORY_CONSOLIDATE, dispatch_memory_consolidate),
         register_mcp_tool!(tool_names::MEMORY_ATOMISE, dispatch_memory_atomise),
         register_mcp_tool!(

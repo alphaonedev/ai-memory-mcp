@@ -131,6 +131,15 @@ pub struct MigrationReport {
     /// (`ON CONFLICT (id) DO NOTHING`, never overwritten).
     #[serde(default)]
     pub archived_skipped: usize,
+    /// `#10392` / `#10639` — count of `archived_memory_links` rows read from source.
+    #[serde(default)]
+    pub archived_links_read: usize,
+    /// `#10392` / `#10639` — count of `archived_memory_links` rows newly written.
+    #[serde(default)]
+    pub archived_links_written: usize,
+    /// `#10392` / `#10639` — count of `archived_memory_links` rows skipped (already present).
+    #[serde(default)]
+    pub archived_links_skipped: usize,
     /// #3060 F4 — count of stored embedding VECTORS copied verbatim from
     /// the source to the destination (their `embedding_space` fingerprint
     /// preserved unchanged; NEVER re-embedded). On success this equals the
@@ -165,6 +174,15 @@ pub struct MigrationReport {
     /// plus one final "more" entry.
     #[serde(default)]
     pub atom_parents_absent_warnings: Vec<String>,
+    /// `#2807` — `governance_rules` rows read from source during Phase 5.
+    #[serde(default)]
+    pub governance_rules_read: usize,
+    /// `#2807` — `governance_rules` rows written to destination during Phase 5.
+    #[serde(default)]
+    pub governance_rules_written: usize,
+    /// `#2807` — `governance_rules` rows skipped (`ON CONFLICT (id) DO NOTHING`).
+    #[serde(default)]
+    pub governance_rules_skipped: usize,
     pub batches: usize,
     pub errors: Vec<String>,
     pub dry_run: bool,
@@ -205,6 +223,12 @@ pub fn render_report_json(
         "archived_read": report.archived_read,
         "archived_written": report.archived_written,
         "archived_skipped": report.archived_skipped,
+        "archived_links_read": report.archived_links_read,
+        "archived_links_written": report.archived_links_written,
+        "archived_links_skipped": report.archived_links_skipped,
+        "governance_rules_read": report.governance_rules_read,
+        "governance_rules_written": report.governance_rules_written,
+        "governance_rules_skipped": report.governance_rules_skipped,
         "atom_parents_absent": report.atom_parents_absent,
         "atom_parents_absent_warnings": report.atom_parents_absent_warnings,
         "batches": report.batches,
@@ -240,6 +264,36 @@ pub fn render_report_text(
     let _ = writeln!(out, "  archived_read:     {}", report.archived_read);
     let _ = writeln!(out, "  archived_written:  {}", report.archived_written);
     let _ = writeln!(out, "  archived_skipped:  {}", report.archived_skipped);
+    let _ = writeln!(
+        out,
+        "  archived_links_read:    {}",
+        report.archived_links_read
+    );
+    let _ = writeln!(
+        out,
+        "  archived_links_written: {}",
+        report.archived_links_written
+    );
+    let _ = writeln!(
+        out,
+        "  archived_links_skipped: {}",
+        report.archived_links_skipped
+    );
+    let _ = writeln!(
+        out,
+        "  governance_rules_read:    {}",
+        report.governance_rules_read
+    );
+    let _ = writeln!(
+        out,
+        "  governance_rules_written: {}",
+        report.governance_rules_written
+    );
+    let _ = writeln!(
+        out,
+        "  governance_rules_skipped: {}",
+        report.governance_rules_skipped
+    );
     let _ = writeln!(out, "{}", report.atom_parents_absent_text());
     let _ = writeln!(out, "  batches:           {}", report.batches);
     let _ = writeln!(out, "  dry_run:           {}", report.dry_run);

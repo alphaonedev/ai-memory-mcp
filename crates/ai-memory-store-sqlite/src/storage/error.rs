@@ -23,7 +23,8 @@
 //! so existing `crate::storage::*` / `crate::db::*` callers compile unchanged.
 
 pub use crate::store::sal_types::storage_error::{
-    LINK_CYCLE_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX, LinkEnd, StorageError,
+    LINK_CYCLE_ERR_PREFIX, LINK_FORWARD_TIMESTAMP_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX,
+    LinkEnd, StorageError,
 };
 
 // Note: `anyhow::Error::from<E: StdError>` already covers `StorageError`

@@ -97,9 +97,33 @@ static RUN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 /// process. The returned path is therefore a per-process COPY made while an
 /// exclusive cross-process file lock is held around build + exists + copy;
 /// no later cargo build can touch it.
+/// `#2500` — Prebuilt binary env var so CI can skip nested `cargo build`.
+const PREBUILT_BIN_ENV: &str = "AI_MEMORY_TRANSCRIPT_EXTRACTOR_BIN";
+
+fn prebuilt_extractor() -> Option<PathBuf> {
+    let raw = std::env::var_os(PREBUILT_BIN_ENV)?;
+    if raw.is_empty() {
+        return None;
+    }
+    let bin = PathBuf::from(raw);
+    if bin.is_file() {
+        eprintln!(
+            "transcript-extractor (#2500): using prebuilt binary from {PREBUILT_BIN_ENV}={}",
+            bin.display()
+        );
+        Some(bin)
+    } else {
+        eprintln!(
+            "transcript-extractor (#2500): {PREBUILT_BIN_ENV}={} missing; falling back to nested cargo build",
+            bin.display()
+        );
+        None
+    }
+}
+
 fn extractor_bin() -> &'static PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(build_extractor_once)
+    BIN.get_or_init(|| prebuilt_extractor().unwrap_or_else(build_extractor_once))
 }
 
 /// #7342 - the one scratch root (`<cwd>/.local-runs/transcript-extractor`).

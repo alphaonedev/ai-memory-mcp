@@ -38,7 +38,7 @@ use serde_json::json;
 fn ensure_rustls_crypto_provider() {
     static INSTALL: OnceLock<()> = OnceLock::new();
     INSTALL.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        ai_memory::tls::install_default_tls_crypto_provider();
     });
 }
 

@@ -307,7 +307,7 @@ const LEDGER: &[(&str, usize, usize)] = &[
         3,
     ),
     ("src/cli/audit/ceremony.rs", 1, 1),
-    ("src/cli/doctor.rs", 4, 4),
+    ("src/cli/doctor.rs", 5, 5),
     ("src/cli/doctor_effect_marker_4345.rs", 1, 1),
     ("src/cli/keys.rs", 1, 1),
     ("src/cli/over_depth_4715.rs", 1, 1),

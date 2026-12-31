@@ -37,6 +37,10 @@ pub struct CorroborateRequest {
     #[serde(default)]
     pub source_memory_id: Option<String>,
 
+    /// Optional canonical source URI cited by this corroborator (#10840 deduplication).
+    #[serde(default)]
+    pub source_uri: Option<String>,
+
     /// Optional actor identity (bound to enforced caller when `AI_MEMORY_AGENT_ID` is set).
     #[serde(default)]
     pub agent_id: Option<String>,
@@ -54,7 +58,9 @@ impl McpTool for CorroborateTool {
         "Record multi-writer corroboration on a memory and advance asserted -> corroborated -> established."
     }
     fn docs() -> &'static str {
-        "#10646 G-03b. Rejects self-corroboration and duplicate writers; applies same-model-family discount so monoculture echo cannot reach established; promotes to corroborated at required_corroboration distinct writers and established with >=2 distinct model families or operator endorsement. Record-stop gated; appends signed memory.corroborated event."
+        "#10646 G-03b / CV-B1. Rejects self/duplicate writers; anti-echo collapses same-family \
+         weight; promotes to corroborated at required_corroboration writers and established at >=2 \
+         attested model families or operator endorsement. Record-stop gated; signs audit event."
     }
     fn input_schema() -> Value {
         crate::tool_schema::input_schema_for::<CorroborateRequest>()
@@ -203,7 +209,11 @@ pub fn handle_corroborate(
     let model_family = params[param_names::MODEL_FAMILY]
         .as_str()
         .map(str::to_string);
-    let evidence = params[param_names::EVIDENCE].as_str().map(str::to_string);
+    let source_uri = params[crate::models::field_names::SOURCE_URI].as_str();
+    let evidence = crate::corroboration::merge_source_uri_into_evidence(
+        params[param_names::EVIDENCE].as_str().map(str::to_string),
+        source_uri,
+    );
     let source_memory_id = params[param_names::SOURCE_MEMORY_ID]
         .as_str()
         .map(str::to_string);

@@ -462,7 +462,10 @@ async fn subscribe_postgres_replays_history() {
         "subscribe must succeed: {resp:?}"
     );
     let resp_body: Value = resp.json().await.expect("subscribe body");
-    assert_eq!(resp_body["storage_backend"], "postgres");
+    assert!(
+        resp_body.get("storage_backend").is_none(),
+        "#8962: {resp_body}"
+    );
     assert!(resp_body["id"].is_string(), "subscribe must return id");
 
     // Every peer must observe the subscription memory via sync_push.
@@ -519,7 +522,10 @@ async fn subscribe_postgres_replays_history() {
         .json::<Value>()
         .await
         .expect("body");
-    assert_eq!(list_resp["storage_backend"], "postgres");
+    assert!(
+        list_resp.get("storage_backend").is_none(),
+        "#8962: {list_resp}"
+    );
     let count = list_resp["count"].as_u64().unwrap_or(0);
     assert!(
         count >= 1,

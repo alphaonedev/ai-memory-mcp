@@ -501,16 +501,18 @@ async fn handshake(
     let challenge = read_one(reader, cfg.handshake_timeout)
         .await
         .context("waiting for the hub's challenge")?;
-    if challenge.kind != Kind::Hello || challenge.payload.len() != HELLO_NONCE_BYTES {
-        bail!(
+    let nonce: [u8; HELLO_NONCE_BYTES] = match (
+        challenge.kind == Kind::Hello,
+        <[u8; HELLO_NONCE_BYTES]>::try_from(challenge.payload.as_ref()),
+    ) {
+        (true, Ok(nonce)) => nonce,
+        _ => bail!(
             "the hub's first frame was {} ({} payload bytes), not a {HELLO_NONCE_BYTES}-byte \
              hello challenge",
             challenge.kind,
             challenge.payload.len()
-        );
-    }
-    let mut nonce = [0u8; HELLO_NONCE_BYTES];
-    nonce.copy_from_slice(&challenge.payload);
+        ),
+    };
 
     // NO topics. A substrate wake is addressed directly to the recipient, so
     // the forwarder subscribes to nothing — there is no topic it could receive
@@ -631,22 +633,40 @@ async fn read_one(
     }
 }
 
-/// Write one already-encoded frame body with the hub's own length prefix.
-///
-/// The codec is the hub's, so the write side is bound by the SAME
-/// `max_frame_length` the read side enforces: the forwarder can never emit a
-/// frame the hub would refuse to read.
+/// `#9639` (`CONCURRENCY-23`) — upper bound on writing + flushing a single
+/// framed message to the wake-hub UDS socket so a stalled peer / full kernel
+/// send buffer cannot freeze the forwarder indefinitely.
+const WRITE_DEADLINE: Duration =
+    Duration::from_millis(crate::wake_hub::limits::DEFAULT_HANDSHAKE_TIMEOUT_MS);
+
+/// Write one already-encoded frame body with the hub's own length prefix,
+/// bounded by [`WRITE_DEADLINE`] (`#9639`).
 async fn write_framed(write_half: &mut OwnedWriteHalf, body: Bytes) -> Result<()> {
+    write_framed_with_deadline(write_half, body, WRITE_DEADLINE).await
+}
+
+async fn write_framed_with_deadline(
+    write_half: &mut OwnedWriteHalf,
+    body: Bytes,
+    deadline: Duration,
+) -> Result<()> {
     let mut out = BytesMut::with_capacity(body.len() + 4);
     codec()
         .encode(body, &mut out)
         .context("length-prefixing a frame")?;
-    write_half
-        .write_all(&out)
-        .await
-        .context("writing to the hub")?;
-    write_half.flush().await.context("flushing to the hub")?;
-    Ok(())
+    match tokio::time::timeout(deadline, async {
+        write_half
+            .write_all(&out)
+            .await
+            .context("writing to the hub")?;
+        write_half.flush().await.context("flushing to the hub")?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => bail!("timed out writing frame to the hub"),
+    }
 }
 
 #[cfg(test)]
@@ -1001,6 +1021,34 @@ mod tests {
             metrics.snapshot().dial_security_refused,
             1,
             "permanent security refusal must be counted on SinkMetrics"
+        );
+    }
+
+    /// `#9639` (`CONCURRENCY-23`): `write_framed_with_deadline` must time out
+    /// cleanly instead of hanging forever when the peer stops draining and the
+    /// UDS kernel send buffer fills up.
+    #[tokio::test]
+    async fn write_framed_times_out_when_peer_stalls_9639() {
+        let (client, _stalled_peer) =
+            tokio::net::UnixStream::pair().expect("create unix stream pair");
+        let (_r, mut w) = client.into_split();
+        let payload = Bytes::from(vec![b'x'; crate::wake_hub::limits::MAX_FRAME_BYTES]);
+        let mut timed_out = false;
+        for _ in 0..4096 {
+            if let Err(err) =
+                write_framed_with_deadline(&mut w, payload.clone(), Duration::from_millis(25)).await
+            {
+                assert!(
+                    err.to_string().contains("timed out"),
+                    "expected timeout error; got: {err}"
+                );
+                timed_out = true;
+                break;
+            }
+        }
+        assert!(
+            timed_out,
+            "#9639: stalled UDS peer must trigger write_framed deadline timeout"
         );
     }
 }

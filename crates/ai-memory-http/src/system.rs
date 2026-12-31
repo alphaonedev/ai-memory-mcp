@@ -19,21 +19,6 @@ use super::transport::AppState;
 
 // --- /api/v1/capabilities (GET) -------------------------------------------
 
-/// #3183 — `capabilities.skills` key overlaid on a postgres-backed daemon.
-const CAP_SKILLS: &str = "skills";
-/// #3183 — `capabilities.skills.implemented` key (forced `false` on postgres).
-const CAP_SKILLS_IMPLEMENTED: &str = "implemented";
-/// #3183 — additive postgres-disclosure flag on `capabilities.skills`.
-const CAP_SKILLS_UNSUPPORTED_ON_POSTGRES: &str = "unsupported_on_postgres";
-/// #3183 — additive human-readable reason on `capabilities.skills`.
-const CAP_SKILLS_UNSUPPORTED_REASON: &str = "unsupported_reason";
-/// #3183 — the reason text. Names the tracking issue so an operator reading
-/// the wire can find the port, and states the failure mode (hard 501, not a
-/// degraded mode) rather than implying a partial plane.
-const CAP_SKILLS_POSTGRES_REASON: &str = "the skills plane is sqlite-only: postgres ships no skills table, so every \
-     /api/v1/skill/* path returns 501 NOT IMPLEMENTED and the memory_skill_* MCP \
-     tools are unavailable on a postgres-backed daemon (port tracked by #2804)";
-
 /// #3340 — `capabilities.atomisation` key overlaid on a postgres-backed daemon.
 const CAP_ATOMISATION: &str = "atomisation";
 /// #3340 — additive postgres-disclosure flag on `capabilities.atomisation`.
@@ -226,6 +211,24 @@ pub async fn get_capabilities(
     #[cfg(not(feature = "sal"))]
     let kg_backend_tag: &str = "cte";
 
+    #[cfg(feature = "sal")]
+    let pg_live_governance_rules: Option<Vec<crate::governance::rules_store::Rule>> =
+        if matches!(app.storage_backend, super::StorageBackend::Postgres) {
+            match app.store.list_governance_rules(None, false).await {
+                Ok(rules) => Some(rules),
+                Err(e) => {
+                    tracing::warn!(
+                        target: "capabilities",
+                        error = %e,
+                        "#3032: list_governance_rules via SAL failed; keeping zero counts"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
     match result {
         Ok(mut v) => {
             // v0.7.0 Wave-3 — surface the resolved storage backend so
@@ -234,6 +237,32 @@ pub async fn get_capabilities(
             // emitted (sqlite | postgres) so polling clients can rely
             // on the field shape.
             if let Some(obj) = v.as_object_mut() {
+                #[cfg(feature = "sal")]
+                if let Some(pg_rules) = pg_live_governance_rules {
+                    let mut gov = crate::config::CapabilityGovernance::current();
+                    gov.apply_live_rules(&pg_rules);
+                    if let Some(gov_obj) = obj
+                        .get_mut("governance")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        gov_obj.insert("rules_total".into(), serde_json::json!(gov.rules_total));
+                        gov_obj
+                            .insert("rules_enabled".into(), serde_json::json!(gov.rules_enabled));
+                        gov_obj.insert(
+                            "rules_enforced".into(),
+                            serde_json::json!(gov.rules_enforced),
+                        );
+                        gov_obj.insert(
+                            "rules_enabled_but_inert".into(),
+                            serde_json::json!(gov.rules_enabled_but_inert),
+                        );
+                        if gov.rules.is_empty() {
+                            gov_obj.remove("rules");
+                        } else if let Ok(v_rules) = serde_json::to_value(&gov.rules) {
+                            gov_obj.insert("rules".into(), v_rules);
+                        }
+                    }
+                }
                 obj.insert(
                     field_names::STORAGE_BACKEND.to_string(),
                     serde_json::Value::String(app.storage_backend.as_str().to_string()),
@@ -269,37 +298,67 @@ pub async fn get_capabilities(
                     "db_schema_version".to_string(),
                     serde_json::Value::Number(serde_json::Number::from(db_schema_version)),
                 );
-                // #3183 — claims-truth on the skills plane. `CapabilitySkills`
-                // is a compile-time constant (`implemented: true`) because the
-                // skills SUBSTRATE is always built in; but that substrate is
-                // typed on a `rusqlite::Connection`, so on a postgres-backed
-                // daemon it can only ever reach the node-local scratch SQLite
-                // file — the 8 `/api/v1/skill/*` paths are fully fail-closed
-                // 501s (absent from `postgres_endpoint_supported`, pinned by
-                // `tests/pg_supported_route_inventory_gate_2799.rs`, refused a
-                // second time inside `handlers::skills`). Advertising
-                // `implemented: true` there told an operator to plan on a plane
-                // that cannot durably hold a single row. Overlay the honest
-                // posture — additively, so a client reading `skills.tools` for
-                // the canonical tool list is unaffected. sqlite is untouched.
-                if matches!(app.storage_backend, super::StorageBackend::Postgres)
-                    && let Some(skills) = obj
-                        .get_mut(CAP_SKILLS)
-                        .and_then(serde_json::Value::as_object_mut)
-                {
-                    skills.insert(
-                        CAP_SKILLS_IMPLEMENTED.to_string(),
-                        serde_json::Value::Bool(false),
-                    );
-                    skills.insert(
-                        CAP_SKILLS_UNSUPPORTED_ON_POSTGRES.to_string(),
-                        serde_json::Value::Bool(true),
-                    );
-                    skills.insert(
-                        CAP_SKILLS_UNSUPPORTED_REASON.to_string(),
-                        serde_json::Value::String(CAP_SKILLS_POSTGRES_REASON.to_string()),
-                    );
-                }
+                // #8259 — additive `embedding` corpus-property disclosure
+                // (`dimension_stored`, `dimension_configured`, `mismatch`) on
+                // both SQLite and PostgreSQL backends.
+                let dimension_stored: Option<i32> = {
+                    #[cfg(feature = "sal")]
+                    {
+                        if matches!(app.storage_backend, super::StorageBackend::Postgres) {
+                            app.store.stored_embedding_dim().await.ok().flatten()
+                        } else {
+                            let lock = app.db.lock().await;
+                            use rusqlite::OptionalExtension as _;
+                            lock.0
+                                .query_row(
+                                    "SELECT embedding_dim FROM memories \
+                                     WHERE embedding IS NOT NULL AND embedding_dim IS NOT NULL \
+                                     GROUP BY embedding_dim ORDER BY COUNT(*) DESC, embedding_dim ASC LIMIT 1",
+                                    [],
+                                    |r| r.get::<_, i32>(0),
+                                )
+                                .optional()
+                                .ok()
+                                .flatten()
+                        }
+                    }
+                    #[cfg(not(feature = "sal"))]
+                    {
+                        let lock = app.db.lock().await;
+                        use rusqlite::OptionalExtension as _;
+                        lock.0
+                            .query_row(
+                                "SELECT embedding_dim FROM memories \
+                                 WHERE embedding IS NOT NULL AND embedding_dim IS NOT NULL \
+                                 GROUP BY embedding_dim ORDER BY COUNT(*) DESC, embedding_dim ASC LIMIT 1",
+                                [],
+                                |r| r.get::<_, i32>(0),
+                            )
+                            .optional()
+                            .ok()
+                            .flatten()
+                    }
+                };
+                let dimension_configured: Option<usize> = reconciled_models
+                    .embeddings
+                    .embedding_dim
+                    .filter(|&d| d > 0)
+                    .map(|d| d as usize);
+                let embedding_mismatch = match (dimension_stored, dimension_configured) {
+                    (Some(s), Some(c)) => usize::try_from(s).ok() != Some(c),
+                    _ => false,
+                };
+                obj.insert(
+                    "embedding".to_string(),
+                    json!({
+                        "dimension_stored": dimension_stored,
+                        "dimension_configured": dimension_configured,
+                        "mismatch": embedding_mismatch,
+                    }),
+                );
+                // #2804 (#2803) — all 8 `/api/v1/skill/*` routes are now natively
+                // backed by PostgreSQL v112 `skills` + `skill_resources`, so
+                // `skills.implemented` truthfully remains `true` on both backends.
                 // #3340 — claims-truth on the atomisation plane, mirroring the
                 // #3183 skills overlay above. `CapabilityAtomisation::current()`
                 // hardcodes every sub-feature to `"implemented"` because the

@@ -74,6 +74,8 @@ fn reflection(namespace: &str, title: &str, content: &str, metadata: serde_json:
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

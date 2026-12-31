@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Epoch Continuity — ai-memory and open-ended agent runs</title>
-  <meta name="description" content="Architectural analysis of how ai-memory v1.0.x (v1.1.0 docs / v1.2.0 4-gap closure) supports weeks-long or unbounded agent continuity, published v1.0.1 benchmarks, first-party dogfooding history, and the conditions that make it hold.">
+  <meta name="description" content="Architectural analysis of how ai-memory v1.1.0 (schema v113; v1.2.0 4-gap closure) supports weeks-long or unbounded agent continuity, published v1.0.1 benchmarks, first-party dogfooding history, and the conditions that make it hold.">
   <meta name="color-scheme" content="dark">
   <meta property="og:title" content="Epoch Continuity">
   <style>
@@ -696,7 +696,7 @@
 
   <main id="main">
     <div class="wrap hero" id="top">
-      <p class="kicker">Architectural analysis · ai-memory v1.0.x · v1.1.0 docs / v1.2.0 4-gap closure · <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10819">#10819</a></p>
+      <p class="kicker">Architectural analysis · ai-memory v1.1.0 (schema v113) · v1.2.0 4-gap roadmap · <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10819">#10819</a></p>
       <h1>Weeks, or open-ended. With conditions.</h1>
       <p class="lede">Compression-only agents hit a practical ceiling around 24–72 hours. ai-memory removes the requirement that one context window carry the entire run — if the harness stops compressing one transcript forever and runs short, clean epochs over durable, actively curated state.</p>
 

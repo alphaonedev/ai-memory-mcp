@@ -33,6 +33,7 @@ fn add_blanket_read_deny(conn: &rusqlite::Connection) {
             enabled: true,
             signature: None,
             attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
+            pinned: false,
         },
     )
     .expect("insert read-deny rule");

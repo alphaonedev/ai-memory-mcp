@@ -9,10 +9,10 @@ use super::identity::validate_tags_bounded;
 use super::{
     MAX_REPLICATED_METADATA_SIZE, MAX_REPLICATED_TAGS, is_valid_rfc3339, validate_agent_id,
     validate_citations, validate_confidence, validate_content, validate_expires_at,
-    validate_expires_at_format, validate_id, validate_metadata, validate_metadata_bounded,
-    validate_metadata_scope, validate_namespace, validate_priority, validate_relation,
-    validate_source, validate_source_span, validate_source_uri, validate_tags, validate_title,
-    validate_ttl_secs, validate_valid_at,
+    validate_expires_at_format, validate_falsifiers, validate_id, validate_metadata,
+    validate_metadata_bounded, validate_metadata_scope, validate_namespace, validate_priority,
+    validate_relation, validate_source, validate_source_span, validate_source_uri, validate_tags,
+    validate_title, validate_ttl_secs, validate_valid_at,
 };
 
 /// Namespaces that are WRITE-RESERVED for substrate-internal lanes and refused
@@ -87,6 +87,8 @@ pub fn validate_create(mem: &CreateMemory) -> Result<()> {
     if let Some(ref v) = mem.valid_until {
         validate_valid_at(v)?;
     }
+    // v1.1.0 (#10835) — bounded validation + secret screening of per-record falsifiers.
+    validate_falsifiers(&mem.falsifiers)?;
     Ok(())
 }
 
@@ -221,6 +223,8 @@ pub fn validate_memory(mem: &Memory) -> Result<()> {
     if let Some(ref span) = mem.source_span {
         validate_source_span(span)?;
     }
+    // v1.1.0 (#10835) — per-record falsifiers on a full Memory import/replication.
+    validate_falsifiers(&mem.falsifiers)?;
     Ok(())
 }
 
@@ -269,6 +273,10 @@ pub fn validate_update(update: &UpdateMemory) -> Result<()> {
     // #1726 — reject an unparseable lifecycle_state target up front (naming
     // the valid set); transition legality is enforced in the update path.
     validate_lifecycle_state(update.lifecycle_state.as_deref())?;
+    // v1.1.0 (#10835) — validate optional falsifiers replacement patch.
+    if let Some(ref falsifiers) = update.falsifiers {
+        validate_falsifiers(falsifiers)?;
+    }
     Ok(())
 }
 

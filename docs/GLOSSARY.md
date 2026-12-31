@@ -17,7 +17,7 @@ stored memory carries `metadata.agent_id` for attribution. See
 
 Non-Human Identity attribution stored as `metadata.agent_id`. The caller's
 authority separately records how that principal is bound to the request.
-[`identity::authority::Binding`](../src/identity/authority.rs) has six variants:
+[`identity::authority::Binding`](../crates/ai-memory-security/src/identity/authority.rs) has six variants:
 
 | Variant (wire tag) | Meaning |
 |---|---|

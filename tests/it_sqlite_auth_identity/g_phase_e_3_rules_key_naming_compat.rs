@@ -89,6 +89,7 @@ fn init_governance_db(path: &Path) {
             enabled: false,
             signature: None,
             attest_level: "unsigned".into(),
+            pinned: false,
         },
     )
     .unwrap();

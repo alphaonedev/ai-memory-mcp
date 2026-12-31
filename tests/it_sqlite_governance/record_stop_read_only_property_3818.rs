@@ -411,6 +411,7 @@ fn seed(conn: &rusqlite::Connection, path: &std::path::Path) -> Seed {
             enabled: true,
             signature: None,
             attest_level: "operator_signed".into(),
+            pinned: false,
         },
         &signing,
     );

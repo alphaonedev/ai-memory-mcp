@@ -18,6 +18,8 @@ pub fn handle_expand_query(llm: Option<&OllamaClient>, params: &Value) -> Result
     let llm = llm.ok_or("query expansion requires smart or autonomous tier (Ollama LLM)")?;
     let query = params["query"]
         .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or(crate::errors::msg::QUERY_REQUIRED)?;
     // COVERAGE: LLM response variability. The call below produces a
     // String whose content depends on the underlying model. Envelope
@@ -53,7 +55,7 @@ impl McpTool for ExpandQueryTool {
         crate::tool_schema::tool_names::MEMORY_EXPAND_QUERY
     }
     fn description() -> &'static str {
-        "LLM-expand a search query into related terms (smart/autonomous tier)."
+        "LLM-expand search query."
     }
     fn docs() -> &'static str {
         "LLM query expansion. Smart/autonomous tier."

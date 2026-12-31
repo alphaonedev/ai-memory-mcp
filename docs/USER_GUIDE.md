@@ -179,7 +179,7 @@ Recall memories relevant to a context. Uses fuzzy OR matching, ranked by a compo
 | `tags` | string | No | -- | Filter by tag |
 | `since` | string | No | -- | Only memories created after this RFC 3339 timestamp |
 | `until` | string | No | -- | Only memories created before this RFC 3339 timestamp |
-| `format` | string | No | `"toon_compact"` | Response format: `"json"`, `"toon"`, or `"toon_compact"` (default saves 79% tokens vs JSON) |
+| `format` | string | No | `"toon_compact"` | Response format: `"json"`, `"toon"`, or `"toon_compact"` (default: compact pipe-delimited TOON; mechanically held `< 65%` of JSON bytes on the pinned 5-memory fixture) |
 
 **Example request:**
 
@@ -1463,10 +1463,10 @@ Unlike built-in memory systems (Claude Code auto-memory, ChatGPT memory) that lo
 
 ## TOON Format (Token-Oriented Object Notation)
 
-All recall, search, and list responses default to **TOON compact** format -- 79% smaller than JSON. Field names are declared once as a header, then values as pipe-delimited rows. This saves tokens on every recall.
+All recall, search, and list responses default to **TOON compact** format. Field names are declared once as a header, then values as pipe-delimited rows. On the pinned 5-memory fixture in `crates/ai-memory-core/src/toon/tests.rs`, `toon_compact` is mechanically held **below 65% of JSON bytes** (`test_toon_size_invariant_5_memories_under_threshold`); actual savings vary with payload shape and optional `v1.1.0` `AI_MEMORY_APPLICABILITY_COLUMNS`.
 
-- `format: "toon_compact"` (default) -- 79% smaller, omits timestamps
-- `format: "toon"` -- 61% smaller, includes all fields
+- `format: "toon_compact"` (default) -- compact 8-column pipe-delimited format, omits timestamps
+- `format: "toon"` -- full-column pipe-delimited TOON, includes all fields without repeating JSON keys
 - `format: "json"` -- full JSON (use only when you need structured parsing)
 
 ## MCP Prompts

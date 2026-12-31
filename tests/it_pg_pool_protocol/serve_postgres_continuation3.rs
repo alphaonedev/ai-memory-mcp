@@ -423,7 +423,7 @@ async fn gc_clean_db_returns_zero_via_sal() {
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let v: Value = resp.json().await.expect("body");
     assert!(v["expired_deleted"].as_u64().is_some());
-    assert_eq!(v["storage_backend"], "postgres");
+    assert!(v.get("storage_backend").is_none(), "#8962: {v}");
     shutdown.notify_one();
     let _ = handle.await;
 }
@@ -462,7 +462,7 @@ async fn export_returns_full_envelope_via_sal() {
     );
     assert!(v["links"].is_array());
     assert!(v["exported_at"].is_string());
-    assert_eq!(v["storage_backend"], "postgres");
+    assert!(v.get("storage_backend").is_none(), "#8962: {v}");
     shutdown.notify_one();
     let _ = handle.await;
 }

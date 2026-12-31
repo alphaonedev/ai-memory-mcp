@@ -142,11 +142,29 @@ pub(crate) fn run_with_embedder(
         vis_caller: vis_caller.as_deref(),
     };
 
-    // Perform recall: hybrid if embedder available, keyword otherwise.
-    // F-L8a — the 4th tuple element is the recall telemetry carrying the
-    // space/unverified/dim rows withheld from semantic scoring; the keyword
-    // branches contribute a zeroed telemetry (no semantic scoring ran).
-    let (results, outcome, mode, telemetry) = if let Some(emb) = embedder {
+    // Perform recall: retracted_only if requested (#10839), hybrid if embedder
+    // available, keyword otherwise.
+    let (results, outcome, mode, telemetry, hit_time_budget) = if args.retracted_only {
+        let rows = db::recall_retracted_or_superseded(
+            conn,
+            &args.context,
+            scope.effective_namespace.as_deref(),
+            scope.effective_limit_usize.min(50),
+            args.tags.as_deref(),
+            args.since.as_deref(),
+            args.until.as_deref(),
+            args.as_agent.as_deref(),
+            vis_caller.as_deref(),
+        )?;
+        let (rows, outcome) = db::apply_token_budget(rows, args.budget_tokens);
+        (
+            rows,
+            outcome,
+            crate::models::RECALL_MODE_RETRACTED_ONLY,
+            crate::models::RecallTelemetry::default(),
+            false,
+        )
+    } else if let Some(emb) = embedder {
         // v1.0.0 #2577 — bounded funnel (cache -> wall-clock budget ->
         // degrade-to-keyword), shared with the HTTP + MCP recall surfaces.
         match crate::embeddings::recall_query_embedding_shared(emb, &args.context) {
@@ -171,14 +189,15 @@ pub(crate) fn run_with_embedder(
                     }
                     _ => std::borrow::Cow::Borrowed(primary_emb.as_ref()),
                 };
-                runtime::execute_hybrid_recall(
+                let (r, o, m, t) = runtime::execute_hybrid_recall(
                     conn,
                     &ctx,
                     &query_emb,
                     vector_index.as_ref(),
                     cli_active_space.as_deref(),
                     reranker.as_ref(),
-                )?
+                )?;
+                (r, o, m, t, false)
             }
             None => {
                 // v1.0.0 #2577 — the structured WARN + counter are emitted
@@ -188,27 +207,45 @@ pub(crate) fn run_with_embedder(
                     out.stderr,
                     "ai-memory: embedding query unavailable within budget, falling back to keyword"
                 )?;
-                runtime::execute_keyword_recall(conn, &ctx)?
+                let (r, o, m, t) = runtime::execute_keyword_recall(conn, &ctx)?;
+                (r, o, m, t, true)
             }
         }
     } else {
-        runtime::execute_keyword_recall(conn, &ctx)?
+        let (r, o, m, t) = runtime::execute_keyword_recall(conn, &ctx)?;
+        (r, o, m, t, false)
     };
 
+    let fetched_visible = results.len();
     let results = filters::apply_recall_post_filters(
         results,
         args,
         scope.kinds_filter.as_deref(),
         vis_caller.as_deref(),
     );
-    runtime::record_recall_observations(
+    let post_filter_dropped = fetched_visible.saturating_sub(results.len());
+    if !args.retracted_only {
+        runtime::record_recall_observations(
+            conn,
+            &results,
+            mode,
+            vis_caller.as_deref(),
+            scope.effective_namespace.as_deref(),
+            out,
+        )?;
+    }
+
+    // #10839 — batch-load active `superseded_by` / `contradicted_by` correction
+    // annotations for CLI recall parity with MCP and HTTP.
+    let result_ids: Vec<&str> = results.iter().map(|(m, _)| m.id.as_str()).collect();
+    let annotations = db::batch_recall_correction_annotations(
         conn,
-        &results,
-        mode,
+        &result_ids,
         vis_caller.as_deref(),
         scope.effective_namespace.as_deref(),
-        out,
-    )?;
+        args.as_agent.as_deref(),
+    )
+    .unwrap_or_default();
 
     // #3005 — `--format {human,json,toon}` now SELECTS the renderer. Pre-fix
     // `args.format` was declared (with a `value_parser`), marshalled into the
@@ -223,8 +260,18 @@ pub(crate) fn run_with_embedder(
     let want_toon = !json_out && args.format == crate::toon::FORMAT_TOON;
     let want_json = json_out || args.format == crate::toon::FORMAT_JSON;
     if want_json || want_toon {
-        let body =
-            render::build_recall_envelope(&results, mode, &outcome, args.budget_tokens, &telemetry);
+        let body = render::build_recall_envelope(
+            &results,
+            mode,
+            &outcome,
+            args.budget_tokens,
+            &telemetry,
+            &annotations,
+            scope.effective_limit_usize.min(50),
+            fetched_visible,
+            post_filter_dropped,
+            hit_time_budget,
+        );
         if want_toon {
             // Non-compact TOON: the full column set, via the SAME encoder the
             // MCP + HTTP surfaces use (`crate::toon`), fed the identical
@@ -245,7 +292,7 @@ pub(crate) fn run_with_embedder(
     // `ai-memory recall` sees the same in-band degrade signal the JSON
     // caller gets (no `/metrics` on a one-shot CLI).
     render::write_semantic_withheld_note(&telemetry, out)?;
-    render::render_human_results(&results, &args.context, mode, out)
+    render::render_human_results(&results, &annotations, &args.context, mode, out)
 }
 
 #[cfg(test)]
@@ -656,6 +703,8 @@ mod tests {
                 confidence_decayed_at: None,
                 version: 1,
                 lifecycle_state: crate::models::LifecycleState::Open,
+                authority_origin: crate::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
             };
             crate::db::insert(&conn, &mem).unwrap();
         }
@@ -784,6 +833,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         if let Some(obj) = mem.metadata.as_object_mut() {
             obj.insert("agent_id".to_string(), serde_json::json!("t"));

@@ -50,6 +50,8 @@ fn seed_family_owned(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(conn, &mem).unwrap()
 }
@@ -260,24 +262,25 @@ fn chunkc_namespace_get_standard_dangling_returns_warning() {
     );
 }
 
-/// Helper coverage — `extract_governance` returns the default policy
+/// Helper coverage — `#3395`: `extract_governance` returns `null`
 /// when the metadata has no governance entry.
 #[test]
 fn chunkc_extract_governance_default_when_missing() {
     let mem_val = json!({"id": "x", "metadata": {"agent_id": "a"}});
     let gov = super::super::namespace::extract_governance(&mem_val);
-    assert!(gov.is_object());
+    assert!(gov.is_null(), "expected null for NoGovernance; got: {gov}");
 }
 
-/// Helper coverage — `extract_governance` returns the default policy
+/// Helper coverage — `#3395`: `extract_governance` returns `null`
 /// when the metadata is absent (None branch).
 #[test]
 fn chunkc_extract_governance_default_when_no_metadata() {
     let mem_val = json!({"id": "x"});
     let gov = super::super::namespace::extract_governance(&mem_val);
-    // Default policy serialises to an object regardless of whether
-    // the metadata was missing.
-    assert!(gov.is_object());
+    assert!(
+        gov.is_null(),
+        "expected null for absent metadata; got: {gov}"
+    );
 }
 
 /// Helper coverage — `extract_governance` recovers when the
@@ -543,6 +546,8 @@ fn chunkc_load_family_expired_rows_are_filtered_out() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(&conn, &stale).unwrap();
     let resp = crate::handle_load_family(

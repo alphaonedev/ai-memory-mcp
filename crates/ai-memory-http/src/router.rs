@@ -173,6 +173,33 @@ pub fn build_router_with_timeout(
             handlers::routes::MEMORIES_ID_CORROBORATE,
             post(handlers::corroborate_memory),
         )
+        // v1.1.0 (#10765, #10806) — CV-B2 typed/tensor payload sidecar,
+        // D7 skill outcome recording, CV-B6 forward-only v3 skill rollback,
+        // and D11/D12 sovereign verification surfaces.
+        .route(
+            handlers::routes::MEMORIES_ID_PAYLOAD,
+            post(handlers::v110_surfaces::store_memory_payload_http),
+        )
+        .route(
+            handlers::routes::MEMORIES_ID_PAYLOAD,
+            get(handlers::v110_surfaces::get_memory_payload_http),
+        )
+        .route(
+            handlers::routes::SKILLS_ID_OUTCOMES,
+            post(handlers::v110_surfaces::record_skill_outcome_http),
+        )
+        .route(
+            handlers::routes::SKILLS_ID_ROLLBACK,
+            post(handlers::v110_surfaces::rollback_skill_v3_http),
+        )
+        .route(
+            handlers::routes::SOVEREIGN_AGREEMENTS_VERIFY,
+            post(handlers::v110_surfaces::verify_d11_agreement_http),
+        )
+        .route(
+            handlers::routes::SOVEREIGN_ERASE_RECEIPTS_VERIFY,
+            post(handlers::v110_surfaces::verify_d12_receipt_http),
+        )
         .route(handlers::routes::CAPTURE_TURN, post(handlers::capture_turn))
         .route(handlers::routes::SEARCH, get(handlers::search_memories))
         .route(handlers::routes::RECALL, get(handlers::recall_memories_get))
@@ -204,6 +231,10 @@ pub fn build_router_with_timeout(
             post(handlers::load_family_handler),
         )
         .route(handlers::routes::LINKS, post(handlers::create_link))
+        .route(
+            handlers::routes::MEMORIES_RESOLVE,
+            post(handlers::resolve_memory),
+        )
         .route(handlers::routes::LINKS, delete(handlers::delete_link))
         .route(handlers::routes::LINKS_ID, get(handlers::get_links))
         .route(
@@ -338,6 +369,7 @@ pub fn build_router_with_timeout(
         )
         .route(handlers::routes::NOTIFY, post(handlers::notify))
         .route(handlers::routes::A2A, post(handlers::a2a_rpc))
+        .route(handlers::routes::A2A_STREAM, get(handlers::a2a_stream_sse))
         .route(handlers::routes::AGENT_CARD, get(handlers::agent_card))
         .route(handlers::routes::INBOX, get(handlers::get_inbox))
         .route(handlers::routes::INBOX_STREAM, get(handlers::inbox_sse))

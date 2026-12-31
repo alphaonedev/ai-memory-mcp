@@ -35,6 +35,13 @@ impl crate::store::MemoryStoreCore for SqliteStore {
 
     async fn store(&self, ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
         self.gate_record_stop()?;
+        let is_operator = ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id);
+        crate::models::validate_authority_origin_write(memory.authority_origin, is_operator)
+            .map_err(|reason| crate::store::StoreError::PermissionDenied {
+                action: crate::models::ACTION_STORE_AUTHORITY_ORIGIN.to_string(),
+                target: memory.namespace.clone(),
+                reason,
+            })?;
         self.store_impl(ctx, memory).await
     }
 
@@ -46,6 +53,13 @@ impl crate::store::MemoryStoreCore for SqliteStore {
         space: Option<&str>,
     ) -> StoreResult<String> {
         self.gate_record_stop()?;
+        let is_operator = ctx.bypass_visibility || crate::identity::is_admin_agent(&ctx.agent_id);
+        crate::models::validate_authority_origin_write(memory.authority_origin, is_operator)
+            .map_err(|reason| crate::store::StoreError::PermissionDenied {
+                action: crate::models::ACTION_STORE_AUTHORITY_ORIGIN.to_string(),
+                target: memory.namespace.clone(),
+                reason,
+            })?;
         self.store_with_embedding_no_overwrite_impl(ctx, memory, embedding, space)
             .await
     }
@@ -129,6 +143,29 @@ impl crate::store::MemoryStoreCore for SqliteStore {
     ) -> StoreResult<&'static str> {
         self.gate_record_stop()?;
         self.link_signed_impl(_ctx, link, keypair).await
+    }
+
+    async fn resolve_link_atomic(
+        &self,
+        ctx: &CallerContext,
+        winner_id: &str,
+        loser_id: &str,
+        mode: crate::models::ResolveMode,
+        keypair: Option<&crate::identity::keypair::AgentKeypair>,
+        short_extend: i64,
+        mid_extend: i64,
+    ) -> StoreResult<crate::models::ResolveOutcome> {
+        self.gate_record_stop()?;
+        self.resolve_link_atomic_impl(
+            ctx,
+            winner_id,
+            loser_id,
+            mode,
+            keypair,
+            short_extend,
+            mid_extend,
+        )
+        .await
     }
 
     async fn get_links_for_anchor(&self, anchor_id: &str) -> StoreResult<Vec<MemoryLink>> {
@@ -332,11 +369,6 @@ impl crate::store::MemoryStoreBatchEmbed for SqliteStore {
 
 #[async_trait::async_trait]
 impl crate::store::MemoryStoreSafety for SqliteStore {
-    async fn dequarantine(&self, id: &str) -> StoreResult<bool> {
-        self.gate_record_stop()?;
-        self.dequarantine_impl(id).await
-    }
-
     async fn dequarantine_verified(
         &self,
         id: &str,
@@ -1009,6 +1041,46 @@ impl crate::store::MemoryStoreCoordination for SqliteStore {
             .await
     }
 
+    async fn compaction_anchor_create(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+        title: &str,
+        input: &crate::models::compaction_anchor::CompactionSnapshotInput,
+        keypair: Option<&crate::identity::keypair::AgentKeypair>,
+    ) -> StoreResult<crate::models::compaction_anchor::CompactionAnchorCreated> {
+        self.gate_record_stop()?;
+        self.compaction_anchor_create_impl(ctx, namespace, title, input, keypair)
+            .await
+    }
+
+    async fn compaction_anchor_verify(
+        &self,
+        ctx: &CallerContext,
+        anchor_id: &str,
+        caller: Option<&str>,
+        expected_pubkey: Option<&[u8; 32]>,
+        require_offbox_witness: bool,
+    ) -> StoreResult<crate::models::compaction_anchor::ContinuityVerificationReport> {
+        self.compaction_anchor_verify_impl(
+            ctx,
+            anchor_id,
+            caller,
+            expected_pubkey,
+            require_offbox_witness,
+        )
+        .await
+    }
+
+    async fn read_witness_db_snapshot(
+        &self,
+        anchored_seq: Option<i64>,
+        audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+    ) -> StoreResult<ai_memory_security::signed_events::witness_push::WitnessDbSnapshot> {
+        self.read_witness_db_snapshot_impl(anchored_seq, audit_pubkey)
+            .await
+    }
+
     async fn routine_create(
         &self,
         _ctx: &CallerContext,
@@ -1263,6 +1335,14 @@ impl crate::store::MemoryStoreGovernance for SqliteStore {
         self.get_namespace_standard_impl(_ctx, namespace).await
     }
 
+    async fn get_namespace_standard_state(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+    ) -> StoreResult<crate::store::traits::NamespaceStandardState> {
+        self.get_namespace_standard_state_impl(ctx, namespace).await
+    }
+
     async fn build_namespace_chain(&self, namespace: &str) -> StoreResult<Vec<String>> {
         self.build_namespace_chain_impl(namespace).await
     }
@@ -1423,6 +1503,58 @@ impl crate::store::MemoryStoreGovernance for SqliteStore {
         enabled_only: bool,
     ) -> StoreResult<Vec<crate::governance::rules_store::Rule>> {
         self.list_governance_rules_impl(kind, enabled_only).await
+    }
+
+    async fn list_pinned_governance_rules(
+        &self,
+        namespaces: &[String],
+    ) -> StoreResult<Vec<crate::governance::rules_store::Rule>> {
+        self.list_pinned_governance_rules_impl(namespaces).await
+    }
+
+    async fn import_governance_rules(
+        &self,
+        rules: &[crate::governance::rules_store::Rule],
+    ) -> StoreResult<(usize, usize)> {
+        self.gate_record_stop()?;
+        let rules = rules.to_vec();
+        self.with_write(move |conn| {
+            let tx = crate::storage::connection::WriteTxn::begin(conn).map_err(box_err)?;
+            let mut written = 0usize;
+            let mut skipped = 0usize;
+            for r in &rules {
+                let n = conn
+                    .execute(
+                        "INSERT OR IGNORE INTO governance_rules \
+                            (id, kind, matcher, severity, reason, namespace, created_by, \
+                             created_at, enabled, signature, attest_level, pinned) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        rusqlite::params![
+                            r.id,
+                            r.kind,
+                            r.matcher,
+                            r.severity,
+                            r.reason,
+                            r.namespace,
+                            r.created_by,
+                            r.created_at,
+                            i64::from(r.enabled),
+                            r.signature,
+                            r.attest_level,
+                            i64::from(r.pinned),
+                        ],
+                    )
+                    .map_err(box_err)?;
+                if n > 0 {
+                    written += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+            tx.commit().map_err(box_err)?;
+            Ok((written, skipped))
+        })
+        .await
     }
 
     async fn check_agent_action(
@@ -1633,6 +1765,32 @@ impl crate::store::MemoryStoreArchivePortability for SqliteStore {
         self.a2a_task_export_impl().await
     }
 
+    async fn a2a_delivery_append(
+        &self,
+        event: &ai_memory_sal::sal_a2a::NewA2aDeliveryEvent,
+    ) -> StoreResult<ai_memory_sal::sal_a2a::A2aDeliveryEvent> {
+        self.a2a_delivery_append_impl(event).await
+    }
+
+    async fn a2a_delivery_query_since(
+        &self,
+        recipient_agent_id: &str,
+        since_seq: i64,
+        namespace: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<ai_memory_sal::sal_a2a::A2aDeliveryPage> {
+        self.a2a_delivery_query_since_impl(recipient_agent_id, since_seq, namespace, limit)
+            .await
+    }
+
+    async fn a2a_delivery_min_retained_seq(&self) -> StoreResult<i64> {
+        self.a2a_delivery_min_retained_seq_impl().await
+    }
+
+    async fn a2a_delivery_prune_before(&self, cutoff_seq: i64) -> StoreResult<usize> {
+        self.a2a_delivery_prune_before_impl(cutoff_seq).await
+    }
+
     async fn notify_stamped(
         &self,
         ctx: &CallerContext,
@@ -1708,6 +1866,24 @@ impl crate::store::MemoryStoreArchivePortability for SqliteStore {
         self.import_archived_impl(rows).await
     }
 
+    async fn export_archived_links_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::store::ArchivedMemoryLinkRow>> {
+        self.export_archived_links_page_impl(namespace, limit, offset)
+            .await
+    }
+
+    async fn import_archived_links(
+        &self,
+        rows: &[crate::store::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        self.gate_record_stop()?;
+        self.import_archived_links_impl(rows).await
+    }
+
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
         self.archive_stats_impl().await
     }
@@ -1733,6 +1909,24 @@ impl crate::store::MemoryStoreIntrospectionKg for SqliteStore {
 
     async fn list_namespaces(&self) -> StoreResult<Vec<crate::models::NamespaceCount>> {
         self.list_namespaces_impl().await
+    }
+
+    async fn stored_embedding_dim(&self) -> StoreResult<Option<i32>> {
+        self.with_read(|conn| {
+            use rusqlite::OptionalExtension as _;
+            let dim: Option<i32> = conn
+                .query_row(
+                    "SELECT embedding_dim FROM memories \
+                     WHERE embedding IS NOT NULL AND embedding_dim IS NOT NULL \
+                     GROUP BY embedding_dim ORDER BY COUNT(*) DESC, embedding_dim ASC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(box_err)?;
+            Ok(dim)
+        })
+        .await
     }
 
     async fn get_taxonomy(
@@ -1907,6 +2101,86 @@ impl crate::store::MemoryStoreIntrospectionKg for SqliteStore {
         now_unix: i64,
     ) -> StoreResult<()> {
         self.refresh_cost_metrics_impl(metrics, now_unix).await
+    }
+
+    async fn batch_recall_correction_annotations(
+        &self,
+        ctx: &CallerContext,
+        ids: &[&str],
+        namespace: Option<&str>,
+        as_agent: Option<&str>,
+    ) -> StoreResult<std::collections::HashMap<String, crate::models::RecallAnnotations>> {
+        self.gate_read_freeze()?;
+        let id_vec: Vec<String> = ids.iter().map(|s| (*s).to_string()).collect();
+        let caller = (!ctx.bypass_visibility).then(|| ctx.effective_principal().to_string());
+        let ns = namespace.map(str::to_string);
+        let scope = as_agent.map(str::to_string);
+        self.with_read(move |conn| {
+            let id_refs: Vec<&str> = id_vec.iter().map(String::as_str).collect();
+            db::batch_recall_correction_annotations(
+                conn,
+                &id_refs,
+                caller.as_deref(),
+                ns.as_deref(),
+                scope.as_deref(),
+            )
+            .map_err(box_err)
+        })
+        .await
+    }
+
+    async fn close_superseded_memory(
+        &self,
+        ctx: &CallerContext,
+        target_id: &str,
+        closed_at: &str,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let ctx = ctx.clone();
+        let target = target_id.to_string();
+        let closed = closed_at.to_string();
+        self.with_write(move |conn| {
+            crate::sqlite::owner_gate::assert_caller_owns_for_mutation(
+                conn,
+                &ctx,
+                &target,
+                "supersede_close",
+                false,
+                crate::identity::owner_stamp::funnel::UPDATE,
+            )?;
+            db::close_superseded_memory(conn, &target, &closed).map_err(box_err)
+        })
+        .await
+    }
+
+    async fn recall_retracted_or_superseded(
+        &self,
+        ctx: &CallerContext,
+        context: &str,
+        namespace: Option<&str>,
+        limit: usize,
+        as_agent: Option<&str>,
+    ) -> StoreResult<Vec<(Memory, f64)>> {
+        self.gate_read_freeze()?;
+        let ctx_str = context.to_string();
+        let ns = namespace.map(str::to_string);
+        let scope = as_agent.map(str::to_string);
+        let caller = (!ctx.bypass_visibility).then(|| ctx.effective_principal().to_string());
+        self.with_read(move |conn| {
+            db::recall_retracted_or_superseded(
+                conn,
+                &ctx_str,
+                ns.as_deref(),
+                limit,
+                None,
+                None,
+                None,
+                scope.as_deref(),
+                caller.as_deref(),
+            )
+            .map_err(box_err)
+        })
+        .await
     }
 }
 

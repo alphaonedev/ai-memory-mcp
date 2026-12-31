@@ -10,7 +10,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <title>ai-memory · A2A Integration — agent-to-agent</title>
-<meta name="description" content="Integrate any AI agent with the shipped ai-memory v1.0.0 wake plane: enrolment, receiving, sending, shell loops, SDKs and troubleshooting.">
+<meta name="description" content="Integrate any AI agent with the shipped ai-memory v1.1.0 Native A2A 1.0 wake plane (GET /api/v1/a2a/stream SSE push, JCS+JWS AgentCard, gRPC mTLS): enrolment, receiving, sending, SDKs and troubleshooting.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/a2a-integration.html">
 <style>
 :root{--bg:#f4f0e8;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:var(--accent);--p2:#ffb86b;--p3:var(--teal);--good:var(--accent);--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
@@ -904,8 +904,16 @@ in the API reference.</p>
   concurrent continuations on one task can lose a history append. The inbox
   memory is the durable record of every message.</li>
 </ul>
+<h2 id="v110-native-a2a">v1.1.0 Native A2A 1.0 Push Plane &amp; Signed AgentCard (<code>#10813</code>)</h2>
+<p>In <strong>ai-memory v1.1.0</strong> (schema <code>v113</code>; see <a href="a2a/v1.1.0-architecture.html">Native A2A 1.0 &amp; Global Agent Hive Architecture</a>), agent-to-agent handoffs upgrade from polling loops to a real-time authenticated push plane backed by cryptographic card identity:</p>
+<ul>
+<li><strong>SSE Push Plane (<code>GET /api/v1/a2a/stream</code>):</strong> Strict per-agent authenticated delivery stream emitting content-free <code>A2aDeliveryEvent</code> frames (<code>message_delivered</code>, <code>task_updated</code>, <code>message_acknowledged</code>) with monotonic <code>Last-Event-ID</code> / <code>?since_seq=</code> cursor replay, subscribe-before-replay deduplication, and synthetic <code>lagged</code> (<code>min_retained_seq</code>) recovery.</li>
+<li><strong>Leak-Free Signed AgentCard (<code>GET /.well-known/agent-card.json</code>):</strong> Gated by <code>[a2a].public_agent_card</code>, serialized via strict RFC 8785 integer-only JCS and signed with detached RFC 7515 / RFC 7797 <code>EdDSA</code> JWS pinned to enrolled <code>kid</code>s (rejects <code>alg: "none"</code>, embedded <code>jwk</code>/<code>jku</code>, duplicate keys, and non-allowlisted fields).</li>
+<li><strong>gRPC &amp; PQC Transport:</strong> Dedicated <code>ai-memory-a2a-grpc</code> transport with mTLS and optional <code>[tls].profile = "cnsa2"</code> post-quantum TLS profiles (<code>#10521</code>).</li>
+</ul>
 <p>Continue with the <a href="CLI_REFERENCE.md">CLI reference</a>,
-<a href="a2a-messaging.html">messaging atlas</a>, and
+<a href="a2a-messaging.html">messaging atlas</a>,
+<a href="a2a/v1.1.0-architecture.html">v1.1.0 A2A architecture</a>, and
 <a href="https://alphaonedev.github.io/rust-a2a/">protocol home</a>.</p>
 </main>
 <footer>

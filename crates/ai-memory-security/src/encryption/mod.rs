@@ -12,9 +12,15 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod envelope;
+/// `#10521` Phase 2 — post-quantum Envelope v3 (`0x06`: ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM).
+pub mod envelope_v3;
 /// v1.0.0 #3717 — recovery escrow of the per-agent at-rest key.
 pub mod escrow;
 mod keypair;
+/// `#10521` Phase 2 — pluggable KMS/HSM KEM keystore trait boundary (`KemKeyStore`).
+pub mod keystore;
+/// `#10521` Phase 2 — per-agent ML-KEM-1024 keypair lifecycle and `0600` persistence.
+pub mod mlkem_keypair;
 /// v1.0.0 #8278 — the `0x05` end-to-end scope envelope and scope-key store.
 pub mod scope;
 mod seal;
@@ -23,6 +29,14 @@ pub use envelope::{
     AEAD_KEY_LEN, ENVELOPE_VERSION, Envelope, NONCE_LEN, PUBKEY_LEN, TAG_LEN, decrypt, encrypt,
 };
 pub(crate) use envelope::{decrypt_bytes, encrypt_bytes};
+pub use envelope_v3::{
+    ENVELOPE_V3_LOGICAL_VERSION, ENVELOPE_V3_VERSION, EnvelopeV3, EnvelopeV3Binding,
+    EnvelopeV3Error, SUITE_MLKEM1024_HKDF_SHA384_AES256GCM, V3_KEY_LEN, V3_NONCE_LEN, V3_TAG_LEN,
+    V3_WRAPPED_DEK_LEN, decrypt_v3, encrypt_v3, envelope_v3_error, open_content_v3,
+    open_content_v3_from_disk, open_content_v3_in, open_content_v3_with_store,
+    reseal_agent_envelope_to_v3_in, reseal_agent_envelope_to_v3_with_store, reseal_v2_to_v3,
+    seal_content_v3, seal_content_v3_with_store,
+};
 pub use keypair::{
     ISSUE_TAG, KeyAbsent, KeyGenerationGap, Keypair, SealRefusedSealedRowsExist, TRACING_TARGET,
     agent_encryption_key_fingerprint, evict_cached_keypair, get_or_create_keypair, key_absent,
@@ -36,11 +50,20 @@ pub(crate) use keypair::{
     X25519_PRIVATE_WHAT, X25519_PUBLIC_WHAT, get_or_create_keypair_in, load_keypair_in,
     x25519_key_paths,
 };
+pub use mlkem_keypair::{
+    MLKEM1024_CT_LEN, MLKEM1024_PRIV_LEN, MLKEM1024_PRIV_SUFFIX, MLKEM1024_PUB_LEN,
+    MLKEM1024_PUB_SUFFIX, MLKEM1024_SS_LEN, MlKemKeypair, MlKemPublicKey, MlKemSecretKey,
+    evict_cached_mlkem_keypair, get_or_create_mlkem_keypair, get_or_create_mlkem_keypair_in,
+    get_or_create_mlkem_public_key_in, load_mlkem_keypair, load_mlkem_keypair_in,
+    load_mlkem_public_key_in, load_mlkem_secret_key_in, mlkem_key_paths,
+};
 pub use scope::{RecordBinding, SCOPE_ENVELOPE_VERSION};
 use seal::RECORD_DEK_LEN;
 pub use seal::{
-    ENV_ENCRYPT_AT_REST, crypto_erasable_envelope_version_codes, encryption_enabled,
-    envelope_is_erased, seal_content_per_record, seal_would_mint,
+    ENV_ENCRYPT_AT_REST, ENV_ENVELOPE_VERSION, SealPreflight, active_envelope_v3_enabled,
+    crypto_erasable_envelope_version_codes, encryption_enabled, envelope_is_erased,
+    seal_content_bound, seal_content_per_record, seal_content_with_preflight, seal_preflight_bound,
+    seal_would_mint,
 };
 pub use seal::{open_content, seal_content};
 
@@ -122,38 +145,37 @@ pub fn envelope_is_crypto_erasable(envelope_bytes: &[u8]) -> bool {
         .is_some_and(|version| CRYPTO_ERASABLE_ENVELOPE_VERSIONS.contains(version))
 }
 
-/// #8278 R16 (code review r2 C1) — the envelope version bytes whose per-record
-/// DEK a `0x04` rewrite destroys: `0x03` per-record and `0x05` scope. The one
-/// source of truth for [`envelope_is_crypto_erasable`] (SQLite) and the
-/// Postgres erase predicates, so the signed erasure kind of a row never
-/// depends on the backend.
-pub const CRYPTO_ERASABLE_ENVELOPE_VERSIONS: [u8; 2] =
-    [RECORD_ENVELOPE_VERSION, SCOPE_ENVELOPE_VERSION];
-
-/// #10521 (`PQC-P1-4`) — reserved envelope version for `v1.1.0` hybrid
-/// post-quantum (`X25519 + ML-KEM-768`) per-record DEK wrap envelopes.
-/// Readers in `v1.0.5` fail closed with [`ReservedEnvelopeVersionError`].
-pub const HYBRID_RECORD_ENVELOPE_VERSION: u8 = 0x06;
-
-/// #10521 (`PQC-P1-4`) — reserved envelope version for `v1.1.0` hybrid
-/// post-quantum (`X25519 + ML-KEM-768`) end-to-end scope envelopes.
-/// Readers in `v1.0.5` fail closed with [`ReservedEnvelopeVersionError`].
-pub const HYBRID_SCOPE_ENVELOPE_VERSION: u8 = 0x07;
-
-/// #10521 (`PQC-P1-4`) — envelope version bytes reserved for `v1.1.0` hybrid
-/// post-quantum encryption (`0x06` per-record, `0x07` scope).
-pub const RESERVED_PQC_ENVELOPE_VERSIONS: [u8; 2] = [
+/// #8278 R16 (code review r2 C1) + #10521 Phase 2 — the envelope version bytes
+/// whose per-record DEK a `0x04` rewrite destroys: `0x03` classical per-record,
+/// `0x05` scope, and `0x06` post-quantum Envelope v3 (ML-KEM-1024 + HKDF-SHA-384
+/// + AES-256-GCM). The one source of truth for [`envelope_is_crypto_erasable`]
+/// (SQLite) and the Postgres erase predicates, so the signed erasure kind of a
+/// row never depends on the backend.
+pub const CRYPTO_ERASABLE_ENVELOPE_VERSIONS: [u8; 3] = [
+    RECORD_ENVELOPE_VERSION,
+    SCOPE_ENVELOPE_VERSION,
     HYBRID_RECORD_ENVELOPE_VERSION,
-    HYBRID_SCOPE_ENVELOPE_VERSION,
 ];
 
-/// True iff `version` is a reserved hybrid PQC envelope byte (`0x06` or `0x07`).
+/// #10521 (`PQC-P1-4` -> Phase 2) — wire version byte (`0x06`) for post-quantum
+/// Envelope v3 (`ML-KEM-1024 -> HKDF-SHA-384 -> AES-256-GCM`, per-record DEK).
+/// Retained under this constant name alongside [`ENVELOPE_V3_VERSION`] for
+/// source compatibility.
+pub const HYBRID_RECORD_ENVELOPE_VERSION: u8 = 0x06;
+
+/// #10521 (`PQC-P1-4`) — reserved envelope version for future post-quantum
+/// end-to-end scope envelopes (`0x07`). Readers fail closed with
+/// [`ReservedEnvelopeVersionError`].
+pub const HYBRID_SCOPE_ENVELOPE_VERSION: u8 = 0x07;
+
+/// #10521 (`PQC-P1-4` -> Phase 2) — envelope version bytes still reserved for
+/// future PQC scope envelopes (`0x07`). `0x06` is live as [`ENVELOPE_V3_VERSION`].
+pub const RESERVED_PQC_ENVELOPE_VERSIONS: [u8; 1] = [HYBRID_SCOPE_ENVELOPE_VERSION];
+
+/// True iff `version` is a still-reserved PQC envelope byte (`0x07`).
 #[must_use]
 pub const fn is_reserved_pqc_envelope_version(version: u8) -> bool {
-    matches!(
-        version,
-        HYBRID_RECORD_ENVELOPE_VERSION | HYBRID_SCOPE_ENVELOPE_VERSION
-    )
+    matches!(version, HYBRID_SCOPE_ENVELOPE_VERSION)
 }
 
 /// Typed fail-closed error returned when a `v1.0.5` reader encounters a
@@ -209,15 +231,21 @@ pub fn open_content_bound(
     {
         return Err(anyhow::Error::new(ReservedEnvelopeVersionError { version }));
     }
-    if envelope_bytes.first() == Some(&SCOPE_ENVELOPE_VERSION) {
-        scope::open_content_scoped(envelope_bytes, agent_id, binding)
-    } else {
-        open_content(envelope_bytes, agent_id)
+    match envelope_bytes.first() {
+        Some(&ENVELOPE_V3_VERSION) => {
+            envelope_v3::open_content_v3_from_disk(envelope_bytes, agent_id, binding.memory_id)
+        }
+        Some(&SCOPE_ENVELOPE_VERSION) => {
+            scope::open_content_scoped(envelope_bytes, agent_id, binding)
+        }
+        _ => open_content(envelope_bytes, agent_id),
     }
 }
 
 #[cfg(test)]
 mod pqc_prep_tests;
+#[cfg(test)]
+mod pqc_v3_tests;
 
 #[cfg(test)]
 mod tests {

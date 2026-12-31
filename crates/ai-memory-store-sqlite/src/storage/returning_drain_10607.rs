@@ -34,9 +34,11 @@ pub(super) fn insert_conflict_error_row(
     cid_stamp: &CidStamp,
 ) -> Result<String> {
     crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
+    let falsifiers_json =
+        serde_json::to_string(&mem.falsifiers).unwrap_or_else(|_| "[]".to_string());
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, lifecycle_state, encrypted_envelope, cid, cid_genesis, valid_from, valid_until)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
+        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, lifecycle_state, encrypted_envelope, cid, cid_genesis, valid_from, valid_until, authority_origin, falsifiers)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)
          RETURNING id",
     )?;
     query_returning_id_drained(
@@ -74,6 +76,8 @@ pub(super) fn insert_conflict_error_row(
             cid_stamp.genesis,
             crate::validate::canonical_valid_time_opt(mem.valid_from.as_deref()),
             crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref()),
+            mem.authority_origin.as_str(),
+            falsifiers_json,
         ],
     )?
     .ok_or(rusqlite::Error::QueryReturnedNoRows)

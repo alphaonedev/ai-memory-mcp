@@ -74,17 +74,43 @@ pub fn canonical_bytes(rule: &Rule) -> Result<Vec<u8>> {
 ///
 /// Propagates `serde_json` encoding errors.
 pub fn canonical_bytes_for_signing(rule: &Rule) -> Result<Vec<u8>> {
-    let canonical = serde_json::json!({
-        "id": rule.id,
-        "kind": rule.kind,
-        "matcher": rule.matcher,
-        "severity": rule.severity,
-        "reason": rule.reason,
-        "namespace": rule.namespace,
-        (field_names::CREATED_BY): rule.created_by,
-        "enabled": rule.enabled,
-    });
-    serde_json::to_vec(&canonical).context("rules_store::canonical_bytes_for_signing: serialize")
+    // v1.1.0 (#10837) — injective extension: omit `"pinned"` when `false` so
+    // all pre-v110 signed rules keep identical verification bytes, and ALWAYS
+    // commit `"pinned": true` when `pinned == true` so an attacker flipping
+    // `UPDATE governance_rules SET pinned = 1` in SQL invalidates the signature.
+    let mut map = serde_json::Map::new();
+    map.insert("id".to_string(), serde_json::json!(rule.id));
+    map.insert("kind".to_string(), serde_json::json!(rule.kind));
+    map.insert("matcher".to_string(), serde_json::json!(rule.matcher));
+    map.insert("severity".to_string(), serde_json::json!(rule.severity));
+    map.insert("reason".to_string(), serde_json::json!(rule.reason));
+    map.insert("namespace".to_string(), serde_json::json!(rule.namespace));
+    map.insert(
+        field_names::CREATED_BY.to_string(),
+        serde_json::json!(rule.created_by),
+    );
+    map.insert("enabled".to_string(), serde_json::json!(rule.enabled));
+    if rule.pinned {
+        map.insert(field_names::PINNED.to_string(), serde_json::json!(true));
+    }
+    serde_json::to_vec(&serde_json::Value::Object(map))
+        .context("rules_store::canonical_bytes_for_signing: serialize")
+}
+
+/// v1.1.0 (#10837) — fail-closed check for `operator_verified` on pinned rules
+/// surfaced by `memory_session_start`. Returns `true` ONLY when an operator
+/// public key is configured, `attest_level == "operator_signed"`, and the
+/// strict Ed25519 signature verifies over [`canonical_bytes_for_signing`].
+#[must_use]
+pub fn rule_is_operator_verified(
+    rule: &Rule,
+    operator_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+) -> bool {
+    let Some(pk) = operator_pubkey else {
+        return false;
+    };
+    rule.attest_level == super::types::ATTEST_OPERATOR_SIGNED
+        && verify_rule_signature(rule, pk).is_ok()
 }
 
 /// v0.7.0 L1-6 — verify the operator signature recorded on `rule`

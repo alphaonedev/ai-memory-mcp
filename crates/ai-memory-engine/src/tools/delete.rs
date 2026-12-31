@@ -289,18 +289,20 @@ pub fn handle_delete(
         return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
     }
 
-    // #3730 — retention policy by namespace (`inbox_delete_retains`): a
-    // message in the recipient's inbox is ARCHIVED (restorable, listed by
-    // memory_archive_list), every other row is erased as before. The
-    // disposition is reported on the wire (`archived`) so a caller never has
-    // to consult documentation to know whether its data still exists.
-    let archived = crate::visibility::inbox_delete_retains(&target.namespace);
+    // #3730 / #10843 — retention policy by namespace (`inbox_delete_retains`)
+    // AND `AI_MEMORY_APPEND_ONLY=1` (`append_only_enabled`): an inbox message
+    // OR any row deleted while `AI_MEMORY_APPEND_ONLY=1` is active is ARCHIVED
+    // (restorable, listed by memory_archive_list) so active rows do not
+    // hard-vanish via `memory_delete`; GDPR crypto-erase remains explicit via
+    // `memory_forget`. Note that the recipient ownership carve-out above stays
+    // strictly bound to `inbox_delete_retains` only.
+    let archived = crate::visibility::inbox_delete_retains(&target.namespace)
+        || crate::config::append_only_enabled();
     let deleted = if archived {
         db::delete_archive_first(conn, &target.id)
             .map_err(|e| crate::error_text::mcp_foreign_err("delete_archive_first", e))?
     } else {
-        db::delete(conn, &target.id)
-            .map_err(|e| crate::error_text::mcp_foreign_err("delete_archive_first", e))?
+        db::delete(conn, &target.id).map_err(|e| crate::error_text::mcp_foreign_err("delete", e))?
     };
     if deleted {
         // v1.0.0 #2446 — queue the erasure for federated fan-out. The MCP
@@ -416,6 +418,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         }
     }
 
@@ -706,6 +710,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         let sid = db::insert(conn, &standard).expect("insert standard");
         db::set_namespace_standard(conn, ns, &sid, None).expect("set standard");

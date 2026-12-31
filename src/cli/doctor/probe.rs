@@ -22,6 +22,10 @@ pub(super) const FACT_DB_SCHEMA: &str = "db_schema";
 pub(super) const FACT_BINARY_SUPPORTS_SCHEMA: &str = "binary_supports_schema";
 pub(super) const FACT_SCHEMA_STAMP: &str = "schema_stamp";
 pub(super) const FACT_DIM_VIOLATIONS: &str = "dim_violations";
+/// #8259 — corpus embedding-dimension parity probe facts (SQLite + PostgreSQL).
+pub(super) const FACT_EMBEDDING_DIMENSION_STORED: &str = "embedding_dimension_stored";
+pub(super) const FACT_EMBEDDING_DIMENSION_MISMATCH: &str = "embedding_dimension_mismatch";
+pub(super) const FACT_EMBEDDINGS_AT_RISK: &str = "embeddings_at_risk";
 /// #4024 — `action_transition_nonces` row count (Storage fact / pg section).
 pub(super) const FACT_ACTION_TRANSITION_NONCES: &str = "action_transition_nonces";
 
@@ -136,10 +140,17 @@ pub(super) const SECTION_POSTGRES_EXTENSIONS: &str = "Postgres extensions (#3264
 pub(super) const SECTION_UNSTAMPED_OWNERS: &str = "Unstamped owners (#3124)";
 /// #4285 — corrupt governance standards (resolved as SEVERED, Owner floor).
 pub(super) const SECTION_CORRUPT_GOVERNANCE: &str = "Corrupt governance standards (#4285)";
+/// v1.1.0 #10765 (`M-13`, `CV-B1`) — anti-echo corroboration quorum posture.
+pub const SECTION_M13_ANTI_ECHO: &str = "Anti-echo corroboration (M-13)";
 
 /// #4024 — the postgres-only transition-identity count section.
 #[cfg(feature = "sal-postgres")]
 pub(super) const SECTION_TRANSITION_IDENTITIES: &str = "Action transition identities (#4024)";
+
+/// #8259 — operator-visible PostgreSQL embedding dimension corpus check.
+/// Rendered only when the resolved store is a `postgres://` DSN.
+#[cfg(feature = "sal-postgres")]
+pub const SECTION_POSTGRES_EMBEDDING_DIM: &str = "Postgres embedding dimension (#8259)";
 
 /// #3264 — anyhow context when the ephemeral probe runtime cannot be built.
 #[cfg(feature = "sal-postgres")]
@@ -329,6 +340,9 @@ pub struct DoctorArgs {
     /// #3434 — resolved CLI caller id for Identity signing facts.
     /// `None` falls through [`crate::identity::resolve_agent_id`].
     pub agent_id: Option<String>,
+    /// `#2810` — optional store URL (`postgres://...` or `sqlite://...`)
+    /// threaded into the regular `ai-memory doctor` health pass.
+    pub store_url: Option<String>,
 }
 
 /// #2815 — the transport posture `doctor --remote` presents to the daemon.
@@ -396,6 +410,11 @@ pub(super) fn run_probes(probes: &[&dyn DiagnosticProbe], out: &mut Vec<ReportSe
 /// pm-v3.1 hardcoded-literal gate).
 pub(super) fn unresolved_fact(e: &anyhow::Error) -> String {
     format!("unresolved: {e:#}")
+}
+
+/// Canonical `"unavailable ({e})"` fact value when a storage probe query fails.
+pub(super) fn unavailable_fact(e: impl std::fmt::Display) -> String {
+    format!("unavailable ({e})")
 }
 
 /// v1.0.0 #2579 — COMPOSE a section note instead of replacing it.

@@ -11,6 +11,7 @@ pub mod capture_turn;
 pub mod checkpoint;
 pub mod cli_output;
 pub mod cluster_gate;
+pub mod compaction_anchor;
 pub mod config_defaults;
 pub mod config_section_types;
 pub mod crdt_field_clock;
@@ -35,10 +36,12 @@ pub mod memory_delta;
 pub mod namespace;
 pub mod owner_stamp;
 pub mod page_limits;
+pub mod payload_encoding;
 pub mod peer_posture;
 pub mod protocol_names;
 pub mod pubkey;
 pub mod pubkey_history;
+pub mod recall_coverage;
 pub mod recall_filters;
 pub mod recall_request;
 pub mod record_stop_consts;
@@ -46,6 +49,7 @@ pub mod reflection;
 pub mod reflection_boost;
 pub mod reflection_cap;
 pub mod replicated_version;
+pub mod review_due;
 pub mod role_grounding_core;
 pub mod routine;
 pub mod runtime_types;
@@ -55,12 +59,14 @@ pub mod sentinels;
 pub mod signal;
 pub mod signed_event;
 pub mod skill;
+pub mod sovereign_class;
 pub mod storage_dtos;
 pub mod subsystem_consts;
 pub mod tag;
 pub mod tokens;
 pub mod tool_names;
 pub mod url_schemes;
+pub mod verifier_kind;
 pub mod vocab;
 pub mod wake_hub_allowlist;
 #[cfg(any(test, feature = "test-support"))]
@@ -84,6 +90,8 @@ pub use crdt_primitives::{OrSet, PnCounter};
 pub use link::*;
 pub use memory::*;
 pub use namespace::*;
+#[allow(unused_imports)]
+pub use recall_coverage::*;
 #[allow(unused_imports)]
 pub use recall_request::*;
 #[allow(unused_imports)]
@@ -656,6 +664,8 @@ mod tests {
             cid: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: AuthorityOrigin::AgentInference,
+            falsifiers: Vec::new(),
             id: "abc".into(),
             tier: Tier::Mid,
             namespace: "global".into(),

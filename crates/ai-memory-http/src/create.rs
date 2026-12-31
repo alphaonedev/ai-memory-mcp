@@ -137,6 +137,53 @@ pub(crate) fn resolve_create_metadata(
             obj.insert("scope".to_string(), serde_json::Value::String(s.clone()));
         }
     }
+    // #10817 — validate top-level `review_due_at` or inline `metadata.review_due_at`
+    // via WriteClock and canonicalize into `metadata.review_due_at`.
+    if let Some(ref raw_due) = body.review_due_at {
+        let canon = crate::models::review_due::validate_review_due_at(raw_due).map_err(|e| {
+            CreateFieldError {
+                status: StatusCode::BAD_REQUEST,
+                code: crate::errors::error_codes::VALIDATION_FAILED,
+                field: crate::models::review_due::META_REVIEW_DUE_AT,
+                message: e.to_string(),
+            }
+        })?;
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                serde_json::Value::String(canon),
+            );
+        }
+    } else {
+        match crate::models::review_due::read_review_due_at_strict(&metadata) {
+            Ok(Some(inline_due)) => {
+                let canon =
+                    crate::models::review_due::validate_review_due_at(inline_due).map_err(|e| {
+                        CreateFieldError {
+                            status: StatusCode::BAD_REQUEST,
+                            code: crate::errors::error_codes::VALIDATION_FAILED,
+                            field: crate::models::review_due::META_REVIEW_DUE_AT,
+                            message: e.to_string(),
+                        }
+                    })?;
+                if let Some(obj) = metadata.as_object_mut() {
+                    obj.insert(
+                        crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                        serde_json::Value::String(canon),
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return Err(CreateFieldError {
+                    status: StatusCode::BAD_REQUEST,
+                    code: crate::errors::error_codes::VALIDATION_FAILED,
+                    field: crate::models::review_due::META_REVIEW_DUE_AT,
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
     Ok(metadata)
 }
 
@@ -341,6 +388,19 @@ async fn create_memory_postgres(
         &now,
     );
     let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(app, headers, agent_id);
+    // v1.1.0 (#10838) — fail-closed privilege check on OperatorDirective.
+    if let Err(reason) =
+        crate::models::validate_authority_origin_write(mem.authority_origin, is_operator)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": crate::errors::error_codes::GOVERNANCE_REFUSED,
+                "error": reason,
+            })),
+        )
+            .into_response();
+    }
     // #10646 G-03b — non-error summary discarded; mutates `mem` caps/corroboration stamp in place.
     let _ = crate::corroboration::apply_create_corroboration_policy(
         &mut mem,
@@ -644,6 +704,21 @@ async fn create_memory_write_admitted(
             expires_at,
             &now,
         );
+        // v1.1.0 (#10838) — fail-closed privilege check on OperatorDirective.
+        if let Err(reason) =
+            crate::models::validate_authority_origin_write(mem.authority_origin, is_operator)
+        {
+            return SqliteCreateDbOutcome::ShortCircuit(
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "code": crate::errors::error_codes::GOVERNANCE_REFUSED,
+                        "error": reason,
+                    })),
+                )
+                    .into_response(),
+            );
+        }
         // #10646 G-03b — non-error summary discarded; mutates `mem` caps/corroboration stamp in place.
         let _ = crate::corroboration::apply_create_corroboration_policy(
             &mut mem,
@@ -843,6 +918,9 @@ mod tests {
             created_at: None,
             valid_from: None,
             valid_until: None,
+            authority_origin: None,
+            falsifiers: Vec::new(),
+            review_due_at: None,
         }
     }
 

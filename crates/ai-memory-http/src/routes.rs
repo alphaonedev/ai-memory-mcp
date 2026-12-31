@@ -88,6 +88,8 @@ pub const MEMORIES_ID_LINEAGE: &str = "/api/v1/memories/{id}/lineage";
 /// (SQLite + PostgreSQL parity, authenticated caller required, record-stop gated).
 pub const MEMORIES_ID_CORROBORATE: &str = "/api/v1/memories/{id}/corroborate";
 pub const MEMORIES_ID_PROMOTE: &str = "/api/v1/memories/{id}/promote";
+/// #10816 — atomic resolve (`winner supersedes loser` + demote/archive loser + winner TTL touch).
+pub const MEMORIES_RESOLVE: &str = "/api/v1/memories/resolve";
 pub const MEMORY_ATOMISE: &str = "/api/v1/memory_atomise";
 pub const MEMORY_CALIBRATE_CONFIDENCE: &str = "/api/v1/memory_calibrate_confidence";
 pub const MEMORY_CHECK_AGENT_ACTION: &str = "/api/v1/memory_check_agent_action";
@@ -111,7 +113,10 @@ pub const NAMESPACES_NS_STANDARD: &str = "/api/v1/namespaces/{ns}/standard";
 pub const NOTIFY: &str = "/api/v1/notify";
 /// #8444: the Agent2Agent (A2A 1.0) JSON-RPC endpoint.
 pub const A2A: &str = "/api/v1/a2a";
-/// #8444: the A2A Agent Card (served behind `api_key_auth`, not public).
+/// #10813 (v1.1.0, CV-A3 Option B): authenticated SSE push plane for A2A deliveries.
+pub const A2A_STREAM: &str = "/api/v1/a2a/stream";
+/// #8444 / #10813 (CV-A4 Option B): leak-free signed public A2A Agent Card
+/// (`404` when `[a2a].public_agent_card = false`).
 pub const AGENT_CARD: &str = "/.well-known/agent-card.json";
 pub const PENDING: &str = "/api/v1/pending";
 pub const PENDING_ID_APPROVE: &str = "/api/v1/pending/{id}/approve";
@@ -156,3 +161,14 @@ pub const METRICS_BARE: &str = "/metrics";
 pub const MONITORING_STATUS: &str = "/api/v1/monitoring/status";
 /// Authenticated metadata-only Prometheus exposition (#3646).
 pub const MONITORING_METRICS: &str = "/api/v1/monitoring/metrics";
+
+/// v1.1.0 (#10765, CV-B2) — typed binary/tensor payload sidecar PUT/GET surface.
+pub const MEMORIES_ID_PAYLOAD: &str = "/api/v1/memories/{id}/payload";
+/// v1.1.0 (#10806, D7) — signed skill outcome evidence recording surface.
+pub const SKILLS_ID_OUTCOMES: &str = "/api/v1/skills/{id}/outcomes";
+/// v1.1.0 (#10806, CV-B6) — forward-only v3 skill rollback surface.
+pub const SKILLS_ID_ROLLBACK: &str = "/api/v1/skills/{id}/rollback";
+/// v1.1.0 (#10765, D11) — dual-operator cross-org agreement verification surface.
+pub const SOVEREIGN_AGREEMENTS_VERIFY: &str = "/api/v1/sovereign/agreements/verify";
+/// v1.1.0 (#10765, D12) — peer-signed crypto-erase receipt verification surface.
+pub const SOVEREIGN_ERASE_RECEIPTS_VERIFY: &str = "/api/v1/sovereign/erase-receipts/verify";

@@ -4,7 +4,13 @@
 /// #9946 — Tables copied by [`migrate`]. Ratcheted together with
 /// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`] by `migrate_table_coverage_ratchet_9946`
 /// so no new durable table can be silently omitted from cross-backend migration.
-pub const MIGRATE_COPIED_TABLES: &[&str] = &["memories", "memory_links", "archived_memories"];
+pub const MIGRATE_COPIED_TABLES: &[&str] = &[
+    "memories",
+    "memory_links",
+    "archived_memories",
+    "archived_memory_links",
+    crate::storage::schema_integrity::TABLE_GOVERNANCE_RULES,
+];
 
 /// Shared reason text for SQLite FTS5 internal shadow tables in
 /// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`].
@@ -129,16 +135,32 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
         "tracked in #10036: A2A task-to-memory association rows",
     ),
     (
-        "archived_memory_links",
-        "tracked in #10392: archive link snapshots",
+        "a2a_delivery_events",
+        "v110 #10813: content-free append-only A2A SSE delivery event log",
+    ),
+    (
+        "a2a_delivery_meta",
+        "v111 #10813: bounded-retention watermark for A2A SSE delivery replay",
+    ),
+    (
+        "memory_payloads",
+        "v112 #10765/#10806 (CV-B2): 1:1 binary/structured payload BLOB sidecar for memories",
+    ),
+    (
+        "sovereign_clearance_grants",
+        "v112 #10765/#10806 (CV-B5): append-only dual-operator sovereign downgrade grants",
+    ),
+    (
+        "sovereign_clearance_consumptions",
+        "v112 #10765/#10806 (CV-B5): single-use sovereign clearance grant consumption ledger",
+    ),
+    (
+        "skill_outcomes",
+        "v112 #10765/#10806 (CV-B6): append-only signed skill outcome evidence rows",
     ),
     (
         "namespace_meta",
         "tracked in #9931 and #9920: per-namespace governance standard bindings",
-    ),
-    (
-        crate::storage::schema_integrity::TABLE_GOVERNANCE_RULES,
-        "tracked in #9920: governance rule definitions",
     ),
     (
         TABLE_PENDING_ACTIONS,

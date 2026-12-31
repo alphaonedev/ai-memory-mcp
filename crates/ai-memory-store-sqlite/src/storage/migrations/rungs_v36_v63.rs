@@ -638,7 +638,7 @@ pub(super) fn apply_v54(conn: &Connection) -> Result<()> {
         if let Some(ttl_secs) = tier.default_ttl_secs() {
             conn.execute(
                 "UPDATE memories \
-                        SET expires_at = strftime('%Y-%m-%dT%H:%M:%S+00:00', created_at, ?1) \
+                        SET expires_at = strftime('%Y-%m-%dT%H:%M:%S.000000Z', created_at, ?1) \
                       WHERE expires_at IS NULL AND tier = ?2",
                 params![format!("+{ttl_secs} seconds"), tier.as_str()],
             )?;

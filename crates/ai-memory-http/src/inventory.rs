@@ -176,7 +176,7 @@ pub(crate) fn namespaces_envelope(
         "total": total,
         "limit": limit,
         "offset": offset,
-        "truncated": offset + page.len() < total,
+        "truncated": offset.saturating_add(page.len()) < total,
     })
 }
 

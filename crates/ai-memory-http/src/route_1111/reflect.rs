@@ -111,7 +111,6 @@ async fn reflect_write_admission_pg(
                     "reason": crate::errors::msg::GOVERNANCE_REQUIRES_APPROVAL,
                     "action": action,
                     "namespace": target_namespace,
-                    (field_names::STORAGE_BACKEND): "postgres",
                 })),
             )
                 .into_response(),
@@ -186,7 +185,6 @@ async fn reflect_depth_approval_gate_pg(
                 "action": crate::models::GovernedAction::Reflect.as_str(),
                 "namespace": target_namespace,
                 (field_names::PROPOSED_DEPTH): proposed_depth,
-                (field_names::STORAGE_BACKEND): "postgres",
             })),
         )
             .into_response(),

@@ -147,10 +147,10 @@ async fn spawn_daemon(
     (format!("http://{addr}"), shutdown, handle)
 }
 
-/// Phase 4 — the postgres route gate middleware short-circuits any
-/// (method, path) tuple not in the supported list with a 501 envelope
-/// rather than letting the handler silently use the empty scratch
-/// `SQLite` connection.
+/// Phase 4 + `#2804` — all 109 HTTP paths (including `/api/v1/skill/*`) are
+/// now natively supported on PostgreSQL (`0` unmigrated endpoints remain);
+/// verify `GET /api/v1/skill/list` serves `200 OK` natively on PG while an
+/// unrouted path falls through the route gate to Axum `404` (`#1410`).
 #[tokio::test(flavor = "multi_thread")]
 async fn route_gate_returns_501_for_unsupported_endpoint() {
     let Some(url) = postgres_url() else {
@@ -160,12 +160,8 @@ async fn route_gate_returns_501_for_unsupported_endpoint() {
     let (base, shutdown, handle) = spawn_daemon(&url).await;
     let client = pg_test_client("ai:ext-test");
 
-    // Pick an endpoint that is routed but NOT on
-    // `postgres_endpoint_supported`. /api/v1/forget was the original
-    // sentinel here but has since been migrated (Wave-3 Continuation
-    // 3); GET /api/v1/skill/list is still un-migrated on postgres so
-    // the gate's 501 contract surfaces there. If a future commit
-    // migrates skill/list, swap this for another unmigrated path.
+    // #2804: `/api/v1/skill/list` is now natively migrated on PostgreSQL
+    // (`109/109` paths supported, `0` unmigrated routes remain).
     let resp = client
         .get(format!("{base}/api/v1/skill/list"))
         .send()
@@ -173,16 +169,25 @@ async fn route_gate_returns_501_for_unsupported_endpoint() {
         .expect("skill/list GET");
     assert_eq!(
         resp.status(),
-        reqwest::StatusCode::NOT_IMPLEMENTED,
-        "un-migrated endpoint must surface 501 on postgres-backed daemon"
+        reqwest::StatusCode::OK,
+        "#2804: skill/list must now succeed natively on postgres-backed daemon"
     );
     let body: Value = resp.json().await.expect("body");
-    assert_eq!(body["storage_backend"], "postgres");
     assert!(
-        body["error"]
-            .as_str()
-            .unwrap()
-            .contains("not yet implemented")
+        body.get("skills").is_some(),
+        "native PG skill/list must return skills list: {body}"
+    );
+
+    // #1410: unrouted paths still pass through `postgres_route_gate` to Axum 404.
+    let unrouted = client
+        .get(format!("{base}/api/v1/unrouted-sentinel-1410"))
+        .send()
+        .await
+        .expect("unrouted GET");
+    assert_eq!(
+        unrouted.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "#1410: unregistered route must fall through to 404"
     );
 
     shutdown.notify_one();
@@ -335,7 +340,7 @@ async fn stats_round_trip_via_sal() {
     assert_eq!(rows.len(), 1, "exactly the seeded namespace: {direct}");
     assert_eq!(rows[0]["namespace"], unique_ns);
     assert_eq!(rows[0]["count"].as_u64(), Some(3));
-    assert_eq!(stats["storage_backend"], "postgres");
+    assert!(stats.get("storage_backend").is_none(), "#8962: {stats}");
 
     shutdown.notify_one();
     let _ = handle.await;
@@ -532,7 +537,7 @@ async fn recall_keyword_fallback_via_sal() {
         .await
         .expect("recall body");
     assert_eq!(recall["mode"], "keyword");
-    assert_eq!(recall["storage_backend"], "postgres");
+    assert!(recall.get("storage_backend").is_none(), "#8962: {recall}");
     let mems = recall["memories"].as_array().expect("memories array");
     // Postgres FTS may or may not match a synthetic uuid token, so we
     // assert structural shape rather than non-empty result count.
@@ -597,7 +602,7 @@ async fn taxonomy_round_trip_via_sal() {
     assert_eq!(total, 3, "only the seeded rows are under the prefix: {tax}");
     assert_eq!(tax["tree"]["namespace"], unique_ns);
     assert_eq!(tax["tree"]["subtree_count"].as_u64(), Some(3));
-    assert_eq!(tax["storage_backend"], "postgres");
+    assert!(tax.get("storage_backend").is_none(), "#8962: {tax}");
 
     shutdown.notify_one();
     let _ = handle.await;
@@ -764,7 +769,7 @@ async fn subscriptions_list_returns_structured_empty_on_postgres() {
         .expect("subs body");
     assert_eq!(resp["count"], 0);
     assert!(resp["subscriptions"].is_array());
-    assert_eq!(resp["storage_backend"], "postgres");
+    assert!(resp.get("storage_backend").is_none(), "#8962: {resp}");
 
     shutdown.notify_one();
     let _ = handle.await;

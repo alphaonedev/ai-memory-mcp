@@ -439,8 +439,9 @@ fn refusal_rows(db: &Path) -> i64 {
     .expect("count refusal rows")
 }
 
-/// C-L5: a refused probe appends exactly one signed refusal row (the record
-/// boot and `reembed` append); an admitted probe appends none.
+/// #10840 — `ai-memory doctor` is strictly read-only: a refused probe reports
+/// the refusal in its section note/facts without appending any row to
+/// `signed_events` (zero DB mutations during diagnostic checks).
 #[test]
 fn refused_probe_appends_one_signed_refusal_row_4121() {
     for probe in PROBES {
@@ -455,8 +456,8 @@ fn refused_probe_appends_one_signed_refusal_row_4121() {
         assert_refused(&out, probe, "deny");
         assert_eq!(
             refusal_rows(&db),
-            1,
-            "#4121 {probe:?}/deny: one signed refusal row per refused probe"
+            0,
+            "#10840 {probe:?}/deny: strictly read-only doctor must append ZERO signed_events rows"
         );
         let (dir, db) = scratch("audit-allow");
         let out = run_doctor(dir.path(), &db, probe, &listener.url(), None);

@@ -525,6 +525,48 @@ mod tests {
         assert_eq!(census.accounted(), 10);
     }
 
+    #[test]
+    fn plain_schema_and_auto_vacuum_pointer_map_accounting_cov() {
+        // 1. Plain table-only DB without views/vtables takes WholeFileBySqlite path.
+        let plain =
+            crate::storage::connection::open_unarmed_for_test(std::path::Path::new(":memory:"));
+        plain
+            .execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO t VALUES (1, 'a');")
+            .expect("seed plain");
+        assert!(matches!(
+            check(&plain).expect("check plain"),
+            Soundness::Sound(Coverage::WholeFileBySqlite)
+        ));
+
+        // 2. Auto-vacuum DB with a VIEW forces WholeFileByPageAccounting + pointer_map_pages + reserved_bytes.
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
+        let av = crate::storage::connection::open_unarmed_for_test(tmp.path());
+        av.execute_batch(
+            "PRAGMA auto_vacuum = FULL;
+             CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT);
+             CREATE VIEW v AS SELECT id FROM t;
+             INSERT INTO t VALUES (1, 'hello');",
+        )
+        .expect("seed auto_vacuum");
+        match check(&av).expect("check auto_vacuum") {
+            Soundness::Sound(Coverage::WholeFileByPageAccounting(census)) => {
+                assert_eq!(census.accounted(), census.page_count);
+                assert!(
+                    census.pointer_map >= 1,
+                    "auto_vacuum must report pointer_map pages"
+                );
+            }
+            other => {
+                panic!("expected WholeFileByPageAccounting on auto_vacuum+view, got {other:?}")
+            }
+        }
+
+        // 3. pointer_map_pages error arm (usable < SQLITE_MIN_USABLE_SIZE) + pending_page shift branch.
+        assert!(pointer_map_pages(&av, 100, 10, 5).is_err());
+        let shifted = pointer_map_pages(&av, 4096, 10, 2).expect("pending_page shift");
+        assert!(shifted >= 1);
+    }
+
     /// v1.0.0 #3131/#3508 — make a real SQLite file carry unreferenced pages
     /// while still opening and answering schema queries: append whole pages
     /// and raise the header's page-count field (offset 28), stamping the

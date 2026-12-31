@@ -598,9 +598,10 @@ fn quota_refusal_and_sql_error_on_content_growth() {
         None,
     )
     .expect_err("missing agent_quotas table must fail quota check");
-    assert!(
-        err2.contains("quota check failed:"),
-        "expected sql quota failure, got: {err2}"
+    // #9633 — raw SQL / storage failures are redacted to the fixed client-safe message.
+    assert_eq!(
+        err2, "internal storage error",
+        "expected redacted sql quota failure (#9633), got: {err2}"
     );
 }
 

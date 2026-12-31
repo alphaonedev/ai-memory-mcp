@@ -4,9 +4,11 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::authority_origin::AuthorityOrigin;
 use super::confidence::{
     Citation, ConfidenceSource, DEFAULT_CONFIDENCE, SourceSpan, default_metadata,
 };
+use super::falsifier::Falsifier;
 use super::tier::Tier;
 
 #[derive(Debug, Deserialize)]
@@ -140,6 +142,20 @@ pub struct CreateMemory {
     /// (`memory_update`). Absent ⇒ unbounded end.
     #[serde(default)]
     pub valid_until: Option<String>,
+    /// v1.1.0 (#10838) — optional authority origin (`operator_directive`
+    /// requires authenticated operator/admin identity or verified operator
+    /// signature; default `agent_inference`).
+    #[serde(default)]
+    pub authority_origin: Option<AuthorityOrigin>,
+    /// v1.1.0 (#10835) — optional structured per-record disconfirming
+    /// conditions (`falsifiers`) with optional evidence-bound `source_ref`.
+    #[serde(default)]
+    pub falsifiers: Vec<Falsifier>,
+    /// v1.1.0 (#10817) — optional RFC 3339 parked-note review trigger timestamp
+    /// (`WriteClock`-validated, mirrored into `metadata.review_due_at` and indexed
+    /// `memories.review_due_at`).
+    #[serde(default)]
+    pub review_due_at: Option<String>,
 }
 
 /// Lowest semantic `priority` a memory row may carry.
@@ -266,4 +282,17 @@ pub struct UpdateMemory {
     /// stored state is an idempotent no-op.
     #[serde(default)]
     pub lifecycle_state: Option<String>,
+    /// v1.1.0 (#10838) — optional authority origin patch. Non-operators cannot
+    /// set `operator_directive` or promote a tainted (`external_untrusted` /
+    /// `peer_agent`) memory upward.
+    #[serde(default)]
+    pub authority_origin: Option<AuthorityOrigin>,
+    /// v1.1.0 (#10835) — optional full-replacement falsifiers patch. `None`
+    /// leaves stored falsifiers unchanged; `Some(list)` validates and replaces.
+    #[serde(default)]
+    pub falsifiers: Option<Vec<Falsifier>>,
+    /// v1.1.0 (#10817) — optional RFC 3339 parked-note review trigger timestamp
+    /// (`Some("")` clears `review_due_at`; non-empty value is `WriteClock`-validated).
+    #[serde(default)]
+    pub review_due_at: Option<String>,
 }

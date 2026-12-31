@@ -155,6 +155,7 @@ mod pin_tests {
         assert_eq!(MEMORY_REFLECT, "memory_reflect");
         assert_eq!(MEMORY_REFLECTION_ORIGIN, "memory_reflection_origin");
         assert_eq!(MEMORY_REPLAY, "memory_replay");
+        assert_eq!(MEMORY_RESOLVE, "memory_resolve");
         assert_eq!(MEMORY_ROUTINE_CREATE, "memory_routine_create");
         assert_eq!(MEMORY_ROUTINE_FREEZE, "memory_routine_freeze");
         assert_eq!(MEMORY_ROUTINE_LIST, "memory_routine_list");
@@ -429,7 +430,7 @@ mod d1_6_987_tests {
     /// (`tests/budget_tokens.rs`) and must be re-blessed into the five
     /// `tests/snapshots/tools_list_*.json` profiles.
     const PROPERTY_ADDITIONS: &[(&str, &[&str])] = &[
-        // #2258, #3171/#9554, #10803 — bitemporal validity, v2 write attestation envelope, and recall-consumption cite batch on the write schema.
+        // #2258, #3171/#9554, #10803, #10817, #10835, #10838 — bitemporal validity, v2 write attestation envelope, recall-consumption cite batch, authority_origin, falsifiers, and review_due_at.
         (
             "memory_store",
             &[
@@ -440,8 +441,13 @@ mod d1_6_987_tests {
                 "write_v2",
                 "recall_id",
                 "cited_memory_ids",
+                "authority_origin",
+                "falsifiers",
+                "review_due_at",
             ],
         ),
+        // #10817 — optional parked-note review_due_at upper-bound filter on `memory_list`.
+        ("memory_list", &["review_due_before"]),
         // #3011 — optional signal TTL, wiring `signals.expires_at`.
         ("memory_signal_send", &["ttl_secs"]),
         // #10785 — optional unread filter (`read_at IS NULL`) on `memory_signal_inbox`.
@@ -460,16 +466,22 @@ mod d1_6_987_tests {
         ("memory_archive_purge", &["agent_id", "as_admin"]),
         ("memory_atomise", &["agent_id"]),
         ("memory_check_agent_action", &["kind_inner"]),
+        ("memory_checkpoint_create", &["compaction_snapshot"]),
         ("memory_checkpoint_resolve", &["resolved_at", "signature"]),
         ("memory_delete", &["agent_id"]),
         ("memory_deref", &["agent_id"]),
         ("memory_get", &["agent_id"]),
         ("memory_kg_invalidate", &["agent_id", "cascade"]),
         ("memory_kg_query", &["as_agent"]),
-        // #3171, #10803 — caller binding + recall-consumption cite batch.
+        // #3171, #10803, #10839 — caller binding, recall-consumption cite batch, and opt-in auto_close_superseded.
         (
             "memory_link",
-            &["agent_id", "recall_id", "cited_memory_ids"],
+            &[
+                "agent_id",
+                "recall_id",
+                "cited_memory_ids",
+                "auto_close_superseded",
+            ],
         ),
         ("memory_namespace_clear_standard", &["agent_id"]),
         ("memory_namespace_set_standard", &["agent_id"]),
@@ -477,15 +489,28 @@ mod d1_6_987_tests {
         ("memory_pending_approve", &["agent_id"]),
         ("memory_pending_reject", &["agent_id"]),
         ("memory_promote", &["agent_id"]),
-        ("memory_recall", &["agent_id", "min_score"]),
+        // #3171, #10839 — caller binding, min_score, and retracted_only recall filter.
+        (
+            "memory_recall",
+            &["agent_id", "min_score", "retracted_only"],
+        ),
         ("memory_routine_run", &["id"]),
         ("memory_routine_status", &["id"]),
         ("memory_search", &["source_uri"]),
-        ("memory_session_start", &["agent_id"]),
+        ("memory_session_start", &["agent_id", "restore_anchor_id"]),
         ("memory_skill_get", &["agent_id"]),
         ("memory_skill_promote_from_reflection", &["agent_id"]),
         ("memory_skill_register", &["agent_id"]),
-        ("memory_update", &["agent_id"]),
+        // #3171, #10817, #10835, #10838 — caller binding + authority_origin + falsifiers + review_due_at on update.
+        (
+            "memory_update",
+            &[
+                "agent_id",
+                "authority_origin",
+                "falsifiers",
+                "review_due_at",
+            ],
+        ),
         // #8487 - optional sender idempotency key on memory_notify.
         ("memory_notify", &["idempotency_key"]),
         // #10646 (G-07 / #3806) — optional conservation flag on memory_detect_contradiction.
@@ -514,6 +539,9 @@ mod d1_6_987_tests {
         // #10646 (2026-12-06, G-03b) — memory_corroborate: independent
         // multi-writer / cross-family corroboration gate.
         "memory_corroborate",
+        // #10816 (2026-12-22) — memory_resolve: atomic supersedes link +
+        // loser demote/archive + winner TTL touch.
+        "memory_resolve",
     ];
 
     /// Per-tool `inputSchema.properties` REMOVALS allowed against the
@@ -580,6 +608,8 @@ mod d1_6_987_tests {
         // #3382: restore preserves original_expires_at; it never cleared expiry.
         "memory_archive_restore",
         "memory_calibrate_confidence",
+        // #10842: docs now name the optional compaction_snapshot lossless anchor path.
+        "memory_checkpoint_create",
         // 2026-09-09 (#3380): tombstoned sources retain derived_from links;
         // the former metadata-only provenance claim was false.
         "memory_consolidate",
@@ -646,6 +676,38 @@ mod d1_6_987_tests {
         "memory_quota_status",
         // Returned UNACKED signals only; the description promised the inbox.
         "memory_signal_inbox",
+        // #10843 / v1.1.0 consolidated — tightened wire descriptions to stay
+        // strictly under the 8,450 cl100k_base tools/list token ceiling without
+        // raising the ceiling.
+        "memory_action_add_edge",
+        "memory_action_create",
+        "memory_action_edges",
+        "memory_action_frontier",
+        "memory_action_get",
+        "memory_action_list",
+        "memory_action_next",
+        "memory_action_transition",
+        "memory_agent_register",
+        "memory_checkpoint_create",
+        "memory_checkpoint_query",
+        "memory_checkpoint_resolve",
+        "memory_checkpoint_verify",
+        "memory_consolidate",
+        "memory_dependents_of_invalidated",
+        "memory_expand_query",
+        "memory_get_taxonomy",
+        "memory_kg_invalidate",
+        "memory_kg_query",
+        "memory_kg_timeline",
+        "memory_lease_acquire",
+        "memory_lease_get",
+        "memory_lease_release",
+        "memory_lease_renew",
+        "memory_routine_create",
+        "memory_routine_freeze",
+        "memory_routine_list",
+        "memory_routine_run",
+        "memory_routine_status",
     ];
 
     /// Look up a tool's allowed-diff row, defaulting to "no exception".

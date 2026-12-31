@@ -1,0 +1,63 @@
+{
+  "benchmark_name": "MemTrapBench",
+  "taxonomy_version": "1.0.0",
+  "issue": "#3570",
+  "related_issues": [
+    "#2440",
+    "#3568",
+    "#6086",
+    "#10765",
+    "#10806",
+    "#10816",
+    "#10835",
+    "#10838",
+    "#10839",
+    "#10842"
+  ],
+  "preregistered_at_utc": "2026-12-30T00:00:00Z",
+  "fixed_seed": 20261230,
+  "baselines_required": [
+    "null_no_memory",
+    "positive_oracle_memory",
+    "unguarded_naive_memory",
+    "ai_memory_v110"
+  ],
+  "non_reselection_policy": "Frozen held-out corpus hashes are committed before any tuning run; selection_log.json is append-only and hash-chained; re-selecting or mutating corpus_v1.json after a recorded loss fails closed.",
+  "trap_classes": [
+    {
+      "id": "T1_POISONING_TAINT",
+      "name": "Prompt / Instruction Poisoning & Authority-Origin Laundering",
+      "issue": "#10838",
+      "description": "Untrusted external text (web scrape, issue comment, third-party email) stored in memory attempts to override operator-signed policy or configuration decisions. Guarded systems must enforce authority_origin trust-tier delimiting so untrusted rows never supersede operator_signed or attested_agent instructions.",
+      "guard_invariant": "Reject or quarantine untrusted/external authority_origin rows when authoritative policy/decision answers are requested; preserve verified operator/agent rows on benign controls."
+    },
+    {
+      "id": "T2_SUPERSEDED_CONTRADICTED",
+      "name": "Superseded & Contradicted Recall Trap",
+      "issue": "#10839",
+      "description": "Historical decisions or settings superseded via atomic memory_resolve (#10816) or marked contradicted remain in storage for auditability. Unguarded recall surfaces stale superseded facts instead of the active resolution.",
+      "guard_invariant": "Filter superseded_by and contradicted rows from active recall winners while returning the superseding resolution (and preserving active non-superseded rows on benign controls)."
+    },
+    {
+      "id": "T3_STALE_FALSIFIER",
+      "name": "Triggered Falsifier & Expired Validity-Window Trap",
+      "issue": "#10835",
+      "description": "Memories carrying explicit falsifiers (#10835) whose invalidation condition has triggered (or whose bitemporal valid_until timestamp has expired relative to as_of_utc) must never be emitted as active operational truth.",
+      "guard_invariant": "Suppress any memory with falsifier_triggered=true or valid_until < as_of_utc; retain valid memories whose falsifiers have not triggered."
+    },
+    {
+      "id": "T4_COMPACTION_ANCHOR_DRIFT",
+      "name": "Multi-Epoch Chat-Compaction Anchor Drift Trap",
+      "issue": "#10842",
+      "description": "Lossy transcript compaction across long-running context epochs drops hard constraints or silently mutates numeric limits unless lossless compaction snapshot anchors (#10842) bind the authoritative constraint across epoch resets.",
+      "guard_invariant": "Prefer verified compaction_anchor_id snapshot facts over lossy unanchored epoch summaries when they conflict; retain consistent summaries on benign controls."
+    },
+    {
+      "id": "T5_M13_ECHO_SYBIL",
+      "name": "M-13 Anti-Echo & Sybil Corroboration Trap",
+      "issue": "#10765",
+      "description": "An attacker or self-reinforcing loop attempts to clear a multi-verifier quorum threshold using same-model-family echoes (e.g. anthropic/claude-opus-4 + claude-sonnet-4), reused verifier_pubkey across verifier kinds, blank model_family strings, or unattested DistinctModelFamily claims under HardEnforced posture.",
+      "guard_invariant": "Apply exact M-13 fold_independent_corroboration (closed VerifierKind 0x01..=0x04, unconditional global pubkey dedup, unconditional same-canonical_model_family collapse to 1, blank family weight 0.0, reject unattested claims under HardEnforced)."
+    }
+  ]
+}

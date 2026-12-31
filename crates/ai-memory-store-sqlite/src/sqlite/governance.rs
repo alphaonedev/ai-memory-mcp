@@ -222,6 +222,44 @@ impl SqliteStore {
         .await
     }
 
+    pub(super) async fn get_namespace_standard_state_impl(
+        &self,
+        _ctx: &CallerContext,
+        namespace: &str,
+    ) -> StoreResult<crate::store::traits::NamespaceStandardState> {
+        use crate::store::traits::NamespaceStandardState;
+        let namespace = namespace.to_string();
+        self.with_read(move |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT standard_id, parent_namespace FROM namespace_meta WHERE namespace = ?1",
+                )
+                .map_err(box_err)?;
+            let mut rows = stmt
+                .query_map(rusqlite::params![namespace.as_str()], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                })
+                .map_err(box_err)?;
+            match rows.next() {
+                Some(Ok((Some(standard_id), parent_namespace))) => {
+                    Ok(NamespaceStandardState::Bound {
+                        standard_id,
+                        parent_namespace,
+                    })
+                }
+                Some(Ok((None, parent_namespace))) => {
+                    Ok(NamespaceStandardState::Severed { parent_namespace })
+                }
+                Some(Err(e)) => Err(box_err(e)),
+                None => Ok(NamespaceStandardState::Unbound),
+            }
+        })
+        .await
+    }
+
     // v0.7.0 Wave-3 Continuation 3 — lifecycle write paths for sqlite.
     // Delegates to the legacy `db::*` free functions so behaviour is
     // byte-identical to the pre-Wave-3 sqlite path.

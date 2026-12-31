@@ -475,7 +475,7 @@ impl SqliteStore {
         self.with_write(move |conn| {
             let link = &link;
             let attest_level = attest_level.as_str();
-            db::create_link_inbound(conn, link, attest_level).map_err(box_err)
+            db::create_link_inbound(conn, link, attest_level).map_err(write_funnel_err)
         })
         .await
     }
@@ -902,6 +902,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         store.store(&admin, &mem).await.expect("store");
         assert!(

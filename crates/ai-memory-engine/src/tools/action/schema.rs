@@ -170,7 +170,7 @@ impl McpTool for ActionCreateTool {
         crate::tool_schema::tool_names::MEMORY_ACTION_CREATE
     }
     fn description() -> &'static str {
-        "Create a coordination action (#1709)."
+        "Create coordination action."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): insert a pending coordination action into the action DAG."
@@ -192,7 +192,7 @@ impl McpTool for ActionGetTool {
         crate::tool_schema::tool_names::MEMORY_ACTION_GET
     }
     fn description() -> &'static str {
-        "Fetch a coordination action by id (#1709)."
+        "Get action by id."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): return one coordination action by id, or null when absent."
@@ -214,7 +214,7 @@ impl McpTool for ActionTransitionTool {
         crate::tool_schema::tool_names::MEMORY_ACTION_TRANSITION
     }
     fn description() -> &'static str {
-        "State-guarded transition of a coordination action (#1709)."
+        "Transition action state."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): move an action to a new state if the transition is legal."
@@ -236,7 +236,7 @@ impl McpTool for ActionListTool {
         crate::tool_schema::tool_names::MEMORY_ACTION_LIST
     }
     fn description() -> &'static str {
-        "List coordination actions by namespace/state (#1709)."
+        "List actions by state."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): query the action DAG, filtered by namespace/state, newest-first."
@@ -258,7 +258,7 @@ impl McpTool for ActionAddEdgeTool {
         crate::tool_schema::tool_names::MEMORY_ACTION_ADD_EDGE
     }
     fn description() -> &'static str {
-        "Add a typed DAG edge between two coordination actions (#1709)."
+        "Add action DAG edge."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): insert a typed dependency edge into the action DAG."
@@ -280,7 +280,7 @@ impl McpTool for ActionEdgesTool {
         crate::tool_schema::tool_names::MEMORY_ACTION_EDGES
     }
     fn description() -> &'static str {
-        "List DAG edges for a coordination action (#1709)."
+        "List action DAG edges."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): return every typed edge touching an action."
@@ -302,7 +302,7 @@ impl McpTool for ActionFrontierTool {
         crate::tool_schema::tool_names::MEMORY_ACTION_FRONTIER
     }
     fn description() -> &'static str {
-        "Rank the UNBLOCKED coordination-action frontier (#1709)."
+        "Rank unblocked action frontier."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709 §11.4): the ranked frontier of pending actions whose prerequisites/gates are done and that no active blocker holds. \
@@ -329,7 +329,7 @@ impl McpTool for ActionNextTool {
         crate::tool_schema::tool_names::MEMORY_ACTION_NEXT
     }
     fn description() -> &'static str {
-        "Return the top UNBLOCKED coordination action to do next (#1709)."
+        "Get next unblocked action."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709 §11.4): the single highest-ranked unblocked action; optionally narrowed to the caller's owned/unowned work."
@@ -351,7 +351,7 @@ impl McpTool for LeaseAcquireTool {
         crate::tool_schema::tool_names::MEMORY_LEASE_ACQUIRE
     }
     fn description() -> &'static str {
-        "Acquire a single-holder lease on a coordination action (#1709)."
+        "Acquire action lease."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): take an exclusive, TTL-bounded lease on an action; conflicts if held. \
@@ -375,7 +375,7 @@ impl McpTool for LeaseRenewTool {
         crate::tool_schema::tool_names::MEMORY_LEASE_RENEW
     }
     fn description() -> &'static str {
-        "Heartbeat-renew an owned lease on a coordination action (#1709)."
+        "Renew owned action lease."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): extend a lease's TTL; errors if no lease matches the supplied \
@@ -402,7 +402,7 @@ impl McpTool for LeaseReleaseTool {
         crate::tool_schema::tool_names::MEMORY_LEASE_RELEASE
     }
     fn description() -> &'static str {
-        "Release an owned lease on a coordination action (#1709)."
+        "Release action lease."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): release a lease; reports whether a row was removed. #3361: \
@@ -427,7 +427,7 @@ impl McpTool for LeaseGetTool {
         crate::tool_schema::tool_names::MEMORY_LEASE_GET
     }
     fn description() -> &'static str {
-        "Read the lease on a coordination action (#1709)."
+        "Get action lease."
     }
     fn docs() -> &'static str {
         "Pillar 1 (#1709): return the lease on an action, or null when none is held."

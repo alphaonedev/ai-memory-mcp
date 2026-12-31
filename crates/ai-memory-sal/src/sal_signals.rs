@@ -121,6 +121,17 @@ pub struct CorroborationEntry {
     /// multi-alias Sybils sharing a key remain blocked across rotations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writer_pubkey_sha256: Option<String>,
+    /// #10840 — canonical source URI cited by this corroboration (when any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_uri: Option<String>,
+    /// #10840 — canonical SHA-256 citation/source digest used to deduplicate
+    /// shared-source echo chambers across independent bots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_citation_digest: Option<String>,
+    /// #10840 — `true` when every source URI/citation cited by this writer was
+    /// already cited by the author or a prior corroborator (zero weight added).
+    #[serde(default)]
+    pub duplicate_source: bool,
     pub corroborated_at: String,
 }
 
@@ -148,6 +159,14 @@ pub struct CorroborationRecord {
     /// corroboration record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_version: Option<i64>,
+    /// #10840 — canonical source/citation digests already credited toward this
+    /// memory's corroboration weight (author + corroborators).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distinct_source_digests: Vec<String>,
+    /// #10840 — count of corroborations observed that cited an already-seen
+    /// canonical source URI / citation digest (contributed 0.0 weight).
+    #[serde(default)]
+    pub duplicate_source_corroborations: usize,
 }
 
 /// Typed input to the corroboration state machine and storage funnels.
@@ -826,6 +845,196 @@ pub fn normalize_model_family(raw: &str) -> Option<String> {
 
 pub use crate::models::crdt_merge::corroboration_content_sha256;
 
+/// #10840 — canonicalize a source URI / citation reference so trivial variants
+/// (uppercase scheme/host, default `:80`/`:443`, trailing `/`, `#fragment`,
+/// `utm_*` tracking params, trailing punctuation) hash to the same digest.
+#[must_use]
+pub fn canonicalize_source_uri(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(['<', '(', '[', '"', '\''])
+        .trim_end_matches(['.', ',', ')', ']', '>', ';', '"', '\'']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_frag = trimmed.split('#').next().unwrap_or(trimmed);
+    let (scheme_raw, rest) = without_frag.split_once(':')?;
+    let scheme = scheme_raw.trim().to_ascii_lowercase();
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    if matches!(scheme.as_str(), "http" | "https")
+        && let Some(after_slashes) = rest.strip_prefix("//")
+    {
+        let (authority_raw, path_and_query) = match after_slashes.find(['/', '?']) {
+            Some(idx) => (&after_slashes[..idx], &after_slashes[idx..]),
+            None => (after_slashes, ""),
+        };
+        let authority_lower = authority_raw.to_ascii_lowercase();
+        let authority = if scheme == "https" {
+            authority_lower
+                .strip_suffix(":443")
+                .unwrap_or(&authority_lower)
+        } else {
+            authority_lower
+                .strip_suffix(":80")
+                .unwrap_or(&authority_lower)
+        };
+        if authority.is_empty() {
+            return None;
+        }
+        let (path_raw, query_opt) = match path_and_query.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (path_and_query, None),
+        };
+        let path_trimmed = path_raw.trim_end_matches('/');
+        let path = if path_trimmed.is_empty() {
+            ""
+        } else {
+            path_trimmed
+        };
+        let filtered_query: Option<String> = query_opt.and_then(|q| {
+            let mut pairs: Vec<&str> = q
+                .split('&')
+                .filter(|kv| {
+                    let key = kv.split('=').next().unwrap_or("").to_ascii_lowercase();
+                    !key.is_empty()
+                        && !key.starts_with("utm_")
+                        && !matches!(key.as_str(), "fbclid" | "gclid" | "mc_cid" | "mc_eid")
+                })
+                .collect();
+            if pairs.is_empty() {
+                None
+            } else {
+                pairs.sort_unstable();
+                Some(pairs.join("&"))
+            }
+        });
+        return Some(match filtered_query {
+            Some(q) => format!("{scheme}://{authority}{path}?{q}"),
+            None => format!("{scheme}://{authority}{path}"),
+        });
+    }
+    let norm_rest = rest.trim().trim_end_matches('/');
+    if norm_rest.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}:{norm_rest}"))
+}
+
+/// #10840 — deterministic SHA-256 digest of a canonical source URI or citation.
+#[must_use]
+pub fn source_citation_digest(canonical_uri: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"ai-memory/corroboration-source/v1\0");
+    hasher.update(canonical_uri.as_bytes());
+    format!("sha256:{}", hex::encode(hasher.finalize()))
+}
+
+/// #10840 — extract canonical source URI and deduplicated citation digests from
+/// an optional explicit `source_uri`, optional JSON `citations` array
+/// (`[{uri, hash}]`), and optional free-text `evidence` string containing URLs.
+#[must_use]
+pub fn extract_source_digests(
+    explicit_source_uri: Option<&str>,
+    citations: Option<&[Value]>,
+    evidence: Option<&str>,
+) -> (Option<String>, Vec<String>) {
+    fn push_digest(digests: &mut Vec<String>, d: String) {
+        if !d.is_empty() && !digests.iter().any(|existing| existing == &d) {
+            digests.push(d);
+        }
+    }
+    fn push_uri(primary_uri: &mut Option<String>, digests: &mut Vec<String>, raw: &str) {
+        if let Some(canon) = canonicalize_source_uri(raw) {
+            if primary_uri.is_none() {
+                *primary_uri = Some(canon.clone());
+            }
+            push_digest(digests, source_citation_digest(&canon));
+        }
+    }
+
+    let mut primary_uri: Option<String> = None;
+    let mut digests: Vec<String> = Vec::new();
+
+    if let Some(uri) = explicit_source_uri {
+        push_uri(&mut primary_uri, &mut digests, uri);
+    }
+    if let Some(cits) = citations {
+        for item in cits {
+            if let Some(uri) = item.get("uri").and_then(Value::as_str) {
+                push_uri(&mut primary_uri, &mut digests, uri);
+            }
+            if let Some(hash) = item
+                .get("hash")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                push_digest(
+                    &mut digests,
+                    format!("citation_hash:{}", hash.to_ascii_lowercase()),
+                );
+            }
+        }
+    }
+    if let Some(ev) = evidence {
+        for token in ev.split_whitespace() {
+            let clean = token.trim_start_matches(['<', '(', '[', '"', '\'']);
+            let lower = clean.to_ascii_lowercase();
+            if lower.starts_with("http://")
+                || lower.starts_with("https://")
+                || lower.starts_with("uri:")
+                || lower.starts_with("doc:")
+                || lower.starts_with("doi:")
+                || lower.starts_with("arxiv:")
+            {
+                push_uri(&mut primary_uri, &mut digests, clean);
+            }
+        }
+    }
+    (primary_uri, digests)
+}
+
+/// #10840 — source-URI/citation deduplication inputs passed into
+/// [`CorroborationRecord::apply_with_sources`].
+#[derive(Debug, Default, Clone)]
+pub struct CorroborationSourceContext {
+    /// Canonical primary source URI cited by the corroborator (when any).
+    pub source_uri: Option<String>,
+    /// Canonical source/citation digests cited by the corroborator.
+    pub source_digests: Vec<String>,
+}
+
+/// Merge an optional explicit `source_uri` parameter into `evidence` so MCP and
+/// HTTP callers passing `source_uri` directly participate in source-URI
+/// deduplication without altering the SAL [`CorroborateInput`] wire signature.
+#[must_use]
+pub fn merge_source_uri_into_evidence(
+    evidence: Option<String>,
+    source_uri: Option<&str>,
+) -> Option<String> {
+    let Some(uri) = source_uri.map(str::trim).filter(|s| !s.is_empty()) else {
+        return evidence;
+    };
+    match evidence {
+        Some(ev) if !ev.trim().is_empty() => {
+            if ev.contains(uri) {
+                Some(ev)
+            } else {
+                Some(format!("{ev} {uri}"))
+            }
+        }
+        _ => Some(uri.to_string()),
+    }
+}
+
 /// Deterministic SHA-256 hex digest of a canonical base64 Ed25519 public key
 /// for Sybil / key-reuse corroboration checks (`#10830` `STD2-NHI-P0-1`).
 #[must_use]
@@ -1018,14 +1227,17 @@ impl CorroborationRecord {
         );
         let discount = sanitize_discount(same_model_family_discount);
         let mut distinct_writers = Vec::new();
-        let mut effective_weight = 0.0;
-        if let Some(author) = author_id.map(str::trim).filter(|s| !s.is_empty()) {
-            distinct_writers.push(author.to_string());
-            effective_weight = FULL_CORROBORATION_WEIGHT;
-        }
         let mut distinct_model_families = Vec::new();
+        let mut effective_weight = 0.0;
         if let Some(mf) = author_model_family.and_then(normalize_model_family) {
             distinct_model_families.push(mf);
+        }
+        if let Some(author) = author_id.map(str::trim).filter(|s| !s.is_empty()) {
+            distinct_writers.push(author.to_string());
+            // CV-B1 / M-13: missing author_model_family earns weight 0.0 everywhere.
+            if !distinct_model_families.is_empty() {
+                effective_weight = FULL_CORROBORATION_WEIGHT;
+            }
         }
         Self {
             status: CorroborationStatus::Asserted,
@@ -1038,6 +1250,8 @@ impl CorroborationRecord {
             corroborations: Vec::new(),
             content_sha256: None,
             content_version: None,
+            distinct_source_digests: Vec::new(),
+            duplicate_source_corroborations: 0,
         }
     }
 
@@ -1072,6 +1286,28 @@ impl CorroborationRecord {
         attested_author_model_family: Option<&str>,
         current_content_sha256: Option<&str>,
         has_unresolved_contradictions: bool,
+    ) -> Self {
+        Self::from_metadata_bound_with_sources(
+            metadata,
+            policy,
+            attested_author_model_family,
+            current_content_sha256,
+            has_unresolved_contradictions,
+            &[],
+        )
+    }
+
+    /// Reconstruct a [`CorroborationRecord`] deterministically while seeding
+    /// `distinct_source_digests` with the target memory's own author citations
+    /// / `source_uri` digests (`#10840`).
+    #[must_use]
+    pub fn from_metadata_bound_with_sources(
+        metadata: &Value,
+        policy: ResolvedCorroborationConfig,
+        attested_author_model_family: Option<&str>,
+        current_content_sha256: Option<&str>,
+        has_unresolved_contradictions: bool,
+        author_source_digests: &[String],
     ) -> Self {
         let author = metadata
             .get(crate::META_KEY_AGENT_ID)
@@ -1114,6 +1350,11 @@ impl CorroborationRecord {
             required,
             policy.same_model_family_discount,
         );
+        for d in author_source_digests {
+            if !d.is_empty() && !record.distinct_source_digests.iter().any(|s| s == d) {
+                record.distinct_source_digests.push(d.clone());
+            }
+        }
         record.content_sha256 = current_content_sha256
             .map(str::to_string)
             .or(if content_mismatch { None } else { stored_sha });
@@ -1146,12 +1387,39 @@ impl CorroborationRecord {
                     .model_family
                     .as_deref()
                     .and_then(normalize_model_family);
-                let weight = compute_entry_weight(
-                    &mut record.distinct_model_families,
-                    norm_mf.as_ref(),
-                    entry.operator_endorsed,
-                    discount,
+                // #10840 — replay canonical source-URI deduplication deterministically.
+                let (replayed_uri, mut entry_digests) = extract_source_digests(
+                    entry.source_uri.as_deref(),
+                    None,
+                    entry.evidence.as_deref(),
                 );
+                if let Some(ref stored_digest) = entry.source_citation_digest
+                    && !stored_digest.is_empty()
+                    && !entry_digests.iter().any(|d| d == stored_digest)
+                {
+                    entry_digests.insert(0, stored_digest.clone());
+                }
+                let duplicate_source = !entry_digests.is_empty()
+                    && entry_digests
+                        .iter()
+                        .all(|d| record.distinct_source_digests.iter().any(|seen| seen == d));
+                for d in &entry_digests {
+                    if !record.distinct_source_digests.iter().any(|seen| seen == d) {
+                        record.distinct_source_digests.push(d.clone());
+                    }
+                }
+                let weight = if duplicate_source && !entry.operator_endorsed {
+                    record.duplicate_source_corroborations =
+                        record.duplicate_source_corroborations.saturating_add(1);
+                    0.0
+                } else {
+                    compute_entry_weight(
+                        &mut record.distinct_model_families,
+                        norm_mf.as_ref(),
+                        entry.operator_endorsed,
+                        discount,
+                    )
+                };
                 record.distinct_writers.push(writer.to_string());
                 record.effective_weight = round_weight(record.effective_weight + weight);
                 if entry.operator_endorsed {
@@ -1165,6 +1433,9 @@ impl CorroborationRecord {
                     evidence: entry.evidence,
                     source_memory_id: entry.source_memory_id,
                     writer_pubkey_sha256: entry_pk,
+                    source_uri: entry.source_uri.or(replayed_uri),
+                    source_citation_digest: entry_digests.first().cloned(),
+                    duplicate_source,
                     corroborated_at: entry.corroborated_at,
                 });
             }
@@ -1240,6 +1511,52 @@ impl CorroborationRecord {
         content_sha256: Option<String>,
         content_version: Option<i64>,
     ) -> Result<(CorroborationStatus, CorroborationStatus), CorroborationError> {
+        let (ev_uri, ev_digests) = extract_source_digests(None, None, evidence.as_deref());
+        let src_ctx = CorroborationSourceContext {
+            source_uri: ev_uri,
+            source_digests: ev_digests,
+        };
+        self.apply_with_sources(
+            author_id,
+            extra_author_ids,
+            keys,
+            writer_id,
+            normalized_model_family,
+            evidence,
+            source_memory_id,
+            operator_endorsed,
+            corroborated_at,
+            has_unresolved_contradictions,
+            content_sha256,
+            content_version,
+            &src_ctx,
+        )
+    }
+
+    /// Apply one corroboration attempt with full provenance, shared-pubkey
+    /// Sybil enforcement, contradiction gating, content binding, AND `#10840`
+    /// canonical `source_uri` / citation-digest deduplication.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::apply_with_context`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_with_sources(
+        &mut self,
+        author_id: Option<&str>,
+        extra_author_ids: &[String],
+        keys: CorroborationKeyBindings<'_>,
+        writer_id: &str,
+        normalized_model_family: Option<String>,
+        evidence: Option<String>,
+        source_memory_id: Option<String>,
+        operator_endorsed: bool,
+        corroborated_at: String,
+        has_unresolved_contradictions: bool,
+        content_sha256: Option<String>,
+        content_version: Option<i64>,
+        source_ctx: &CorroborationSourceContext,
+    ) -> Result<(CorroborationStatus, CorroborationStatus), CorroborationError> {
         let trimmed_writer = writer_id.trim();
         if let Some(author) = author_id.map(str::trim).filter(|s| !s.is_empty())
             && author.eq_ignore_ascii_case(trimmed_writer)
@@ -1272,12 +1589,34 @@ impl CorroborationRecord {
 
         let previous_status = self.status;
         let discount = sanitize_discount(self.same_model_family_discount);
-        let weight = compute_entry_weight(
-            &mut self.distinct_model_families,
-            normalized_model_family.as_ref(),
-            operator_endorsed,
-            discount,
-        );
+
+        // #10840 — canonical source-URI / citation deduplication: if every
+        // source cited by this corroborator was already seen on the target
+        // memory or a prior corroboration, contribute 0.0 weight (unless
+        // operator-endorsed) so shared-source echo chambers cannot multiply
+        // corroboration weight across multiple bots.
+        let duplicate_source = !source_ctx.source_digests.is_empty()
+            && source_ctx
+                .source_digests
+                .iter()
+                .all(|d| self.distinct_source_digests.iter().any(|seen| seen == d));
+        for d in &source_ctx.source_digests {
+            if !self.distinct_source_digests.iter().any(|seen| seen == d) {
+                self.distinct_source_digests.push(d.clone());
+            }
+        }
+        let weight = if duplicate_source && !operator_endorsed {
+            self.duplicate_source_corroborations =
+                self.duplicate_source_corroborations.saturating_add(1);
+            0.0
+        } else {
+            compute_entry_weight(
+                &mut self.distinct_model_families,
+                normalized_model_family.as_ref(),
+                operator_endorsed,
+                discount,
+            )
+        };
 
         self.distinct_writers.push(trimmed_writer.to_string());
         self.effective_weight = round_weight(self.effective_weight + weight);
@@ -1298,6 +1637,9 @@ impl CorroborationRecord {
             evidence,
             source_memory_id,
             writer_pubkey_sha256: keys.writer_pubkeys.first().cloned(),
+            source_uri: source_ctx.source_uri.clone(),
+            source_citation_digest: source_ctx.source_digests.first().cloned(),
+            duplicate_source,
             corroborated_at,
         });
 
@@ -1319,7 +1661,7 @@ fn compute_entry_weight(
     distinct_model_families: &mut Vec<String>,
     normalized_model_family: Option<&String>,
     operator_endorsed: bool,
-    discount: f64,
+    _discount: f64,
 ) -> f64 {
     if operator_endorsed {
         if let Some(mf) = normalized_model_family
@@ -1335,16 +1677,16 @@ fn compute_entry_weight(
             .iter()
             .any(|m| m.eq_ignore_ascii_case(mf))
         {
-            discount
+            // CV-B1 / M-13: same model family unconditionally collapses to 1.
+            0.0
         } else {
             distinct_model_families.push(mf.clone());
             FULL_CORROBORATION_WEIGHT
         }
     } else {
-        // #10830 (`STD2-NHI-P0-1`): unattested / absent model_family NEVER
-        // earns full cross-model weight — apply `same_model_family_discount`
-        // so monoculture callers cannot bypass the discount by omitting it.
-        discount
+        // CV-B1 / M-13 & #10830 (`STD2-NHI-P0-1`): missing model_family earns
+        // weight 0.0 everywhere.
+        0.0
     }
 }
 
@@ -1373,9 +1715,15 @@ fn compute_status(
     );
     let required_u32 = u32::try_from(required).unwrap_or(u32::MAX);
     let required_weight = f64::from(required_u32);
+    // #10840 — count only independent-evidence writers (duplicate-source
+    // corroborations contribute 0.0 weight and do not advance promotion).
+    let independent_writers = record
+        .distinct_writers
+        .len()
+        .saturating_sub(record.duplicate_source_corroborations);
 
     if has_unresolved_contradictions {
-        if record.operator_endorsed || record.distinct_writers.len() >= required {
+        if record.operator_endorsed || independent_writers >= required {
             return CorroborationStatus::Corroborated;
         }
         return CorroborationStatus::Asserted;
@@ -1384,13 +1732,13 @@ fn compute_status(
     if record.operator_endorsed {
         return CorroborationStatus::Established;
     }
-    if record.distinct_writers.len() >= required
+    if independent_writers >= required
         && record.distinct_model_families.len() >= MIN_DISTINCT_MODEL_FAMILIES_FOR_ESTABLISHED
         && record.effective_weight + WEIGHT_EPSILON >= required_weight
     {
         return CorroborationStatus::Established;
     }
-    if record.distinct_writers.len() >= required {
+    if independent_writers >= required {
         return CorroborationStatus::Corroborated;
     }
     CorroborationStatus::Asserted
@@ -1422,5 +1770,431 @@ impl From<crate::StoreError> for CorroborationError {
             },
             other => Self::Storage(other.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        AuthorityOrigin, ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn error_codes_display_and_conversions_cover_all_variants() {
+        let cases = [
+            (
+                CorroborationError::SelfCorroboration,
+                corroboration_error_codes::SELF_CORROBORATION,
+                "own memory",
+            ),
+            (
+                CorroborationError::DuplicateCorroboration,
+                corroboration_error_codes::DUPLICATE_CORROBORATION,
+                "already corroborated",
+            ),
+            (
+                CorroborationError::InvalidInput("bad field".into()),
+                corroboration_error_codes::INVALID_INPUT,
+                "bad field",
+            ),
+            (
+                CorroborationError::MemoryNotFound,
+                corroboration_error_codes::MEMORY_NOT_FOUND,
+                "memory not found",
+            ),
+            (
+                CorroborationError::SourceMemoryNotFound,
+                corroboration_error_codes::SOURCE_MEMORY_NOT_FOUND,
+                "source memory not found",
+            ),
+            (
+                CorroborationError::MemoryNotCorroboratable {
+                    state: LifecycleState::Tombstoned,
+                },
+                corroboration_error_codes::MEMORY_NOT_CORROBORATABLE,
+                "cannot be corroborated",
+            ),
+            (
+                CorroborationError::LimitReached,
+                corroboration_error_codes::CORROBORATION_LIMIT_REACHED,
+                "maximum corroboration limit",
+            ),
+            (
+                CorroborationError::RecordStopped {
+                    reason: "halted".into(),
+                },
+                corroboration_error_codes::RECORD_STOPPED,
+                "halted",
+            ),
+            (
+                CorroborationError::Storage("disk full".into()),
+                "corroboration_storage_error",
+                "storage operation failed",
+            ),
+        ];
+        for (err, code, substr) in cases {
+            assert_eq!(err.code(), code);
+            assert!(
+                err.to_string().contains(substr),
+                "display '{}' missing '{substr}'",
+                err
+            );
+        }
+
+        let from_storage = CorroborationError::from(
+            crate::sal_types::storage_error::StorageError::InvalidArgument {
+                reason: "oops".into(),
+            },
+        );
+        assert!(matches!(from_storage, CorroborationError::Storage(_)));
+
+        #[cfg(feature = "sal")]
+        {
+            let from_store = CorroborationError::from(crate::StoreError::NotFound {
+                id: "missing".into(),
+            });
+            assert!(matches!(from_store, CorroborationError::Storage(_)));
+        }
+    }
+
+    #[test]
+    fn env_parsers_uri_canonicalizer_and_citation_extractors() {
+        // Env parser edge cases (pure strings, zero env mutation).
+        assert_eq!(parse_usize_env(Some("   ".into())), None);
+        assert_eq!(parse_usize_env(Some("3".into())), Some(3));
+        assert_eq!(parse_bool_env(Some("  ".into())), None);
+        assert_eq!(parse_bool_env(Some("maybe".into())), None);
+        assert_eq!(parse_bool_env(Some("true".into())), Some(true));
+        assert_eq!(parse_bool_env(Some("false".into())), Some(false));
+        assert_eq!(parse_f64_in_range_env(Some(" ".into()), 0.0, 1.0), None);
+        assert_eq!(parse_i32_in_range_env(Some(" ".into()), 1, 10), None);
+
+        // sanitize_discount and round_weight edge cases.
+        assert!(
+            (sanitize_discount(f64::NAN) - DEFAULT_SAME_MODEL_FAMILY_DISCOUNT).abs() < f64::EPSILON
+        );
+        assert!((round_weight(-1.0) - 0.0).abs() < f64::EPSILON);
+        assert!((round_weight(f64::INFINITY) - 0.0).abs() < f64::EPSILON);
+
+        // canonicalize_source_uri covers empty, invalid scheme, http :80, empty authority,
+        // root path, tracking-param stripping + sorted query, and non-http schemes.
+        assert_eq!(canonicalize_source_uri("   "), None);
+        assert_eq!(canonicalize_source_uri("bad!scheme://example.com"), None);
+        assert_eq!(canonicalize_source_uri("https:///only-path"), None);
+        assert_eq!(
+            canonicalize_source_uri("http://Example.COM:80"),
+            Some("http://example.com".to_string())
+        );
+        assert_eq!(
+            canonicalize_source_uri("http://example.com:80/?b=2&utm_source=x&fbclid=y&a=1#frag"),
+            Some("http://example.com?a=1&b=2".to_string())
+        );
+        assert_eq!(
+            canonicalize_source_uri("doi:10.1000/xyz123/"),
+            Some("doi:10.1000/xyz123".to_string())
+        );
+        assert_eq!(canonicalize_source_uri("doi:   "), None);
+
+        // extract_source_digests with citations array containing uri and hash.
+        let cits = vec![
+            json!({"uri": "https://docs.example/spec?utm_medium=bot&v=1", "hash": "ABCD1234"}),
+            json!({"uri": "doi:10.1000/xyz123"}),
+        ];
+        let (primary, digests) = extract_source_digests(None, Some(&cits), None);
+        assert_eq!(primary.as_deref(), Some("https://docs.example/spec?v=1"));
+        assert!(digests.iter().any(|d| d == "citation_hash:abcd1234"));
+        assert!(digests.len() >= 3);
+
+        // merge_source_uri_into_evidence: absent, already present, appended.
+        assert_eq!(
+            merge_source_uri_into_evidence(
+                Some("checked https://a.example".into()),
+                Some("https://a.example")
+            ),
+            Some("checked https://a.example".to_string())
+        );
+        assert_eq!(
+            merge_source_uri_into_evidence(Some("checked".into()), Some("https://a.example")),
+            Some("checked https://a.example".to_string())
+        );
+        assert_eq!(
+            merge_source_uri_into_evidence(None, Some("https://a.example")),
+            Some("https://a.example".to_string())
+        );
+    }
+
+    #[test]
+    fn validate_corroborate_input_rejects_all_invalid_shapes() {
+        let valid = CorroborateInput {
+            memory_id: "mem-100".to_string(),
+            writer_id: "ai:bob".to_string(),
+            model_family: Some("claude".to_string()),
+            evidence: Some("verified".to_string()),
+            source_memory_id: Some("mem-200".to_string()),
+            operator_endorsed: false,
+        };
+        assert!(validate_corroborate_input(&valid).is_ok());
+
+        // Invalid memory_id
+        let mut bad_id = valid.clone();
+        bad_id.memory_id = String::new();
+        assert!(matches!(
+            validate_corroborate_input(&bad_id),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Empty writer_id
+        let mut empty_writer = valid.clone();
+        empty_writer.writer_id = "   ".to_string();
+        assert!(matches!(
+            validate_corroborate_input(&empty_writer),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Invalid writer_id shape
+        let mut bad_writer = valid.clone();
+        bad_writer.writer_id = "bad\nwriter".to_string();
+        assert!(matches!(
+            validate_corroborate_input(&bad_writer),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Oversized evidence
+        let mut big_ev = valid.clone();
+        big_ev.evidence = Some("e".repeat(MAX_EVIDENCE_BYTES + 1));
+        assert!(matches!(
+            validate_corroborate_input(&big_ev),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Empty source_memory_id
+        let mut empty_src = valid.clone();
+        empty_src.source_memory_id = Some("  ".to_string());
+        assert!(matches!(
+            validate_corroborate_input(&empty_src),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Invalid source_memory_id
+        let mut bad_src = valid.clone();
+        bad_src.source_memory_id = Some("bad\nsrc".to_string());
+        assert!(matches!(
+            validate_corroborate_input(&bad_src),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Self-referencing source_memory_id
+        let mut self_src = valid;
+        self_src.source_memory_id = Some("mem-100".to_string());
+        assert!(matches!(
+            validate_corroborate_input(&self_src),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn metadata_reset_replay_pubkey_dedup_limit_and_operator_endorse() {
+        // Non-object target metadata with gate disabled strips/normalizes cleanly.
+        let disabled = ResolvedCorroborationConfig::default();
+        let mut non_obj = json!("forged");
+        assert!(!reset_corroboration_metadata_for_mutation(
+            &json!({}),
+            &mut non_obj,
+            disabled,
+            "sha-1".to_string(),
+            Some(2),
+        ));
+
+        let mut incoming_forged = json!({"corroboration": {"status": "corroborated"}});
+        assert!(reset_corroboration_metadata_for_mutation(
+            &json!({}),
+            &mut incoming_forged,
+            disabled,
+            "sha-1".to_string(),
+            Some(2),
+        ));
+        assert!(incoming_forged.get(CORROBORATION_METADATA_KEY).is_none());
+
+        let enabled = ResolvedCorroborationConfig {
+            require_corroboration: 2,
+            ..ResolvedCorroborationConfig::default()
+        };
+        let mut non_obj_enabled = json!("bad");
+        assert!(reset_corroboration_metadata_for_mutation(
+            &json!({}),
+            &mut non_obj_enabled,
+            enabled,
+            "sha-2".to_string(),
+            Some(3),
+        ));
+        assert!(non_obj_enabled.get(CORROBORATION_METADATA_KEY).is_some());
+
+        // collect_corroboration_author_identities with consolidated_from_agents array
+        let authors = collect_corroboration_author_identities(&json!({
+            "agent_id": "ai:a",
+            "consolidated_from_agents": ["ai:b", "ai:a", 123]
+        }));
+        assert_eq!(authors, vec!["ai:a".to_string(), "ai:b".to_string()]);
+
+        // corroboration_status_for_memory detects content sha mismatch -> Asserted
+        let mem = Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            authority_origin: AuthorityOrigin::AgentInference,
+            falsifiers: Vec::new(),
+            id: "m-1".to_string(),
+            tier: Tier::Mid,
+            namespace: "ns".to_string(),
+            title: "t".to_string(),
+            content: "changed".to_string(),
+            tags: Vec::new(),
+            priority: 5,
+            confidence: 0.8,
+            source: "agent".to_string(),
+            access_count: 0,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: json!({
+                "corroboration": {
+                    "status": "corroborated",
+                    "content_sha256": "stale-digest"
+                }
+            }),
+            reflection_depth: 0,
+            memory_kind: MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: LifecycleState::Open,
+        };
+        assert_eq!(
+            corroboration_status_for_memory(&mem),
+            Some(CorroborationStatus::Asserted)
+        );
+
+        // from_metadata_bound_with_sources replays author_source_digests, duplicate pubkey skip,
+        // stored source_citation_digest, and operator_endorsed new model family.
+        let meta = json!({
+            "agent_id": "ai:author",
+            "corroboration": {
+                "status": "asserted",
+                "distinct_writers": ["ai:author"],
+                "distinct_model_families": ["claude"],
+                "required_corroboration": 2,
+                "effective_weight": 1.0,
+                "same_model_family_discount": 0.5,
+                "operator_endorsed": false,
+                "corroborations": [
+                    {
+                        "writer_id": "ai:w1",
+                        "model_family": "gemini",
+                        "weight": 1.0,
+                        "operator_endorsed": true,
+                        "writer_pubkey_sha256": "pk-hash-1",
+                        "source_citation_digest": "custom-digest-1",
+                        "corroborated_at": "2026-01-01T00:00:00Z"
+                    },
+                    {
+                        "writer_id": "ai:w2-sybil",
+                        "model_family": "gpt",
+                        "weight": 1.0,
+                        "operator_endorsed": false,
+                        "writer_pubkey_sha256": "pk-hash-1",
+                        "corroborated_at": "2026-01-01T00:01:00Z"
+                    }
+                ]
+            }
+        });
+        let mut rec = CorroborationRecord::from_metadata_bound_with_sources(
+            &meta,
+            enabled,
+            Some("claude"),
+            None,
+            false,
+            &["author-digest-1".to_string()],
+        );
+        assert_eq!(rec.corroborations.len(), 1);
+        assert!(rec.distinct_model_families.iter().any(|m| m == "gemini"));
+        assert!(
+            rec.distinct_source_digests
+                .iter()
+                .any(|d| d == "author-digest-1")
+        );
+        assert!(
+            rec.distinct_source_digests
+                .iter()
+                .any(|d| d == "custom-digest-1")
+        );
+
+        // Persisted prior pubkey match returns DuplicateCorroboration.
+        let writer_pks = vec!["pk-hash-1".to_string()];
+        let err = rec
+            .apply_with_sources(
+                Some("ai:author"),
+                &[],
+                CorroborationKeyBindings {
+                    writer_pubkeys: &writer_pks,
+                    author_pubkeys: &[],
+                    prior_writer_pubkeys: &[],
+                },
+                "ai:w3",
+                Some("gpt".to_string()),
+                None,
+                None,
+                false,
+                "2026-01-01T00:02:00Z".to_string(),
+                false,
+                None,
+                None,
+                &CorroborationSourceContext::default(),
+            )
+            .expect_err("persisted pubkey reuse rejected");
+        assert_eq!(err, CorroborationError::DuplicateCorroboration);
+
+        // Filling up to MAX_CORROBORATION_ENTRIES triggers LimitReached.
+        while rec.corroborations.len() < MAX_CORROBORATION_ENTRIES {
+            rec.corroborations.push(CorroborationEntry {
+                writer_id: format!("ai:filler-{}", rec.corroborations.len()),
+                model_family: None,
+                weight: 0.0,
+                operator_endorsed: false,
+                evidence: None,
+                source_memory_id: None,
+                writer_pubkey_sha256: None,
+                source_uri: None,
+                source_citation_digest: None,
+                duplicate_source: false,
+                corroborated_at: "2026-01-01T00:03:00Z".to_string(),
+            });
+        }
+        let err = rec
+            .apply_with_sources(
+                Some("ai:author"),
+                &[],
+                CorroborationKeyBindings::default(),
+                "ai:overflow",
+                Some("gpt".to_string()),
+                None,
+                None,
+                false,
+                "2026-01-01T00:04:00Z".to_string(),
+                false,
+                None,
+                None,
+                &CorroborationSourceContext::default(),
+            )
+            .expect_err("limit reached");
+        assert_eq!(err, CorroborationError::LimitReached);
     }
 }

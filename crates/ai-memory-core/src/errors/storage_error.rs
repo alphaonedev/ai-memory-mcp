@@ -8,7 +8,9 @@
 //! edges. Zero `rusqlite`/`sqlx` dependencies; re-exported verbatim by
 //! `crate::store::sal_types`, `crate::storage::error`, and `crate::storage`.
 
-pub use crate::models::vocab::{LINK_CYCLE_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX};
+pub use crate::models::vocab::{
+    LINK_CYCLE_ERR_PREFIX, LINK_FORWARD_TIMESTAMP_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX,
+};
 
 /// Identifies which end of a link a missing-memory refusal refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,13 @@ pub enum StorageError {
         source_id: String,
         target_id: String,
     },
+    /// Pass-0 lineage-DAG forward-timestamp refusal (`older -> newer`) carrying
+    /// the actual provenance relation name (#10843).
+    LinkForwardTimestamp {
+        source_id: String,
+        target_id: String,
+        relation: String,
+    },
     /// Approver-on-behalf laundering refused (S5-H4).
     ApproverLaundering {
         pending_id: String,
@@ -61,6 +70,9 @@ pub enum StorageError {
     UniqueConflict { reason: String },
     /// Restore-from-archive would overwrite an active-table row.
     ArchiveRestoreCollision { id: String },
+    /// Restore-from-archive collided with a still-live active row whose archived
+    /// entry is an `in_place_edit` undo snapshot (#10843).
+    ArchiveRestoreInPlaceEditCollision { id: String },
     /// Archive supersede transaction did not affect the expected row.
     ArchiveSupersedeFailed { archived_id: String },
     /// SQLCipher build started without a passphrase.
@@ -113,6 +125,15 @@ impl std::fmt::Display for StorageError {
                 "{LINK_CYCLE_ERR_PREFIX}: \
                  {source_id} --reflects_on--> {target_id} would close a cycle",
             ),
+            Self::LinkForwardTimestamp {
+                source_id,
+                target_id,
+                relation,
+            } => write!(
+                f,
+                "{LINK_FORWARD_TIMESTAMP_ERR_PREFIX}: \
+                 {source_id} --{relation}--> {target_id} points from an older memory to a newer memory",
+            ),
             Self::ApproverLaundering {
                 pending_id,
                 claimed,
@@ -134,6 +155,12 @@ impl std::fmt::Display for StorageError {
             Self::ArchiveRestoreCollision { id } => write!(
                 f,
                 "cannot restore: memory {id} already exists in active table (would overwrite)",
+            ),
+            Self::ArchiveRestoreInPlaceEditCollision { id } => write!(
+                f,
+                "cannot restore: memory {id} already exists in active table \
+                 (archive_reason='in_place_edit'); use undo_in_place_edit \
+                 (`ai-memory undo-edit {id}`) or memory_update instead",
             ),
             Self::ArchiveSupersedeFailed { archived_id } => {
                 write!(f, "supersede archive failed for {archived_id}")
@@ -184,12 +211,14 @@ impl StorageError {
             }
             Self::LinkPermissionDenied { .. } => crate::errors::error_codes::LINK_PERMISSION_DENIED,
             Self::LinkReflectionCycle { .. } => crate::errors::error_codes::LINK_REFLECTION_CYCLE,
+            Self::LinkForwardTimestamp { .. } => crate::errors::error_codes::LINK_FORWARD_TIMESTAMP,
             Self::ApproverLaundering { .. } => crate::errors::error_codes::APPROVER_LAUNDERING,
             Self::PendingReplayAdmissionDenied { .. } => {
                 crate::errors::error_codes::GOVERNANCE_REFUSED
             }
             Self::UniqueConflict { .. } => crate::errors::error_codes::UNIQUE_CONFLICT,
-            Self::ArchiveRestoreCollision { .. } => {
+            Self::ArchiveRestoreCollision { .. }
+            | Self::ArchiveRestoreInPlaceEditCollision { .. } => {
                 crate::errors::error_codes::ARCHIVE_RESTORE_COLLISION
             }
             Self::ArchiveSupersedeFailed { .. } => {

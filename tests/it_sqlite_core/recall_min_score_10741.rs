@@ -762,6 +762,7 @@ fn cli_recall_min_score_drops_filler_and_rejects_negative() {
         format: "json".to_string(),
         session_id: None,
         min_score: None,
+        retracted_only: false,
     };
 
     let mut out_buf = Vec::new();

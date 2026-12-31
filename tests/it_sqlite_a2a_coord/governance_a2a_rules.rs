@@ -87,6 +87,7 @@ fn rule_authored_at_peer_a_replicated_to_peer_b_enforces_at_b() {
             enabled: true,
             signature: None,
             attest_level: "operator_signed".into(),
+            pinned: false,
         },
         &signing,
     );
@@ -139,6 +140,7 @@ fn disabled_rule_at_peer_b_does_not_enforce_even_if_enabled_at_a() {
             enabled: true,
             signature: None,
             attest_level: "operator_signed".into(),
+            pinned: false,
         },
         &signing,
     );
@@ -193,6 +195,7 @@ fn replication_preserves_signature_for_audit_chain() {
             enabled: true,
             signature: Some(sig.clone()),
             attest_level: "operator_signed".into(),
+            pinned: false,
         },
     )
     .unwrap();

@@ -161,7 +161,7 @@ spec already carried. They are recorded here as first-class threats
 with the substrate's current posture against each:
 
 - **M2 — complexity tax / core-profile ceiling.** A large advertised
-  surface (106 MCP tools at `--profile full`) is itself an
+  surface (107 MCP tools at `--profile full`) is itself an
   attack-surface and audit-cost risk. Posture: the DEFAULT profile is
   `core` (7 tools) — the full surface is opt-in per deployment, new
   tools default off, and the core profile is held minimal as GA
@@ -213,7 +213,7 @@ The posture floor comes from the DECLARED shape — `[deployment] shape`
 (#3714; `ai-memory config show` renders the derivation table, and
 `production` / `federated` / `hive` pin `asi-hard` as a floor). What #3700
 adds is the detector that keeps that declaration honest
-([`src/config/shape/detector.rs`](../src/config/shape/detector.rs)): the machinery
+([`src/config/shape/detector.rs`](../crates/ai-memory-security/src/config/shape/detector.rs)): the machinery
 that stops one agent's wrong conclusion from becoming a swarm's shared
 truth must not sit OFF on a node whose configuration is plainly a fleet
 while its declaration still says `singleton`.
@@ -306,7 +306,7 @@ PostgreSQL DSN. The listener needs no preparation: see the next subsection.
 #### Zero-config first boot (#3709 item 1) — SINGLETON shape only
 
 TLS is required; on a **singleton** (no fleet signal per
-[`src/config/shape/detector.rs`](../src/config/shape/detector.rs)) the flags are
+[`src/config/shape/detector.rs`](../crates/ai-memory-security/src/config/shape/detector.rs)) the flags are
 optional. A singleton `serve` with no `--tls-cert`/`--tls-key` generates an
 installation-local CA and a server certificate
 ([`src/tls_bootstrap.rs`](../src/tls_bootstrap.rs)) under
@@ -834,6 +834,12 @@ For compliance-grade audit, also:
   events whose targets sit outside `ai_memory`, except `error` events from those two floor targets.
 - Enable Prometheus `/metrics` and scrape the full counter set.
 - Retain `archive` memories (don't `archive purge`).
+
+## Post-Quantum Cryptography (`#10521` Phases 1 & 2)
+
+- **In transit:** Unified `aws-lc-rs` rustls `CryptoProvider` factory with named fail-closed profiles (`[tls].profile` / `AI_MEMORY_TLS_PROFILE`: `interop` default offering `X25519MLKEM768` first; `cnsa2` opt-in enforcing TLS 1.3 ONLY + `MLKEM1024` ONLY + `TLS_AES_256_GCM_SHA384` ONLY + `sha384:` certificate pins; `classical` opt-in).
+- **At rest:** Post-quantum **Envelope v3 (`0x06`)** (`ML-KEM-1024 -> HKDF-SHA-384 -> AES-256-GCM`, per-record DEK with `(version=3, suite_id, agent_id, memory_id)` AAD binding, `reseal_v2_to_v3`, `KemKeyStore` trait boundary, and SHA-384 backup manifest digests). Crypto-erase (`0x04`) covers `CRYPTO_ERASABLE_ENVELOPE_VERSIONS` (`0x03`, `0x05`, and `0x06`).
+- **Claims discipline (rule C45):** Ed25519 remains the operational signature suite; ML-DSA-87 signatures, re-anchor runtime, and CBOM ship in Phases 3 & 4, and X.509 ML-DSA certificate verification awaits upstream `rustls`. See [`docs/security/post-quantum-cryptography.md`](security/post-quantum-cryptography.md).
 
 ## Responsible disclosure
 

@@ -77,7 +77,7 @@ UNROUTED_FILES = {
     'scripts/bench/wake_latency.py': 29,
     'scripts/cert_gate_evidence.py': 5,
     'scripts/check-build-script-vetting.py': 19,
-    'scripts/check-claude-md-size.py': 106,
+    'scripts/check-claude-md-size.py': 96,
     'scripts/check-cloud-init-serve-flags.py': 17,
     'scripts/check-comment-quorum-503.py': 10,
     'scripts/check-dependency-floors.py': 20,
@@ -197,7 +197,7 @@ UNROUTED_FILES = {
     'scripts/wake_hub_publish_root_3971.py': 9,
 }
 MAX_UNROUTED_FILES = 124
-MAX_UNROUTED_SITES = 1391
+MAX_UNROUTED_SITES = 1381
 # (file, enclosing function or "<module>") -> why the site may write to fd 1/2 without the emitters
 EXEMPT_SITES = {
     ('scripts/ci/check_pr_body_ids.py', '_print_message'): (1, 'checked raw write (#8275 output-boundary contract: blocking fd, complete write, failed stream closed); the text is wa.neutral_lines(...) first'),

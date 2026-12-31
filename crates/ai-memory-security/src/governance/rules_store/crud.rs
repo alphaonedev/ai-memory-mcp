@@ -3,10 +3,30 @@
 
 //! Typed SQLite CRUD and signed atomic mutation helpers for `governance_rules`.
 
-use super::signing::canonical_bytes_for_signing;
-use super::types::{ATTEST_OPERATOR_SIGNED, OPERATOR_SIGNED_ATTEST_LEVEL, Rule};
+use super::signing::{canonical_bytes_for_signing, rule_is_operator_verified};
+use super::types::{
+    ATTEST_OPERATOR_SIGNED, OPERATOR_SIGNED_ATTEST_LEVEL, PINNED_RULES_HARD_CAP, Rule,
+};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
+
+fn table_has_pinned_column(conn: &Connection) -> bool {
+    let Ok(mut stmt) = conn.prepare("PRAGMA table_info(governance_rules)") else {
+        return false;
+    };
+    let Ok(mut rows) = stmt.query([]) else {
+        return false;
+    };
+    while let Ok(Some(row)) = rows.next() {
+        if row
+            .get::<_, String>(1)
+            .is_ok_and(|name| name == crate::models::field_names::PINNED)
+        {
+            return true;
+        }
+    }
+    false
+}
 
 /// Insert a fresh rule. Returns an error if `id` already exists —
 /// callers that want upsert semantics should call [`get`] first.
@@ -17,26 +37,56 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// table CHECK constraint (one of `refuse`/`warn`/`log`); a bad
 /// value here will surface as a constraint error.
 pub fn insert(conn: &Connection, rule: &Rule) -> Result<()> {
-    conn.execute(
-        "INSERT INTO governance_rules (
-             id, kind, matcher, severity, reason, namespace,
-             created_by, created_at, enabled, signature, attest_level
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
-            rule.id,
-            rule.kind,
-            rule.matcher,
-            rule.severity,
-            rule.reason,
-            rule.namespace,
-            rule.created_by,
-            rule.created_at,
-            i64::from(rule.enabled),
-            rule.signature,
-            rule.attest_level,
-        ],
-    )
-    .with_context(|| format!("rules_store::insert: id={}", rule.id))?;
+    if table_has_pinned_column(conn) {
+        conn.execute(
+            "INSERT INTO governance_rules (
+                 id, kind, matcher, severity, reason, namespace,
+                 created_by, created_at, enabled, signature, attest_level, pinned
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                rule.id,
+                rule.kind,
+                rule.matcher,
+                rule.severity,
+                rule.reason,
+                rule.namespace,
+                rule.created_by,
+                rule.created_at,
+                i64::from(rule.enabled),
+                rule.signature,
+                rule.attest_level,
+                i64::from(rule.pinned),
+            ],
+        )
+        .with_context(|| format!("rules_store::insert: id={}", rule.id))?;
+    } else {
+        if rule.pinned {
+            anyhow::bail!(
+                "rules_store::insert: cannot persist pinned rule '{}' on pre-v110 schema without `pinned` column",
+                rule.id
+            );
+        }
+        conn.execute(
+            "INSERT INTO governance_rules (
+                 id, kind, matcher, severity, reason, namespace,
+                 created_by, created_at, enabled, signature, attest_level
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                rule.id,
+                rule.kind,
+                rule.matcher,
+                rule.severity,
+                rule.reason,
+                rule.namespace,
+                rule.created_by,
+                rule.created_at,
+                i64::from(rule.enabled),
+                rule.signature,
+                rule.attest_level,
+            ],
+        )
+        .with_context(|| format!("rules_store::insert: id={}", rule.id))?;
+    }
     Ok(())
 }
 
@@ -49,14 +99,17 @@ pub fn insert(conn: &Connection, rule: &Rule) -> Result<()> {
 /// deserialize — the engine treats unknown severities as `Log`
 /// (defensive), so the returned row is consumable.
 pub fn get(conn: &Connection, id: &str) -> Result<Option<Rule>> {
+    let sql = if table_has_pinned_column(conn) {
+        "SELECT id, kind, matcher, severity, reason, namespace,
+                created_by, created_at, enabled, signature, attest_level, pinned
+         FROM governance_rules WHERE id = ?1"
+    } else {
+        "SELECT id, kind, matcher, severity, reason, namespace,
+                created_by, created_at, enabled, signature, attest_level
+         FROM governance_rules WHERE id = ?1"
+    };
     let row = conn
-        .query_row(
-            "SELECT id, kind, matcher, severity, reason, namespace,
-                    created_by, created_at, enabled, signature, attest_level
-             FROM governance_rules WHERE id = ?1",
-            params![id],
-            row_to_rule,
-        )
+        .query_row(sql, params![id], row_to_rule)
         .optional()
         .with_context(|| format!("rules_store::get: id={id}"))?;
     Ok(row)
@@ -69,13 +122,16 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<Rule>> {
 ///
 /// Propagates SQLite errors.
 pub fn list(conn: &Connection) -> Result<Vec<Rule>> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, kind, matcher, severity, reason, namespace,
-                    created_by, created_at, enabled, signature, attest_level
-             FROM governance_rules ORDER BY id ASC",
-        )
-        .context("rules_store::list: prepare")?;
+    let sql = if table_has_pinned_column(conn) {
+        "SELECT id, kind, matcher, severity, reason, namespace,
+                created_by, created_at, enabled, signature, attest_level, pinned
+         FROM governance_rules ORDER BY id ASC"
+    } else {
+        "SELECT id, kind, matcher, severity, reason, namespace,
+                created_by, created_at, enabled, signature, attest_level
+         FROM governance_rules ORDER BY id ASC"
+    };
+    let mut stmt = conn.prepare(sql).context("rules_store::list: prepare")?;
     let rows = stmt
         .query_map([], row_to_rule)
         .context("rules_store::list: query_map")?;
@@ -84,6 +140,85 @@ pub fn list(conn: &Connection) -> Result<Vec<Rule>> {
         out.push(r.context("rules_store::list: row")?);
     }
     Ok(out)
+}
+
+/// v1.1.0 (#10837) — unconditionally fetch ALL enabled pinned rules whose
+/// `namespace` is `"*"` or in `namespaces`, ordered deterministically by
+/// `id ASC` (zero semantic ranking, zero top-K cutoff).
+///
+/// Returns an empty `Vec` on pre-v110 databases where `governance_rules` or
+/// its `pinned` column does not yet exist.
+///
+/// # Errors
+/// Propagates unexpected SQLite errors.
+pub fn list_pinned_for_namespaces(conn: &Connection, namespaces: &[String]) -> Result<Vec<Rule>> {
+    if !table_has_pinned_column(conn) {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, kind, matcher, severity, reason, namespace,
+                    created_by, created_at, enabled, signature, attest_level, pinned
+             FROM governance_rules
+             WHERE enabled = 1 AND pinned = 1
+             ORDER BY id ASC",
+        )
+        .context("rules_store::list_pinned_for_namespaces: prepare")?;
+    let rows = stmt
+        .query_map([], row_to_rule)
+        .context("rules_store::list_pinned_for_namespaces: query_map")?;
+    let mut out = Vec::new();
+    for r in rows {
+        let rule = r.context("rules_store::list_pinned_for_namespaces: row")?;
+        if rule.namespace.is_empty()
+            || rule.namespace == "*"
+            || namespaces.iter().any(|ns| ns == &rule.namespace)
+        {
+            out.push(rule);
+        }
+    }
+    Ok(out)
+}
+
+/// v1.1.0 (#10837) — format unconditionally fetched pinned rules for
+/// `memory_session_start`, enforcing [`PINNED_RULES_HARD_CAP`] and surfacing
+/// strict fail-closed `operator_verified` status on every entry.
+#[must_use]
+pub fn format_pinned_rules_for_session_start(
+    rules: &[Rule],
+    operator_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+) -> (Vec<serde_json::Value>, bool, Option<String>) {
+    let total = rules.len();
+    let truncated = total > PINNED_RULES_HARD_CAP;
+    let warning = if truncated {
+        let msg = format!(
+            "pinned_rules exceeded hard safety cap of {PINNED_RULES_HARD_CAP} ({total} active); truncated to first {PINNED_RULES_HARD_CAP} by id"
+        );
+        tracing::warn!(total, cap = PINNED_RULES_HARD_CAP, "{msg}");
+        Some(msg)
+    } else {
+        None
+    };
+    let rendered = rules
+        .iter()
+        .take(PINNED_RULES_HARD_CAP)
+        .map(|r| {
+            let verified = rule_is_operator_verified(r, operator_pubkey);
+            serde_json::json!({
+                "id": r.id,
+                "kind": r.kind,
+                "matcher": r.matcher,
+                "severity": r.severity,
+                "reason": r.reason,
+                "namespace": r.namespace,
+                (crate::models::field_names::CREATED_BY): r.created_by,
+                (crate::models::field_names::ATTEST_LEVEL): r.attest_level,
+                (crate::models::field_names::PINNED): true,
+                (crate::models::field_names::OPERATOR_VERIFIED): verified,
+            })
+        })
+        .collect();
+    (rendered, truncated, warning)
 }
 
 /// v0.7.0 SEC-2 (Cluster D, issue #767) — count of `enabled = 1`
@@ -434,5 +569,6 @@ pub(super) fn row_to_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<Rule> {
         enabled: row.get::<_, i64>(8)? != 0,
         signature: row.get(9)?,
         attest_level: row.get(10)?,
+        pinned: row.get::<_, i64>(11).unwrap_or(0) != 0,
     })
 }

@@ -778,6 +778,32 @@ pub(super) async fn count_embeddings_at_risk_on(conn: &mut sqlx::PgConnection) -
         })
 }
 
+/// #8259 — read the PostgreSQL corpus's declared `memories.embedding`
+/// dimension together with the count of stored (live + archived) non-NULL
+/// vectors on a single pooled connection.
+///
+/// Returns `(None, 0)` when `memories.embedding` does not yet exist (an
+/// unbootstrapped database) so `ai-memory doctor` does not fail on a fresh
+/// target before `schema-init`.
+///
+/// # Errors
+///
+/// Returns [`StoreError::BackendUnavailable`] if the catalog or count query
+/// fails, or [`StoreError::InvalidInput`] if the live + archived count
+/// overflows `i64`.
+pub async fn probe_embedding_dim_corpus(pool: &sqlx::PgPool) -> StoreResult<(Option<i32>, i64)> {
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| to_store_err("acquire connection to probe embedding dim corpus", e))?;
+    let stored = current_embedding_dim_on(&mut conn).await?;
+    let Some(dim) = stored else {
+        return Ok((None, 0));
+    };
+    let at_risk = count_embeddings_at_risk_on(&mut conn).await?;
+    Ok((Some(dim), at_risk))
+}
+
 /// v0.7.0 M4 — default connection-level `statement_timeout` (seconds)
 /// applied to every postgres connection in the pool. 30s bounds the
 /// outer envelope of any single query so a pathological `pg_sleep(60)`,

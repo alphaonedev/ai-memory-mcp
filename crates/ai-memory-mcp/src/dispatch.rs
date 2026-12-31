@@ -22,6 +22,9 @@ use crate::toon::WireFormat;
 
 use super::atomise;
 use super::audit_bridge::{audit_emit_for_mcp_dispatch, observe_capture_nag};
+use super::dispatch_v110::{
+    lookup_v110_surface_dispatch, v110_surface_is_read_only, v110_surface_profile_allows,
+};
 use super::dispatch_wrappers::{ToolDispatchCtx, lookup_dispatch};
 use super::ingest_multistep;
 use super::jsonrpc;
@@ -260,7 +263,7 @@ pub(super) fn handle_request(
             // `profile_hint_in_errors` McpConfig field (default
             // `false`); operators flip it on for single-tenant dev
             // posture where every caller sees the full surface anyway.
-            if !profile.loads(tool_name) {
+            if !profile.loads(tool_name) && !v110_surface_profile_allows(profile, tool_name) {
                 let hint_enabled = mcp_config.is_some_and(|c| c.profile_hint_in_errors);
                 let hint = if hint_enabled {
                     let owning_family = crate::profile::Family::for_tool(tool_name);
@@ -404,7 +407,7 @@ pub(super) fn handle_request(
             // record-stop is engaged; read-only tools stay live under normal
             // record-stop (`freeze_reads == false`) and fail closed when
             // `freeze_reads == true`.
-            if mcp_tool_is_read_only(tool_name) {
+            if mcp_tool_is_read_only(tool_name) || v110_surface_is_read_only(tool_name) {
                 if let Err(e) = crate::storage::record_stop::gate_read_conn(conn) {
                     tracing::warn!(code = e.code(), detail = %e, "record-stop read-freeze gate refused an MCP read tool call");
                     return err_response(
@@ -423,7 +426,9 @@ pub(super) fn handle_request(
                     crate::storage::record_stop::caller_message(&e),
                 );
             }
-            let Some(dispatch) = lookup_dispatch(tool_name) else {
+            let Some(dispatch) =
+                lookup_dispatch(tool_name).or_else(|| lookup_v110_surface_dispatch(tool_name))
+            else {
                 // Ultrareview #349: unknown tool is a JSON-RPC 2.0
                 // "method not found" condition — return -32601, not
                 // an ok_response with `isError: true`. Clients that

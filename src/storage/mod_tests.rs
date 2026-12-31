@@ -76,6 +76,8 @@ pub(super) fn make_memory(title: &str, ns: &str, tier: Tier, priority: i32) -> M
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

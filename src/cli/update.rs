@@ -45,6 +45,9 @@ pub struct UpdateArgs {
     /// Expiry timestamp (RFC3339), or empty string to clear
     #[arg(long)]
     pub expires_at: Option<String>,
+    /// v1.1.0 #10817 — RFC 3339 parked-note review trigger timestamp (empty string clears).
+    #[arg(long)]
+    pub review_due_at: Option<String>,
     /// v0.7.0 F2.4 (#1428) — JSON metadata object. REPLACES the existing
     /// `metadata` blob, but PRESERVES the immutable provenance keys
     /// (`agent_id` / `derived_from` / `consolidated_from_agents`) and the
@@ -69,6 +72,13 @@ pub struct UpdateArgs {
     /// Unset (legacy CLI behaviour) skips the gate.
     #[arg(long)]
     pub expected_version: Option<i64>,
+    /// v1.1.0 (`#10838`) — optional authority origin update (fail-closed
+    /// against non-operator taint laundering or `operator_directive` escalation).
+    #[arg(long = "authority-origin", value_name = "ORIGIN")]
+    pub authority_origin: Option<String>,
+    /// v1.1.0 (`#10835`) — replacement JSON array of structured falsifiers.
+    #[arg(long = "falsifiers", value_name = "JSON")]
+    pub falsifiers: Option<String>,
 }
 
 /// `update` handler.
@@ -181,7 +191,7 @@ pub fn run(
     }
     // v0.7.0 F2.4 (#1428) — validate the new metadata / source_uri /
     // expected_version flags before issuing the update.
-    let metadata_patch: Option<serde_json::Value> = match args.metadata.as_deref() {
+    let mut metadata_patch: Option<serde_json::Value> = match args.metadata.as_deref() {
         None => None,
         Some(s) => {
             let v: serde_json::Value = serde_json::from_str(s)
@@ -205,15 +215,61 @@ pub fn run(
             ))
         }
     };
+    if let Some(ref raw_due) = args.review_due_at {
+        let mut target_meta = if let Some(m) = metadata_patch.take() {
+            m
+        } else {
+            db::get(&conn, &resolved_id)?.map_or_else(|| serde_json::json!({}), |m| m.metadata)
+        };
+        if raw_due.trim().is_empty() {
+            if let Some(obj) = target_meta.as_object_mut() {
+                obj.remove(crate::models::review_due::META_REVIEW_DUE_AT);
+            }
+            crate::models::review_due::clear_review_notified(&mut target_meta);
+        } else {
+            let canon = crate::models::review_due::validate_review_due_at(raw_due)
+                .map_err(|e| anyhow::anyhow!("invalid --review-due-at: {e}"))?;
+            if let Some(obj) = target_meta.as_object_mut() {
+                obj.insert(
+                    crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                    serde_json::Value::String(canon),
+                );
+            }
+        }
+        metadata_patch = Some(target_meta);
+    }
     if let Some(ref s) = args.source_uri {
         validate::validate_source_uri(s)
             .map_err(|e| anyhow::anyhow!("invalid --source-uri: {e}"))?;
     }
-    // Route through `db::update_with_expected_version` so the #884
-    // optimistic-concurrency gate is reachable from CLI when the
-    // operator passes `--expected-version`. Legacy behaviour (no
-    // expected_version) preserved by passing `None`.
-    let (found, content_changed) = db::update_with_expected_version(
+    let authority_origin_patch = match args.authority_origin.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            crate::models::AuthorityOrigin::parse_str(raw.trim()).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "invalid --authority-origin '{raw}': expected one of operator_directive, \
+                     verified_evidence, agent_inference, peer_agent, external_untrusted"
+                )
+            })?,
+        ),
+    };
+    let falsifiers_patch: Option<Vec<crate::models::Falsifier>> = match args.falsifiers.as_deref() {
+        None => None,
+        Some(raw) => {
+            let parsed: Vec<crate::models::Falsifier> = serde_json::from_str(raw)
+                .map_err(|e| anyhow::anyhow!("invalid --falsifiers JSON: {e}"))?;
+            validate::validate_falsifiers(&parsed)
+                .map_err(|e| anyhow::anyhow!("invalid --falsifiers: {e}"))?;
+            Some(parsed)
+        }
+    };
+    let is_operator = crate::identity::resolve_read_visibility_caller()
+        .as_deref()
+        .is_some_and(crate::identity::is_admin_agent);
+    // Route through `db::update_with_continuity_fields` so `#884` optimistic
+    // concurrency AND v1.1.0 `#10835`/`#10838` falsifiers/authority_origin
+    // patches are reachable from CLI.
+    let (found, content_changed) = db::update_with_continuity_fields(
         &conn,
         &resolved_id,
         args.title.as_deref(),
@@ -229,6 +285,9 @@ pub fn run(
         expected_version,
         // v1.0.0 #1834 — opt-in valid_until patch (valid_from immutable).
         args.valid_until.as_deref(),
+        authority_origin_patch,
+        falsifiers_patch.as_deref(),
+        is_operator,
     )?;
     if !found {
         writeln!(out.stderr, "{}", crate::errors::msg::not_found(&args.id))?;

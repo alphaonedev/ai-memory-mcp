@@ -7,7 +7,7 @@
 use chrono::{DateTime, Utc};
 use sqlx::Row;
 
-use super::{PostgresStore, seal_content_for_insert, to_store_err};
+use super::{PostgresStore, seal_content_for_insert, serialize_err, to_store_err};
 use ai_memory_core::models::embedding_contract::{decode_embedding_blob, encode_embedding_blob};
 use ai_memory_core::models::{Tier, field_names};
 use ai_memory_sal::sal_portability::dto_pure::ArchivedMemoryRow;
@@ -235,11 +235,11 @@ pub(super) async fn import_archived_pg(
                 source_span, confidence_source, confidence_signals,
                 confidence_decayed_at, mentioned_entity_id, version,
                 lifecycle_state, encrypted_envelope, kind_provenance,
-                valid_from, valid_until, cid
+                valid_from, valid_until, cid, authority_origin, falsifiers, review_due_at
             ) VALUES (
                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
                 $18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,
-                $33,$34,$35,$36,$37,$38,$39,$40,$41,$42
+                $33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45
             ) ON CONFLICT (id) DO NOTHING",
         )
         .bind(&mem.id)
@@ -284,6 +284,15 @@ pub(super) async fn import_archived_pg(
         .bind(&mem.valid_from)
         .bind(&mem.valid_until)
         .bind(&mem.cid)
+        .bind(mem.authority_origin.as_str())
+        .bind(
+            serde_json::to_string(&mem.falsifiers).map_err(|e| StoreError::IntegrityFailed {
+                detail: serialize_err(field_names::FALSIFIERS, e),
+            })?,
+        )
+        .bind(ai_memory_core::models::review_due::read_review_due_at(
+            &mem.metadata,
+        ))
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err(&format!("import archived memory {}", mem.id), e))?;
@@ -309,5 +318,184 @@ pub(super) async fn import_archived_pg(
     tx.commit()
         .await
         .map_err(|e| to_store_err("commit import_archived tx", e))?;
+    Ok(ArchiveImportOutcome { written, skipped })
+}
+
+/// `#10392` / `#10639` — Read one deterministic page of PostgreSQL
+/// `archived_memory_links` ordered by `(archived_at ASC, source_id ASC,
+/// target_id ASC, relation ASC)`.
+pub(super) async fn export_archived_links_page_pg(
+    store: &PostgresStore,
+    namespace: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> StoreResult<Vec<ai_memory_sal::ArchivedMemoryLinkRow>> {
+    let limit_i = i64::try_from(limit).unwrap_or(i64::MAX);
+    let offset_i = i64::try_from(offset).unwrap_or(i64::MAX);
+
+    let rows = if let Some(ns) = namespace {
+        sqlx::query(
+            "SELECT aml.source_id, aml.target_id, aml.relation, aml.created_at, \
+                    aml.valid_from, aml.valid_until, aml.observed_by, aml.signature, \
+                    aml.attest_level, aml.archived_at, aml.source_cid, aml.target_cid \
+             FROM archived_memory_links aml \
+             WHERE EXISTS ( \
+                 SELECT 1 FROM archived_memories am \
+                 WHERE (am.id = aml.source_id OR am.id = aml.target_id) AND am.namespace = $1 \
+             ) OR EXISTS ( \
+                 SELECT 1 FROM memories m \
+                 WHERE (m.id = aml.source_id OR m.id = aml.target_id) AND m.namespace = $1 \
+             ) \
+             ORDER BY aml.archived_at ASC, aml.source_id ASC, aml.target_id ASC, aml.relation ASC \
+             LIMIT $2 OFFSET $3",
+        )
+        .bind(ns)
+        .bind(limit_i)
+        .bind(offset_i)
+        .fetch_all(&store.pool)
+        .await
+        .map_err(|e| to_store_err("export_archived_links_page (filtered)", e))?
+    } else {
+        sqlx::query(
+            "SELECT source_id, target_id, relation, created_at, \
+                    valid_from, valid_until, observed_by, signature, \
+                    attest_level, archived_at, source_cid, target_cid \
+             FROM archived_memory_links \
+             ORDER BY archived_at ASC, source_id ASC, target_id ASC, relation ASC \
+             LIMIT $1 OFFSET $2",
+        )
+        .bind(limit_i)
+        .bind(offset_i)
+        .fetch_all(&store.pool)
+        .await
+        .map_err(|e| to_store_err("export_archived_links_page", e))?
+    };
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let created_at: DateTime<Utc> = row
+            .try_get(field_names::CREATED_AT)
+            .map_err(|e| to_store_err("export_archived_links created_at", e))?;
+        let valid_from: Option<DateTime<Utc>> = row
+            .try_get(field_names::VALID_FROM)
+            .map_err(|e| to_store_err("export_archived_links valid_from", e))?;
+        let valid_until: Option<DateTime<Utc>> = row
+            .try_get(field_names::VALID_UNTIL)
+            .map_err(|e| to_store_err("export_archived_links valid_until", e))?;
+        let archived_at: DateTime<Utc> = row
+            .try_get(field_names::ARCHIVED_AT)
+            .map_err(|e| to_store_err("export_archived_links archived_at", e))?;
+        out.push(ai_memory_sal::ArchivedMemoryLinkRow {
+            source_id: row
+                .try_get("source_id")
+                .map_err(|e| to_store_err("export_archived_links source_id", e))?,
+            target_id: row
+                .try_get("target_id")
+                .map_err(|e| to_store_err("export_archived_links target_id", e))?,
+            relation: row
+                .try_get("relation")
+                .map_err(|e| to_store_err("export_archived_links relation", e))?,
+            created_at: created_at.to_rfc3339(),
+            valid_from: valid_from.map(|dt| dt.to_rfc3339()),
+            valid_until: valid_until.map(|dt| dt.to_rfc3339()),
+            observed_by: row
+                .try_get(field_names::OBSERVED_BY)
+                .map_err(|e| to_store_err("export_archived_links observed_by", e))?,
+            signature: row
+                .try_get("signature")
+                .map_err(|e| to_store_err("export_archived_links signature", e))?,
+            attest_level: row
+                .try_get(field_names::ATTEST_LEVEL)
+                .map_err(|e| to_store_err("export_archived_links attest_level", e))?,
+            archived_at: ai_memory_core::validate::render_canonical_utc(archived_at),
+            source_cid: row
+                .try_get(field_names::SOURCE_CID)
+                .map_err(|e| to_store_err("export_archived_links source_cid", e))?,
+            target_cid: row
+                .try_get(field_names::TARGET_CID)
+                .map_err(|e| to_store_err("export_archived_links target_cid", e))?,
+        });
+    }
+    Ok(out)
+}
+
+/// `#10392` / `#10639` — Idempotently insert a batch of `ArchivedMemoryLinkRow`
+/// into PostgreSQL `archived_memory_links` with row attestation (`#10040`).
+pub(super) async fn import_archived_links_pg(
+    store: &PostgresStore,
+    rows: &[ai_memory_sal::ArchivedMemoryLinkRow],
+) -> StoreResult<ArchiveImportOutcome> {
+    store.gate_record_stop().await?;
+    if rows.is_empty() {
+        return Ok(ArchiveImportOutcome::default());
+    }
+    let mut tx = store
+        .pool
+        .begin()
+        .await
+        .map_err(|e| to_store_err("begin import_archived_links tx", e))?;
+    let pg_ra_rt = store.row_attest_runtime();
+    if pg_ra_rt.is_some() {
+        PostgresStore::mark_tx_row_attest_armed(&mut tx).await?;
+    }
+    let mut written = 0usize;
+    let mut skipped = 0usize;
+    for row in rows {
+        let key_desc = format!("{}->{}:{}", row.source_id, row.target_id, row.relation);
+        let created_at = parse_rfc3339_utc(field_names::CREATED_AT, &key_desc, &row.created_at)?;
+        let valid_from = parse_opt_rfc3339_utc(
+            field_names::VALID_FROM,
+            &key_desc,
+            row.valid_from.as_deref(),
+        )?;
+        let valid_until = parse_opt_rfc3339_utc(
+            field_names::VALID_UNTIL,
+            &key_desc,
+            row.valid_until.as_deref(),
+        )?;
+        let archived_at = parse_rfc3339_utc(field_names::ARCHIVED_AT, &key_desc, &row.archived_at)?;
+        let res = sqlx::query(
+            "INSERT INTO archived_memory_links ( \
+                source_id, target_id, relation, created_at, \
+                valid_from, valid_until, observed_by, signature, \
+                attest_level, archived_at, source_cid, target_cid \
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+            ON CONFLICT (source_id, target_id, relation) DO NOTHING",
+        )
+        .bind(&row.source_id)
+        .bind(&row.target_id)
+        .bind(&row.relation)
+        .bind(created_at)
+        .bind(valid_from)
+        .bind(valid_until)
+        .bind(&row.observed_by)
+        .bind(&row.signature)
+        .bind(&row.attest_level)
+        .bind(archived_at)
+        .bind(&row.source_cid)
+        .bind(&row.target_cid)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| to_store_err(&format!("import archived link {key_desc}"), e))?;
+        let affected = usize::try_from(res.rows_affected()).unwrap_or(0);
+        if affected == 0 {
+            skipped += 1;
+        } else {
+            if let Some(ref rt) = pg_ra_rt {
+                super::row_attest_pg_helpers::attest_pg_text_pk_after_in_tx(
+                    rt,
+                    &mut tx,
+                    super::row_attest_pg_helpers::TABLE_ARCHIVED_MEMORY_LINKS,
+                    None,
+                    &[&row.source_id, &row.target_id, &row.relation],
+                )
+                .await?;
+            }
+            written += affected;
+        }
+    }
+    tx.commit()
+        .await
+        .map_err(|e| to_store_err("commit import_archived_links tx", e))?;
     Ok(ArchiveImportOutcome { written, skipped })
 }

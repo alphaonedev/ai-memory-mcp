@@ -3,14 +3,15 @@
 
 //! MCP `memory_recall` handler and namespace-chain helpers.
 
+#[path = "recall_continuity.rs"]
+mod recall_continuity;
+
 use crate::embeddings::Embed;
 use crate::hnsw::VectorSearchIndex;
 use crate::models::{
     CandidateCounts, ConfidenceTier, Memory, MemoryKind, RecallMeta, RecallTelemetry,
     SemanticWithheld, field_names,
 };
-use crate::observations;
-use crate::param_names;
 use crate::reranker::BatchedReranker;
 use crate::tool_schema::McpTool;
 use crate::{db, validate};
@@ -285,94 +286,10 @@ use super::recall_decorate::{VALIDITY_AS_OF_BUCKET_SECS, provenance_tier, schedu
 #[cfg(test)]
 use crate::models::AttestLevel;
 
-/// v0.7.0 Gap 3 (#886) — record one `recall_observations` row per
-/// returned candidate under `recall_id`. The `retriever` label is
-/// stamped uniformly across the batch ("hybrid+rerank", "hybrid",
-/// "keyword") to match the corresponding response `mode`. Best-
-/// effort: a SQL error logs at warn level and continues, since the
-/// recall response is already minted by the time this runs.
-fn record_recall_observations(
-    conn: &rusqlite::Connection,
-    recall_id: &str,
-    memories_json: &[Value],
-    retriever: &str,
-    agent_id: Option<&str>,
-    namespace: Option<&str>,
-) {
-    if !observations::table_exists(conn) {
-        return;
-    }
-    let mut candidates: Vec<observations::Candidate<'_>> = Vec::with_capacity(memories_json.len());
-    let mut id_holders: Vec<&str> = Vec::with_capacity(memories_json.len());
-    for (idx, m) in memories_json.iter().enumerate() {
-        if let Some(id) = m.get(param_names::ID).and_then(Value::as_str) {
-            id_holders.push(id);
-            let score = m.get("score").and_then(Value::as_f64).unwrap_or(0.0);
-            #[allow(clippy::cast_possible_wrap)]
-            let rank = (idx + 1) as i64;
-            candidates.push(observations::Candidate {
-                // QUAL-4 (med/low review batch) — load-bearing `.expect()`
-                // with a reason string. The push at line 572 above is the
-                // immediate predecessor; `id_holders.last()` cannot be
-                // `None` here. The annotation pins the local invariant so
-                // a future refactor that breaks the push-then-read pairing
-                // surfaces a named panic instead of a bare unwrap.
-                memory_id: id_holders
-                    .last()
-                    .copied()
-                    .expect("just pushed id_holders above"),
-                retriever,
-                rank,
-                score,
-            });
-        }
-    }
-    // #10646 G-06 (#3930) — normalize any non-attributed / anonymous MCP
-    // caller sentinel to `None` so unbound stdio loops cannot mint distinct
-    // reader identities in `recall_observations`.
-    let attributed_agent = agent_id.filter(|id| observations::is_attributed_reader(Some(id)));
-    if let Err(e) = observations::record_recall_with_identity(
-        conn,
-        recall_id,
-        &candidates,
-        attributed_agent,
-        namespace,
-    ) {
-        tracing::warn!(
-            target: "observations",
-            recall_id = %recall_id,
-            "record_recall failed (non-fatal): {e}"
-        );
-    }
-}
-
-/// v0.8.0 #1709 §2.5 T3 (A2) — make the `confidence_tier` recall filter
-/// NON-SILENT. When a caller requests a tier filter and the recall comes
-/// back with `count:0`, the bare count cannot distinguish "no memory at
-/// all matched the query" from "candidates matched but every one was
-/// below the requested tier bar". This helper surfaces that distinction
-/// in the response `meta`:
-///
-/// - `confidence_filtered_out`: how many candidates the tier filter
-///   dropped at this path's filter site (BEFORE − AFTER).
-/// - `had_filtered_candidates`: `confidence_filtered_out > 0`.
-///
-/// Centralizing the two field-name string literals here keeps them at a
-/// single production site (the hardcoded-literal ratchet treats a
-/// ≥10-char literal repeated across ≥3 sites as a magic value); all three
-/// recall resp-build branches call this one function. Only invoked when
-/// the caller actually requested a tier filter — unfiltered recalls get
-/// no new meta keys (zero noise). Decoration only: `meta` is never a
-/// ranking key, so determinism is unaffected.
-fn insert_confidence_filter_meta(resp: &mut Value, filtered_out: usize) {
-    let meta = resp
-        .as_object_mut()
-        .expect("recall response is always a JSON object")
-        .entry("meta".to_string())
-        .or_insert_with(|| json!({}));
-    meta["confidence_filtered_out"] = json!(filtered_out);
-    meta["had_filtered_candidates"] = json!(filtered_out > 0);
-}
+use recall_continuity::{
+    insert_confidence_filter_meta, maybe_fold_recall_accesses_opportunistic,
+    record_recall_observations,
+};
 
 /// #967 — JSON-bag entry kept as a thin wrapper around
 /// [`handle_recall_dto`]. The pre-#967 surface continues to accept the
@@ -826,6 +743,72 @@ pub fn handle_recall_dto(
         }
     };
 
+    // #10839 — single-query batched correction/contradiction attachment +
+    // strictly additive `recall_coverage` blind-spot envelope.
+    let effective_limit = limit.min(50);
+    let finalize_corrections_and_coverage =
+        |memories: &mut [Value],
+         total_candidates: usize,
+         fetched_pre_filter: usize,
+         budget_dropped: usize,
+         post_filter_dropped: usize| {
+            recall_continuity::finalize_corrections_and_coverage(
+                conn,
+                memories,
+                caller,
+                requested_namespace,
+                as_agent,
+                effective_limit,
+                budget_tokens,
+                total_candidates,
+                fetched_pre_filter,
+                budget_dropped,
+                post_filter_dropped,
+            )
+        };
+
+    // #10839 — opt-in query over retracted/superseded claims for a topic/namespace.
+    if req.retracted_only.unwrap_or(false) {
+        let ret = recall_continuity::run_retracted_only_recall(
+            conn,
+            context,
+            namespace,
+            requested_namespace,
+            effective_limit,
+            tags,
+            since,
+            until,
+            as_agent,
+            caller,
+            has_citations_filter,
+            source_uri_prefix.as_deref(),
+            kinds_filter.as_deref(),
+            confidence_tier_filter,
+            session_id.as_deref(),
+            session_tracker,
+            req.min_score,
+            verbose_provenance,
+            budget_tokens,
+        )?;
+        let mut resp = json!({
+            "recall_id": recall_id,
+            "memories": ret.memories,
+            "count": ret.memories.len(),
+            "mode": crate::models::RECALL_MODE_RETRACTED_ONLY,
+            (field_names::RECALL_COVERAGE): ret.coverage,
+        });
+        attach_meta(
+            &mut resp,
+            crate::models::RECALL_MODE_RETRACTED_ONLY,
+            &RecallTelemetry::default(),
+        );
+        if confidence_tier_filter.is_some() {
+            insert_confidence_filter_meta(&mut resp, ret.confidence_filtered_out);
+        }
+        super::namespace_standard::inject_namespace_standard(conn, namespace, caller, &mut resp);
+        return Ok(resp);
+    }
+
     // Use hybrid recall if embedder is available
     if let Some(emb) = embedder {
         // v1.0.0 #2577 — bounded funnel (cache -> wall-clock budget ->
@@ -864,7 +847,7 @@ pub fn handle_recall_dto(
                     context,
                     &query_emb,
                     namespace,
-                    limit.min(50),
+                    effective_limit,
                     tags,
                     since,
                     until,
@@ -889,7 +872,15 @@ pub fn handle_recall_dto(
                     // v1.0.0 #1834 — claim-bitemporal AS-OF instant.
                     valid_at,
                 )
-                .map_err(|e| crate::error_text::mcp_foreign_err("handle_recall_dto", e))?;
+                .map_err(|e| {
+                    crate::error_text::mcp_foreign_err(recall_continuity::HANDLE_RECALL_DTO_SITE, e)
+                })?;
+                // Apply visibility BEFORE counting coverage candidates so
+                // cross-tenant invisible rows never leak via `omitted`.
+                let results = apply_visibility_filter(results);
+                let fetched_visible = results.len();
+                let budget_dropped = outcome.memories_dropped;
+                let total_candidates = fetched_visible.saturating_add(budget_dropped);
                 let results = crate::models::recall_filters::apply_form4_recall_filters(
                     results,
                     has_citations_filter,
@@ -906,7 +897,6 @@ pub fn handle_recall_dto(
                     let ce_before = ce_reranked.len();
                     let ce_reranked = apply_confidence_tier_filter(ce_reranked);
                     let confidence_filtered_out = ce_before - ce_reranked.len();
-                    let ce_reranked = apply_visibility_filter(ce_reranked);
                     // v0.7.0 (#518) + v1.0.1 (#10741) — boost, apply min_score,
                     // then record only surviving rows into the session ring.
                     let ce_reranked = crate::reranker::apply_session_recency_boost_with_min_score(
@@ -915,7 +905,15 @@ pub fn handle_recall_dto(
                         session_tracker,
                         req.min_score,
                     );
-                    let memories = scored_memories(ce_reranked, conn);
+                    let post_filter_dropped = fetched_visible.saturating_sub(ce_reranked.len());
+                    let mut memories = scored_memories(ce_reranked, conn);
+                    let coverage = finalize_corrections_and_coverage(
+                        &mut memories,
+                        total_candidates,
+                        fetched_visible,
+                        budget_dropped,
+                        post_filter_dropped,
+                    );
                     record_recall_observations(
                         conn,
                         &recall_id,
@@ -924,11 +922,13 @@ pub fn handle_recall_dto(
                         caller,
                         namespace,
                     );
+                    maybe_fold_recall_accesses_opportunistic(conn, resolved_ttl);
                     let mut resp = json!({
                         "recall_id": recall_id,
                         "memories": memories,
                         "count": memories.len(),
                         "mode": crate::models::RECALL_MODE_HYBRID_RERANK,
+                        (field_names::RECALL_COVERAGE): coverage,
                     });
                     decorate_budget(&mut resp, &outcome);
                     attach_meta(&mut resp, "hybrid", &telemetry);
@@ -946,7 +946,6 @@ pub fn handle_recall_dto(
                 let confidence_before = results.len();
                 let results = apply_confidence_tier_filter(results);
                 let confidence_filtered_out = confidence_before - results.len();
-                let results = apply_visibility_filter(results);
                 // v0.7.0 (#518) + v1.0.1 (#10741) — boost, apply min_score,
                 // then record only surviving rows into the session ring.
                 let results = crate::reranker::apply_session_recency_boost_with_min_score(
@@ -955,7 +954,15 @@ pub fn handle_recall_dto(
                     session_tracker,
                     req.min_score,
                 );
-                let memories = scored_memories(results, conn);
+                let post_filter_dropped = fetched_visible.saturating_sub(results.len());
+                let mut memories = scored_memories(results, conn);
+                let coverage = finalize_corrections_and_coverage(
+                    &mut memories,
+                    total_candidates,
+                    fetched_visible,
+                    budget_dropped,
+                    post_filter_dropped,
+                );
                 record_recall_observations(
                     conn,
                     &recall_id,
@@ -964,11 +971,13 @@ pub fn handle_recall_dto(
                     caller,
                     namespace,
                 );
+                maybe_fold_recall_accesses_opportunistic(conn, resolved_ttl);
                 let mut resp = json!({
                     "recall_id": recall_id,
                     "memories": memories,
                     "count": memories.len(),
                     "mode": crate::models::RECALL_MODE_HYBRID,
+                    (field_names::RECALL_COVERAGE): coverage,
                 });
                 decorate_budget(&mut resp, &outcome);
                 // NB: `meta.recall_mode` is a DELIBERATELY separate telemetry
@@ -1004,7 +1013,7 @@ pub fn handle_recall_dto(
         conn,
         context,
         namespace,
-        limit.min(50),
+        effective_limit,
         tags,
         since,
         until,
@@ -1019,7 +1028,13 @@ pub fn handle_recall_dto(
         caller,
         valid_at,
     )
-    .map_err(|e| crate::error_text::mcp_foreign_err("handle_recall_dto", e))?;
+    .map_err(|e| {
+        crate::error_text::mcp_foreign_err(recall_continuity::HANDLE_RECALL_DTO_SITE, e)
+    })?;
+    let results = apply_visibility_filter(results);
+    let fetched_visible = results.len();
+    let budget_dropped = outcome.memories_dropped;
+    let total_candidates = fetched_visible.saturating_add(budget_dropped);
     let results = crate::models::recall_filters::apply_form4_recall_filters(
         results,
         has_citations_filter,
@@ -1030,7 +1045,6 @@ pub fn handle_recall_dto(
     let confidence_before = results.len();
     let results = apply_confidence_tier_filter(results);
     let confidence_filtered_out = confidence_before - results.len();
-    let results = apply_visibility_filter(results);
     // v0.7.0 (#518) + v1.0.1 (#10741) — boost, apply min_score, then record
     // only surviving rows into the session ring on keyword-only fallback.
     let results = crate::reranker::apply_session_recency_boost_with_min_score(
@@ -1039,7 +1053,15 @@ pub fn handle_recall_dto(
         session_tracker,
         req.min_score,
     );
-    let memories = scored_memories(results, conn);
+    let post_filter_dropped = fetched_visible.saturating_sub(results.len());
+    let mut memories = scored_memories(results, conn);
+    let coverage = finalize_corrections_and_coverage(
+        &mut memories,
+        total_candidates,
+        fetched_visible,
+        budget_dropped,
+        post_filter_dropped,
+    );
     record_recall_observations(
         conn,
         &recall_id,
@@ -1048,11 +1070,13 @@ pub fn handle_recall_dto(
         caller,
         namespace,
     );
+    maybe_fold_recall_accesses_opportunistic(conn, resolved_ttl);
     let mut resp = json!({
         "recall_id": recall_id,
         "memories": memories,
         "count": memories.len(),
         "mode": crate::models::RECALL_MODE_KEYWORD,
+        (field_names::RECALL_COVERAGE): coverage,
     });
     decorate_budget(&mut resp, &outcome);
     // `keyword_only` is the separate telemetry-lane label — left literal (#1839).

@@ -440,3 +440,256 @@ pub mod cap {
             .unwrap_or(0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct DummySink(Vec<FederationPushDlqRow>);
+
+    #[async_trait::async_trait]
+    impl FederationDlqSink for DummySink {
+        async fn enqueue_push_failure(
+            &self,
+            _: &str,
+            _: &str,
+            _: &serde_json::Value,
+            _: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn take_pending_dlq_rows(
+            &self,
+            _: usize,
+        ) -> Result<Vec<FederationPushDlqRow>, String> {
+            Ok(self.0.clone())
+        }
+        async fn mark_dlq_row_replayed(&self, id: i64, expected: i32) -> Result<bool, String> {
+            Ok(id == 1 && expected == 0)
+        }
+        async fn bump_dlq_attempt(&self, _: i64, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn quarantine_dlq_row(&self, _: i64, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn pending_dlq_count(&self) -> Result<i64, String> {
+            Ok(0)
+        }
+        async fn note_dlq_throttled(&self, _: i64, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn reset_throttled_quarantine(&self) -> Result<u64, String> {
+            Ok(0)
+        }
+        async fn redrive_out_of_scope_quarantine(&self, _: &str) -> Result<u64, String> {
+            Ok(0)
+        }
+        async fn expand_erasure_sentinel(
+            &self,
+            _: i64,
+            _: i32,
+            _: &str,
+            _: &[String],
+            _: &serde_json::Value,
+            _: &str,
+        ) -> Result<SentinelExpansion, String> {
+            Ok(SentinelExpansion::Contended)
+        }
+        async fn erasure_delete_superseded_by_restore(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<bool, String> {
+            Ok(false)
+        }
+        async fn erased_memory_ids(&self, _: &[String]) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn block_on_ready<F: std::future::Future>(fut: F) -> F::Output {
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let mut fut = std::pin::pin!(fut);
+        match fut.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(v) => v,
+            std::task::Poll::Pending => panic!("DummySink future was unexpectedly Pending"),
+        }
+    }
+
+    #[test]
+    fn federation_dlq_pure_helpers_and_defaults_cov() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-30T12:00:00Z")
+            .expect("now")
+            .with_timezone(&chrono::Utc);
+        assert!(restore_supersedes(
+            "2026-12-30T12:00:00Z",
+            "2026-12-30T11:00:00Z"
+        ));
+        assert!(!restore_supersedes(
+            "2026-12-30T10:00:00Z",
+            "2026-12-30T11:00:00Z"
+        ));
+        assert!(restore_supersedes("not-a-ts", "2026-12-30T11:00:00Z"));
+
+        assert!(restore_supersedes_with_epoch(
+            "2026-12-30T11:00:00Z",
+            "2026-12-30T10:00:00Z",
+            Some("2026-12-30T11:30:00Z"),
+            Some("2026-12-30T10:30:00Z"),
+            now
+        ));
+        assert!(!restore_supersedes_with_epoch(
+            "2026-12-30T11:00:00Z",
+            "2026-12-30T10:00:00Z",
+            Some("bad-ts"),
+            None,
+            now
+        ));
+        assert!(!restore_supersedes_with_epoch(
+            "2026-12-30T11:00:00Z",
+            "2026-12-30T10:00:00Z",
+            Some("2026-12-30T15:00:00Z"),
+            None,
+            now
+        ));
+        assert!(!restore_supersedes_with_epoch(
+            "2026-12-30T11:00:00Z",
+            "2026-12-30T10:00:00Z",
+            None,
+            Some("2026-12-30T10:30:00Z"),
+            now
+        ));
+        assert!(!restore_supersedes_with_epoch(
+            "2026-12-30T15:00:00Z",
+            "2026-12-30T10:00:00Z",
+            None,
+            None,
+            now
+        ));
+        assert!(restore_supersedes_with_epoch(
+            "2026-12-30T11:00:00Z",
+            "2026-12-30T10:00:00Z",
+            None,
+            None,
+            now
+        ));
+
+        assert!(payload_is_delete(&json!({"deletions": ["m1"]})));
+        assert!(!payload_is_delete(&json!({"deletions": []})));
+        assert_eq!(
+            payload_memory_ids(&json!({"memories": [{"id": "m1"}, {"id": "m2"}]})),
+            vec!["m1".to_string(), "m2".to_string()]
+        );
+        warn_enqueue_erased_skip("m1", "peer-a");
+
+        let body = json!({
+            "memories": [{"id": "m1"}, {"id": "m2"}],
+            "embeddings": [{"memory_id": "m1"}, {"memory_id": "m2"}],
+        });
+        assert_eq!(strip_erased_memories(&body, &[]), ErasedStrip::Unchanged);
+        assert_eq!(
+            strip_erased_memories(&body, &["m9".to_string()]),
+            ErasedStrip::Unchanged
+        );
+        assert!(matches!(
+            strip_erased_memories(&body, &["m1".to_string()]),
+            ErasedStrip::Stripped(_)
+        ));
+        assert_eq!(
+            strip_erased_memories(&body, &["m1".to_string(), "m2".to_string()]),
+            ErasedStrip::AllErased
+        );
+        let with_links = json!({"memories": [{"id": "m1"}], "links": [{"source_id": "a"}]});
+        assert!(matches!(
+            strip_erased_memories(&with_links, &["m1".to_string()]),
+            ErasedStrip::Stripped(_)
+        ));
+
+        for (msg, expected) in [
+            (
+                "[ai-memory:class=permanent] unenrolled_author_strict fail",
+                "unenrolled_author_strict",
+            ),
+            (
+                "[ai-memory:class=permanent] namespace_probe_unresolvable",
+                "namespace_probe_unresolvable",
+            ),
+            (
+                "[ai-memory:class=permanent] outbound_scope refused",
+                "outbound_scope",
+            ),
+            ("[ai-memory:class=throttle] slow down", "quota"),
+            ("[ai-memory:class=unenrolled_peer] nope", "unenrolled_peer"),
+            ("[ai-memory:class=permanent] bad", "permanent"),
+            ("[ai-memory:class=id_drift] mismatch", "id_drift"),
+            ("[ai-memory:class=peer_removed] gone", "peer_removed"),
+            ("[ai-memory:class=weird] other", "other"),
+            ("HTTP 429 too many requests", "quota"),
+            ("unenrolled_author_strict raw", "unenrolled_author_strict"),
+            (
+                "namespace_probe_unresolvable raw",
+                "namespace_probe_unresolvable",
+            ),
+            ("HTTP 401 unauthorized", "unenrolled_peer"),
+            ("id_drift detected", "id_drift"),
+            ("peer no longer in FederationConfig", "peer_removed"),
+            ("HTTP 422 signature invalid", "permanent"),
+            ("transient timeout", "other"),
+        ] {
+            assert_eq!(classify_quarantine_cause(msg), expected, "msg={msg}");
+        }
+
+        let long_peer = format!("peer-{}", "é".repeat(80));
+        assert!(cap::label_of(&long_peer).len() <= cap::MAX_CAP_LABEL_BYTES);
+        cap::record_cap_refusal("peer-dlq-cov-1");
+        assert!(cap::cap_refusals_for("peer-dlq-cov-1") >= 1);
+        assert!(!cap::cap_refusals().is_empty());
+
+        let sink = DummySink(vec![
+            FederationPushDlqRow {
+                id: 1,
+                memory_id: "m1".into(),
+                peer_id: "p1".into(),
+                payload_json: json!({}),
+                attempt_count: 0,
+                last_error: "e".into(),
+                failed_at: "2026-12-30T00:00:00Z".into(),
+            },
+            FederationPushDlqRow {
+                id: 2,
+                memory_id: "m2".into(),
+                peer_id: "p2".into(),
+                payload_json: json!({}),
+                attempt_count: 1,
+                last_error: "e".into(),
+                failed_at: "2026-12-30T00:00:00Z".into(),
+            },
+        ]);
+        assert_eq!(
+            block_on_ready(sink.take_pending_dlq_rows_excluding_peers(10, &[]))
+                .expect("excl empty")
+                .len(),
+            2
+        );
+        assert_eq!(
+            block_on_ready(sink.take_pending_dlq_rows_excluding_peers(10, &["p2".into()]))
+                .expect("excl p2")
+                .len(),
+            1
+        );
+        assert_eq!(
+            block_on_ready(sink.mark_dlq_rows_replayed_batch(&[(1, 0), (2, 1)]))
+                .expect("replayed batch"),
+            vec![1]
+        );
+        assert!(block_on_ready(sink.pending_dlq_backlog_by_peer()).is_err());
+        assert_eq!(
+            block_on_ready(sink.prune_replayed_dlq_rows(now)).expect("prune"),
+            0
+        );
+        // Unit-test-only coverage addition recorded in ENTERPRISE-FEDERATION-CERTIFICATION.md.
+    }
+}

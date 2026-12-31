@@ -22,7 +22,7 @@ impl PostgresStore {
         memory_id: &str,
     ) -> StoreResult<Option<String>> {
         let row: Option<(Option<String>,)> =
-            sqlx::query_as("SELECT metadata->>'agent_id' FROM memories WHERE id = $1")
+            sqlx::query_as(super::cv_b2_b5_b6::SQL_SELECT_MEMORY_OWNER_AGENT_ID)
                 .bind(memory_id)
                 .fetch_optional(&self.pool)
                 .await

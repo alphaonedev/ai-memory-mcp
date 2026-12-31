@@ -285,41 +285,32 @@ impl FederationConfig {
             )?;
             client_builder = client_builder.use_preconfigured_tls(pinning_config);
         } else {
-            client_builder = client_builder.use_rustls_tls();
-            // --quorum-ca-cert: trust a caller-supplied root CA for outbound
-            // federation POSTs. Required whenever peers present a cert NOT
-            // rooted in webpki-roots (Mozilla CA bundle) — e.g. a self-
-            // signed / ephemeral CA generated for an isolated test fleet.
-            // Without this, reqwest's rustls-tls feature (webpki-roots
-            // only) rejects the peer cert and every quorum write times
-            // out as quorum_not_met. See alphaonedev/ai-memory-mcp#333.
-            if let Some(ca_path) = ca_cert_path {
+            // #10521 Phase 1 — enforce the resolved TLS profile (`interop` /
+            // `cnsa2` / `classical`) on the CA-validated outbound federation leg
+            // via the unified `aws-lc-rs` provider factory (zero silent downgrade).
+            let tls_profile = crate::tls::resolve_tls_profile()?;
+            let ca_pem_bytes = if let Some(ca_path) = ca_cert_path {
                 let ca_pem = std::fs::read(ca_path)
                     .map_err(|e| anyhow::anyhow!("read --quorum-ca-cert: {e}"))?;
-                // #10777 — eagerly parse and validate PEM + X.509 DER (rejecting
-                // missing markers, corrupt base64, non-CERTIFICATE blocks, invalid
-                // DER, and trailing bytes) before reqwest's deferred rustls
-                // loader sees the bytes.
-                let ca = crate::tls::parse_validated_ca_certificate(&ca_pem).map_err(|e| {
+                // #10777 — eagerly parse and validate PEM + X.509 DER before
+                // constructing the rustls RootCertStore.
+                let _ = crate::tls::parse_validated_ca_certificate(&ca_pem).map_err(|e| {
                     anyhow::anyhow!(
                         "parse --quorum-ca-cert: input at {}: {e}",
                         ca_path.display()
                     )
                 })?;
-                client_builder = client_builder.add_root_certificate(ca);
-            }
-            if let (Some(cert), Some(key)) = (client_cert_path, client_key_path) {
-                let cert_pem =
-                    std::fs::read(cert).map_err(|e| anyhow::anyhow!("read --client-cert: {e}"))?;
-                let key_pem =
-                    std::fs::read(key).map_err(|e| anyhow::anyhow!("read --client-key: {e}"))?;
-                let mut pem = cert_pem;
-                pem.extend_from_slice(b"\n");
-                pem.extend_from_slice(&key_pem);
-                let identity = reqwest::Identity::from_pem(&pem)
-                    .map_err(|e| anyhow::anyhow!("build mTLS identity: {e}"))?;
-                client_builder = client_builder.identity(identity);
-            }
+                Some(ca_pem)
+            } else {
+                None
+            };
+            let client_config = crate::tls::build_rustls_ca_client_config_with_profile(
+                tls_profile,
+                ca_pem_bytes.as_deref(),
+                client_cert_path,
+                client_key_path,
+            )?;
+            client_builder = client_builder.use_preconfigured_tls(client_config);
         }
         let client = client_builder
             .build()
@@ -333,6 +324,16 @@ impl FederationConfig {
             crate::governance::audit::load_daemon_signing_key(&sender_agent_id),
             &sender_agent_id,
         );
+        // `#9382` — normalize outbound `api_key`: collapse empty / whitespace-only
+        // values to `None`, and reject embedded CR/LF/NUL control characters that
+        // would produce invalid HTTP `x-api-key` headers at send time.
+        let api_key = match api_key {
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) if raw.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) => {
+                anyhow::bail!("federation outbound api_key must not contain CR, LF, or NUL bytes");
+            }
+            other => other,
+        };
         Ok(Some(Self {
             policy,
             peers,
@@ -613,5 +614,49 @@ mod minted_peer_id_tests_3654 {
         assert!(!is_minted_peer_id(&format!("peer-h1{}", "A".repeat(32))));
         assert!(!is_minted_peer_id(&format!("peer-h1{}", "0".repeat(33))));
         assert!(!is_minted_peer_id("peer-0:https://peer.example"));
+    }
+
+    /// `#9382` — `FederationConfig::build` collapses empty/whitespace-only
+    /// `api_key` to `None` and rejects CR/LF/NUL bytes fail-closed.
+    #[test]
+    fn federation_config_normalizes_and_validates_outbound_api_key_9382() {
+        use super::FederationConfig;
+        use std::time::Duration;
+
+        let blank = FederationConfig::build(
+            1,
+            &["https://peer.example:9077".to_string()],
+            Duration::from_secs(5),
+            None,
+            None,
+            None,
+            "ai:test-9382".to_string(),
+            Some("   \t  ".to_string()),
+        )
+        .expect("blank api_key must collapse cleanly")
+        .expect("quorum_writes=1 yields Some");
+        assert!(
+            blank.api_key.is_none(),
+            "#9382: whitespace-only api_key must collapse to None"
+        );
+
+        for bad in ["tok\r\nX-Evil: 1", "tok\nline", "tok\0nul"] {
+            let err = FederationConfig::build(
+                1,
+                &["https://peer.example:9077".to_string()],
+                Duration::from_secs(5),
+                None,
+                None,
+                None,
+                "ai:test-9382".to_string(),
+                Some(bad.to_string()),
+            )
+            .err()
+            .expect("control chars in api_key must be rejected");
+            assert!(
+                err.to_string().contains("CR, LF, or NUL"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
     }
 }

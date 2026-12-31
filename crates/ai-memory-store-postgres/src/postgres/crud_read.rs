@@ -488,36 +488,31 @@ impl PostgresStore {
         } else {
             NS_FILTER_OPTIONAL
         };
-        // v1.0.0 #2580 — exact top-level metadata string-equality pushdown.
-        // Emitted ONLY when the caller sets the axis, so every pre-#2580
-        // `list` shape keeps its byte-identical SQL (and its cached plan).
-        //
-        // `metadata @> jsonb_build_object($9::text, $10::text)` is the
-        // GIN-servable form: the pre-existing `memories_metadata_gin` index
-        // answers it with a Bitmap Index Scan (measured 0.29 ms exec on the
-        // 8k-row Atlas corpus) while the equivalent `metadata->>$9 = $10`
-        // is NOT indexable and degenerates to a full namespace scan
-        // (17.8 ms, 10 724 rows removed by filter). Containment also matches
-        // the Rust twin EXACTLY: `jsonb_build_object` with two `text`
-        // arguments builds `{"<k>": "<v>"}` with a JSON STRING value, and
-        // top-level `@>` requires the same key with the same typed value —
-        // so `{"family": 123}` / `null` / `["core"]` / a NESTED
-        // `{"a":{"family":"core"}}` all correctly fail to match, identically
-        // to `metadata.get(k).and_then(Value::as_str) == Some(v)`.
-        // #1876 — `$9` is the always-present OFFSET bind (below), so the
-        // conditional metadata-equality axis shifts to `$10`/`$11`.
-        let metadata_eq_predicate = if filter.metadata_eq.is_some() {
-            "AND metadata @> jsonb_build_object($10::text, $11::text)"
-        } else {
-            ""
-        };
+        // v1.0.0 #2580 + v1.1.0 #10817 — conditional SQL predicates for
+        // `review_due_before` (partial index `idx_memories_review_due_at`
+        // requires bare `review_due_at IS NOT NULL AND review_due_at <= $N`
+        // with NO `$N::text IS NULL OR ...` wrapper) and exact top-level
+        // metadata string-equality pushdown (`metadata @> jsonb_build_object(...)`
+        // over `memories_metadata_gin`). Both axes are emitted ONLY when set,
+        // so `$1..=$9` stay fixed and optional parameters are numbered cleanly
+        // starting at `$10`.
+        let review_due_bind = filter.review_due_before.as_deref().map(|raw| {
+            ai_memory_core::models::review_due::validate_review_due_at(raw)
+                .unwrap_or_else(|_| raw.to_string())
+        });
+        let metadata_eq_binds = filter
+            .metadata_eq
+            .as_ref()
+            .map(|m| (m.key.clone(), m.value.clone()));
+        let (review_due_predicate, metadata_eq_predicate) =
+            build_list_optional_predicates(review_due_bind.is_some(), metadata_eq_binds.is_some());
         // #1876 — thread the `Filter` OFFSET so the postgres adapter pages
         // identically to sqlite (SAL parity — both clamp LIMIT to
         // LIST_MAX_LIMIT and page PAST the first window via OFFSET). The
         // `ORDER BY ... id COLLATE "C" ASC` tiebreak (#2602) makes offset
         // paging skip/dup-free over a static source. Always bound as `$9`
         // (never conditional) so the placeholder number is stable regardless
-        // of the metadata-equality axis.
+        // of the optional predicates above.
         let offset: i64 = i64::try_from(filter.offset).unwrap_or(i64::MAX);
         // v1.0.0 #2602 — `id ASC` is the FINAL total-order tiebreak, IDENTICAL
         // to the sqlite twin (`storage::build_list_query`) + the
@@ -555,6 +550,7 @@ impl PostgresStore {
                    OR ((valid_from IS NULL OR valid_from <= $8)
                        AND (valid_until IS NULL OR valid_until > $8))
                )
+               {review_due_predicate}
                {metadata_eq_predicate}
                {lifecycle_vis}
              ORDER BY priority DESC, updated_at DESC, id COLLATE \"C\" ASC
@@ -565,12 +561,8 @@ impl PostgresStore {
             cols = MEMORY_READ_COLUMNS,
             lifecycle_vis = ai_memory_core::models::lifecycle_visible_clause(""),
         );
-        // #2580 — bind $9/$10 ONLY for the shape that references them; sqlx
-        // rejects a bind count that exceeds the statement's placeholders.
-        let metadata_eq_binds = filter
-            .metadata_eq
-            .as_ref()
-            .map(|m| (m.key.clone(), m.value.clone()));
+        // Bind optional `$10..` parameters ONLY for the predicates spliced above;
+        // sqlx rejects a bind count that does not match the statement's placeholders.
         let rows = sqlx::query(&list_sql)
             .bind(filter.namespace.as_ref())
             .bind(filter.tier.as_ref().map(Tier::as_str))
@@ -587,8 +579,13 @@ impl PostgresStore {
                 filter.valid_at.as_deref(),
             ))
             // #1876 — OFFSET ($9), always bound so the placeholder number is
-            // fixed; the conditional metadata-equality binds follow as $10/$11.
+            // fixed; optional `review_due_before` and `metadata_eq` follow at
+            // `$10` / `$10..=$11` / `$10..=$12` matching `build_list_optional_predicates`.
             .bind(offset);
+        let rows = match review_due_bind {
+            Some(due) => rows.bind(due),
+            None => rows,
+        };
         let rows = match metadata_eq_binds {
             Some((k, v)) => rows.bind(k).bind(v),
             None => rows,
@@ -834,5 +831,67 @@ impl PostgresStore {
             out.push((ns, cnt));
         }
         Ok(out)
+    }
+}
+
+/// Build the conditional SQL predicates for `list_inner` starting at `$10`,
+/// keeping `review_due_at` sargable for PostgreSQL's partial index
+/// `idx_memories_review_due_at` (no `$N::text IS NULL OR ...` wrapper) and
+/// numbering `metadata_eq` placeholders consecutively without gaps.
+fn build_list_optional_predicates(
+    has_review_due_before: bool,
+    has_metadata_eq: bool,
+) -> (String, String) {
+    let mut next_param = 10_usize;
+    let review_due_predicate = if has_review_due_before {
+        let p = next_param;
+        next_param += 1;
+        format!("AND review_due_at IS NOT NULL AND review_due_at <= ${p}")
+    } else {
+        String::new()
+    };
+    let metadata_eq_predicate = if has_metadata_eq {
+        let p_key = next_param;
+        let p_val = next_param + 1;
+        format!("AND metadata @> jsonb_build_object(${p_key}::text, ${p_val}::text)")
+    } else {
+        String::new()
+    };
+    (review_due_predicate, metadata_eq_predicate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_optional_predicates_keep_review_due_partial_index_sargable() {
+        // Neither optional axis set -> empty SQL predicates (9 fixed binds).
+        let (rd, meq) = build_list_optional_predicates(false, false);
+        assert!(rd.is_empty());
+        assert!(meq.is_empty());
+
+        // Only review_due_before -> bare partial-index predicate at $10 (no OR / IS NULL).
+        let (rd, meq) = build_list_optional_predicates(true, false);
+        assert_eq!(rd, "AND review_due_at IS NOT NULL AND review_due_at <= $10");
+        assert!(!rd.contains("IS NULL"));
+        assert!(!rd.contains(" OR "));
+        assert!(meq.is_empty());
+
+        // Only metadata_eq -> $10/$11.
+        let (rd, meq) = build_list_optional_predicates(false, true);
+        assert!(rd.is_empty());
+        assert_eq!(
+            meq,
+            "AND metadata @> jsonb_build_object($10::text, $11::text)"
+        );
+
+        // Both set -> review_due_before at $10, metadata_eq shifted to $11/$12.
+        let (rd, meq) = build_list_optional_predicates(true, true);
+        assert_eq!(rd, "AND review_due_at IS NOT NULL AND review_due_at <= $10");
+        assert_eq!(
+            meq,
+            "AND metadata @> jsonb_build_object($11::text, $12::text)"
+        );
     }
 }

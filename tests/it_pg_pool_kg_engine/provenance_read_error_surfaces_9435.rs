@@ -229,8 +229,8 @@ fn link_forward_edge_is_still_refused_as_a_cycle() {
     assert_eq!(
         err.to_string(),
         format!(
-            "{}: {PARENT_ID} --reflects_on--> {CHILD_ID} would close a cycle",
-            ai_memory::db::LINK_CYCLE_ERR_PREFIX
+            "{}: {PARENT_ID} --{RELATION}--> {CHILD_ID} points from an older memory to a newer memory",
+            ai_memory::db::LINK_FORWARD_TIMESTAMP_ERR_PREFIX
         )
     );
     assert_eq!(link_rows(&conn), 0);

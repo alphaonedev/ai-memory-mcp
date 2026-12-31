@@ -224,6 +224,9 @@ mod pg_crud_mutations_cov;
 #[cfg(feature = "sal-postgres")]
 mod pg_dsn_screen_3674;
 #[cfg(feature = "sal-postgres")]
+#[allow(clippy::too_many_lines)]
+mod pg_embedding_dim_corpus_property_8259;
+#[cfg(feature = "sal-postgres")]
 #[allow(clippy::missing_panics_doc)]
 mod pg_hotpaths_p1_1;
 #[cfg(feature = "sal-postgres")]
@@ -252,6 +255,9 @@ mod pg_memories_gauge_2621;
 mod pg_migration_arm_literal_stamp_3464;
 #[cfg(feature = "sal-postgres")]
 mod pg_projection_column_fidelity_2585;
+#[cfg(feature = "sal-postgres")]
+#[allow(clippy::too_many_lines)]
+mod pg_promote_lock_order_9299;
 #[cfg(feature = "sal-postgres")]
 #[allow(clippy::doc_markdown)]
 mod pg_read_path_perf_shapes_2578_2581_2582;
@@ -316,6 +322,8 @@ mod postgres_touch_batch;
 #[cfg(feature = "sal-postgres")]
 mod postgres_update_expires_at_1423;
 #[cfg(feature = "sal-postgres")]
+mod pqc_p3_reanchor_pg_2217_10521;
+#[cfg(feature = "sal-postgres")]
 mod pqc_prep_pg_10521;
 #[cfg(feature = "sal-postgres")]
 #[allow(clippy::missing_panics_doc)]
@@ -345,6 +353,21 @@ mod store_url_fail_closed_2679;
 #[cfg(feature = "sal-postgres")]
 mod update_atomicity_3152_pg;
 mod url_allowlist_render_3667;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod v110_cov_pg_and_http;
+#[allow(
+    clippy::await_holding_lock,
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod v110_p0_6_7_tests;
+mod v110_wave1a_continuity_core;
 #[allow(
     clippy::needless_update,
     clippy::doc_markdown,
@@ -362,3 +385,24 @@ mod version_poison_repair_4371;
 )]
 mod w3d_ops_perf_pg_10830;
 mod watch_line_file_3587;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod wave4_bc_pg_tests;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod wave4_pg_parity_2803;
+#[cfg(feature = "sal-postgres")]
+#[allow(
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod witness_and_compaction_pg_10841_10842;

@@ -35,13 +35,31 @@ fn private_0700_tempdir() -> tempfile::TempDir {
 #[test]
 fn reserved_pqc_envelope_versions_0x06_0x07_fail_closed_typed_pqc_p1_4() {
     assert_eq!(HYBRID_RECORD_ENVELOPE_VERSION, 0x06);
+    assert_eq!(super::ENVELOPE_V3_VERSION, 0x06);
     assert_eq!(HYBRID_SCOPE_ENVELOPE_VERSION, 0x07);
-    assert_eq!(RESERVED_PQC_ENVELOPE_VERSIONS, [0x06, 0x07]);
-    assert!(is_reserved_pqc_envelope_version(0x06));
+    assert_eq!(RESERVED_PQC_ENVELOPE_VERSIONS, [0x07]);
+    assert!(!is_reserved_pqc_envelope_version(0x06));
     assert!(is_reserved_pqc_envelope_version(0x07));
     assert!(!is_reserved_pqc_envelope_version(0x05));
     assert!(!is_reserved_pqc_envelope_version(0x08));
 
+    // 0x06 is now live Envelope v3: unbound `open_content` requires AAD binding
+    // (`EnvelopeV3Error::BindingRequired`), and legacy `Envelope::from_bytes`
+    // rejects non-0x02 versions fail-closed.
+    let mut v3_buf = vec![super::ENVELOPE_V3_VERSION];
+    v3_buf.extend_from_slice(&[0xABu8; 80]);
+    let v3_open_err =
+        open_content(&v3_buf, "ai:alice").expect_err("unbound open_content must refuse 0x06");
+    assert_eq!(
+        super::envelope_v3_error(&v3_open_err),
+        Some(&super::EnvelopeV3Error::BindingRequired)
+    );
+    assert!(
+        Envelope::from_bytes(&v3_buf).is_err(),
+        "legacy 0x02 Envelope::from_bytes must refuse 0x06"
+    );
+
+    // 0x07 remains reserved for future PQC scope envelopes and fails closed typed.
     for version in RESERVED_PQC_ENVELOPE_VERSIONS {
         let mut buf = vec![version];
         buf.extend_from_slice(&[0xABu8; 80]);

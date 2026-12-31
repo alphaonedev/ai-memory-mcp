@@ -178,6 +178,8 @@ fn synth_durability_memory(namespace: &str, i: usize) -> crate::models::Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

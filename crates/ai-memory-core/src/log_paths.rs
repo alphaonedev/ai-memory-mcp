@@ -356,6 +356,87 @@ pub(crate) fn open_dir_readonly(dir: &Path) -> std::io::Result<std::fs::File> {
         .open(dir)
 }
 
+/// Atomically write `data` to `dest` via a fresh sibling stage file
+/// (`create_new(true)`, `O_NOFOLLOW | O_CLOEXEC`, `sync_all`, atomic `rename`),
+/// refusing to follow or overwrite a symlink at `dest` (M-3 export symlink
+/// containment + `#10257` no-truncating-write durability).
+///
+/// # Errors
+/// Returns an I/O error if `dest` is a symlink, lacks a parent directory, or
+/// if staging, writing, syncing, or renaming fails.
+pub fn write_file_replacing_nofollow(dest: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    if let Ok(meta) = std::fs::symlink_metadata(dest)
+        && meta.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to overwrite symlink {}", dest.display()),
+        ));
+    }
+    let parent = dest.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("destination has no parent directory: {}", dest.display()),
+        )
+    })?;
+    let leaf = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export");
+    let pid = std::process::id();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut created: Option<(PathBuf, std::fs::File)> = None;
+    for attempt in 0u32..64 {
+        let candidate = parent.join(format!(".{leaf}.stage.{pid}.{stamp}.{attempt}"));
+        match opts.open(&candidate) {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let (stage, mut file) = created.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("exhausted unique stage names beside {}", dest.display()),
+        )
+    })?;
+    let write_res = file.write_all(data).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&stage);
+        return Err(e);
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(dest)
+        && meta.file_type().is_symlink()
+    {
+        let _ = std::fs::remove_file(&stage);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to overwrite symlink {}", dest.display()),
+        ));
+    }
+    if let Err(e) = std::fs::rename(&stage, dest) {
+        let _ = std::fs::remove_file(&stage);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Test-seam errno constants shared with unit-test modules (#10355).
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub const ERRNO_EIO: i32 = libc::EIO;
@@ -369,32 +450,52 @@ pub const ERRNO_ENOSPC: i32 = libc::ENOSPC;
 #[cfg(all(not(unix), any(test, feature = "test-support")))]
 pub const ERRNO_ENOSPC: i32 = 28;
 
-/// Reject world-writable directories. Returns `Ok(())` if the path
-/// doesn't exist yet (we'll create it secure) or if it's safely
-/// permissioned.
+/// Reject symlinked, group-writable, or world-writable directories (`#8906`).
+/// Returns `Ok(())` if the path doesn't exist yet (we'll create it secure) or
+/// if it is a real directory with safe permissions (`mode & 0o022 == 0`).
 ///
 /// # Errors
-/// - The path exists and `mode & 0o002 != 0` on Unix.
+/// - The path is a symlink or non-directory, or `mode & 0o022 != 0` on Unix.
 pub fn enforce_not_world_writable(rd: &ResolvedDir) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if !rd.path.exists() {
-            return Ok(());
-        }
-        // COVERAGE: fs::metadata error closure (lines 296-302) is
-        //           reachable only under a TOCTOU race between
-        //           `exists()` returning true and `metadata()` failing
-        //           (e.g. the dir is rm-rf'd between the two syscalls).
-        //           Not deterministically triggerable from a single-
-        //           process test.
-        let md = std::fs::metadata(&rd.path).with_context(|| {
-            format!(
-                "stat {} (resolved via {})",
+        let md = match std::fs::symlink_metadata(&rd.path) {
+            Ok(m) => m,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(());
+            }
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "lstat {} (resolved via {})",
+                        rd.path.display(),
+                        rd.source.as_str()
+                    )
+                });
+            }
+        };
+        if md.file_type().is_symlink() {
+            return Err(anyhow!(
+                "log directory {} is a symlink; refusing for security. \
+                 Resolved via: {}. Pick a real directory and re-run.",
                 rd.path.display(),
                 rd.source.as_str()
-            )
-        })?;
+            ));
+        }
+        if !md.file_type().is_dir() {
+            // Non-symlink regular files (explicit `[audit] path = ".../audit.log"`
+            // or a blocker file where a directory is expected) pass through so
+            // `resolve_log_dir` / `resolve_audit_path` do not silently fall back
+            // to `platform_default`; directory consumers (`ensure_dir_secure`,
+            // forensic sink) fail closed on the configured path directly.
+            return Ok(());
+        }
         let mode = md.permissions().mode();
         if mode & 0o002 != 0 {
             return Err(anyhow!(
@@ -405,36 +506,72 @@ pub fn enforce_not_world_writable(rd: &ResolvedDir) -> Result<()> {
                 rd.source.as_str()
             ));
         }
+        if mode & 0o020 != 0 {
+            return Err(anyhow!(
+                "log directory {} is group-writable (mode {:#o}); refusing for security. \
+                 Resolved via: {}. Restrict permissions (e.g. chmod 0700) and re-run.",
+                rd.path.display(),
+                mode & 0o7777,
+                rd.source.as_str()
+            ));
+        }
     }
     #[cfg(not(unix))]
     {
-        // Non-unix platforms have no POSIX world-writable mode bit to
-        // enforce, so this is a no-op.
         let _ = rd;
     }
     Ok(())
 }
 
-/// Create `dir` (and missing parents) with mode `0700` on Unix. On
-/// non-unix platforms defers to `std::fs::create_dir_all`.
+/// Create `dir` (and missing parents) with mode `0700` on Unix WITHOUT
+/// mutating permissions on an already-existing directory (`#8906`).
+///
+/// If `dir` already exists, verifies via `symlink_metadata` that it is a real
+/// directory (never following symlinks) and leaves its permissions untouched
+/// (callers enforce safe mode via [`enforce_not_world_writable`]).
 ///
 /// # Errors
+/// - `dir` already exists as a symlink or non-directory.
 /// - The directory cannot be created.
-/// - On Unix: the resulting permissions cannot be applied.
 pub fn ensure_dir_secure(dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("creating log directory {}", dir.display()))?;
+    match std::fs::symlink_metadata(dir) {
+        Ok(md) => {
+            if md.file_type().is_symlink() {
+                return Err(anyhow!(
+                    "refusing symlinked log directory {}",
+                    dir.display()
+                ));
+            }
+            if !md.file_type().is_dir() {
+                return Err(anyhow!(
+                    "log directory path {} exists and is not a directory",
+                    dir.display()
+                ));
+            }
+            return Ok(());
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) => {}
+        Err(e) => {
+            return Err(e).with_context(|| format!("inspecting log directory {}", dir.display()));
+        }
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o700);
-        // COVERAGE: set_permissions error closure (line 338) reachable
-        //           only when the dir was just created (so create_dir_all
-        //           succeeded) but the test user lacks chmod permission
-        //           on it — e.g. SELinux MAC override. Not portable to
-        //           tests on macOS/Linux dev hosts.
-        std::fs::set_permissions(dir, perms)
-            .with_context(|| format!("setting mode 0700 on log directory {}", dir.display()))?;
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .with_context(|| format!("creating log directory {}", dir.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("creating log directory {}", dir.display()))?;
     }
     Ok(())
 }
@@ -452,4 +589,160 @@ pub fn expand_tilde(raw: &str) -> String {
         return buf.to_string_lossy().into_owned();
     }
     raw.to_string()
+}
+
+#[cfg(all(test, unix))]
+mod tests_8906 {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn scratch_root(prefix: &str) -> tempfile::TempDir {
+        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs")
+            .join("log-paths-8906");
+        let _ = std::fs::create_dir_all(&base);
+        tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(&base)
+            .expect("scratch tempdir")
+    }
+
+    #[test]
+    fn ensure_dir_secure_preserves_existing_dir_mode_and_refuses_symlink_8906() {
+        let root = scratch_root("log-paths-");
+        let existing = root.path().join("existing-750");
+        std::fs::create_dir(&existing).expect("mkdir");
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o750))
+            .expect("chmod 0750");
+
+        ensure_dir_secure(&existing).expect("existing safe dir succeeds");
+        let mode_after = std::fs::symlink_metadata(&existing)
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode_after, 0o750,
+            "#8906: ensure_dir_secure must NEVER chmod an existing directory"
+        );
+
+        let link = root.path().join("link-to-dir");
+        std::os::unix::fs::symlink(&existing, &link).expect("symlink");
+        let err = ensure_dir_secure(&link).expect_err("symlink dir must be refused");
+        assert!(
+            err.to_string().contains("symlink"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn enforce_not_world_writable_refuses_group_writable_and_symlink_8906() {
+        let root = scratch_root("log-paths-");
+        let gw = root.path().join("group-writable");
+        std::fs::create_dir(&gw).expect("mkdir");
+        std::fs::set_permissions(&gw, std::fs::Permissions::from_mode(0o770)).expect("chmod 0770");
+
+        let rd = ResolvedDir {
+            path: gw.clone(),
+            source: PathSource::CliFlag,
+        };
+        let err = enforce_not_world_writable(&rd).expect_err("0770 must be refused");
+        assert!(
+            err.to_string().contains("group-writable"),
+            "unexpected error: {err}"
+        );
+
+        let safe = root.path().join("safe-700");
+        std::fs::create_dir(&safe).expect("mkdir");
+        std::fs::set_permissions(&safe, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+        let link = root.path().join("symlink-700");
+        std::os::unix::fs::symlink(&safe, &link).expect("symlink");
+        let rd_link = ResolvedDir {
+            path: link,
+            source: PathSource::EnvVar,
+        };
+        let err = enforce_not_world_writable(&rd_link).expect_err("symlink must be refused");
+        assert!(
+            err.to_string().contains("symlink"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn write_file_replacing_nofollow_error_branches_cov() {
+        let root = scratch_root("log-paths-wf-");
+
+        // 1. Happy path creates a regular file atomically.
+        let target = root.path().join("target.txt");
+        write_file_replacing_nofollow(&target, b"hello").expect("write regular file");
+        assert_eq!(std::fs::read(&target).expect("read"), b"hello");
+
+        // 2. Destination is a symlink -> refused before staging.
+        let link = root.path().join("dest-link");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let sym_err = write_file_replacing_nofollow(&link, b"nope")
+            .expect_err("symlink destination must be refused");
+        assert_eq!(sym_err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(sym_err.to_string().contains("symlink"));
+
+        // 3. Destination has no parent directory -> refused.
+        let no_parent_err = write_file_replacing_nofollow(Path::new("/"), b"nope")
+            .expect_err("root path has no parent");
+        assert_eq!(no_parent_err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(no_parent_err.to_string().contains("no parent directory"));
+
+        // 4. Parent directory does not exist -> staging open fails.
+        let missing_parent = root.path().join("missing-dir").join("file.txt");
+        let open_err = write_file_replacing_nofollow(&missing_parent, b"nope")
+            .expect_err("missing parent must fail staging open");
+        assert_eq!(open_err.kind(), std::io::ErrorKind::NotFound);
+
+        // 5. Destination is an existing directory -> rename fails and cleans stage.
+        let dest_dir = root.path().join("existing-dir");
+        std::fs::create_dir(&dest_dir).expect("mkdir dest_dir");
+        let rename_err = write_file_replacing_nofollow(&dest_dir, b"nope")
+            .expect_err("renaming file over directory must fail");
+        assert!(!rename_err.to_string().is_empty());
+    }
+
+    #[test]
+    fn enforce_and_ensure_dir_secure_io_error_branches_cov() {
+        let root = scratch_root("log-paths-err-");
+
+        // 1. NUL byte triggers InvalidInput (not NotFound/NotADirectory) in both
+        //    `enforce_not_world_writable` and `ensure_dir_secure`, regardless of UID.
+        let nul_path = PathBuf::from("invalid\0log-dir");
+        let rd_nul = ResolvedDir {
+            path: nul_path.clone(),
+            source: PathSource::ConfigToml,
+        };
+        let enforce_err =
+            enforce_not_world_writable(&rd_nul).expect_err("NUL path must fail lstat with context");
+        assert!(
+            enforce_err.to_string().contains("lstat"),
+            "got: {enforce_err}"
+        );
+
+        let ensure_nul_err =
+            ensure_dir_secure(&nul_path).expect_err("NUL path must fail inspecting log directory");
+        assert!(
+            ensure_nul_err
+                .to_string()
+                .contains("inspecting log directory"),
+            "got: {ensure_nul_err}"
+        );
+
+        // 2. Child beneath a regular file: symlink_metadata returns NotADirectory
+        //    (handled), then DirBuilder::create fails with creating-log-directory context.
+        let blocker = root.path().join("blocker-file");
+        write_file_replacing_nofollow(&blocker, b"x").expect("create blocker file");
+        let under_file = blocker.join("nested");
+        let create_err = ensure_dir_secure(&under_file)
+            .expect_err("creating dir beneath a regular file must fail");
+        assert!(
+            create_err.to_string().contains("creating log directory"),
+            "got: {create_err}"
+        );
+    }
 }

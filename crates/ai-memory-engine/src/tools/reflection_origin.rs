@@ -192,6 +192,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         let id = db::insert(&conn, &mem).expect("insert");
         let out = handle_reflection_origin(&conn, &json!({"memory_id": id}), None).unwrap();
@@ -241,6 +243,8 @@ mod authority_gate_3600_tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(conn, &mem).expect("insert")
     }

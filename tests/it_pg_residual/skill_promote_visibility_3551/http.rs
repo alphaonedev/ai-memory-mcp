@@ -416,29 +416,55 @@ async fn native_pg_export_and_501_promotion_preserve_pg_and_scratch() {
     export_cases(&router, &f).await;
     admin_cases(&router, &f).await;
     let scratch = ai_memory::db::open(&sidecar.path().join("empty.db")).expect("scratch");
-    for caller in [BOB, ALICE, ADMIN] {
+    let promo_path = format!("/api/v1/skill/{}/promote", f.id("private"));
+    // #2804: `/api/v1/skill/{id}/promote` is now natively implemented on PostgreSQL.
+    // Non-admins (BOB, ALICE) and shared-key ADMIN must be refused with 403
+    // without leaking SECRET or mutating PostgreSQL or scratch SQLite.
+    for (caller, shared) in [(BOB, false), (ALICE, false), (ADMIN, true)] {
         let before_pg = pg_snapshot(&pool).await;
         let before_sqlite = snapshot(&scratch);
         let (status, refused) = request(
             &router,
             Some(caller),
-            &format!("/api/v1/skill/{}/promote", f.id("private")),
-            Some(json!({"name":"must-not-land","description":"PG promotion unsupported."})),
-            false,
+            &promo_path,
+            Some(json!({"name":"must-not-land","description":"Unauthorized PG promotion."})),
+            shared,
         )
         .await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{refused}");
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{caller} shared={shared}: {refused}"
+        );
         assert!(!refused.to_string().contains(SECRET));
         assert_eq!(
             pg_snapshot(&pool).await,
             before_pg,
-            "501 mutated PostgreSQL"
+            "refused promotion mutated PostgreSQL"
         );
         assert_eq!(
             snapshot(&scratch),
             before_sqlite,
-            "501 mutated scratch SQLite"
+            "refused promotion mutated scratch SQLite"
         );
     }
+    // Enrolled ADMIN promotion lands natively in PostgreSQL and never writes to scratch SQLite.
+    let before_sqlite = snapshot(&scratch);
+    let (status, allowed) = request(
+        &router,
+        Some(ADMIN),
+        &promo_path,
+        Some(
+            json!({"name":"pg-admin-skill","description":"Admitted native PG promotion (#2804)."}),
+        ),
+        false,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "native PG admin promote: {allowed}");
+    assert_eq!(
+        snapshot(&scratch),
+        before_sqlite,
+        "native PG promotion must never mutate scratch SQLite"
+    );
     pool.close().await;
 }

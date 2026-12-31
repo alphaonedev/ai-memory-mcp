@@ -465,11 +465,11 @@ impl PostgresStore {
                 entity_id, persona_version, version,
                 mentioned_entity_id, lifecycle_state,
                 cid, cid_genesis, valid_from, valid_until, encrypted_envelope,
-                kind_provenance
+                kind_provenance, authority_origin, falsifiers
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                 $18, $19, $20, $21, $22, $23, $24, $25, $26,
-                $27, $28, $29, $30, $31, $32, $33, $34
+                $27, $28, $29, $30, $31, $32, $33, $34, $35, $36
             )
             {conflict_target} DO UPDATE SET
                 -- #1631 — every newer-wins arm carries the sqlite
@@ -707,7 +707,9 @@ impl PostgresStore {
                                             THEN COALESCE(EXCLUDED.kind_provenance, memories.kind_provenance)
                                        WHEN memories.memory_kind IN ('reflection', 'persona')
                                             THEN memories.kind_provenance
-                                       ELSE EXCLUDED.kind_provenance END
+                                       ELSE EXCLUDED.kind_provenance END,
+                {PG_UPSERT_AUTHORITY_ORIGIN_JOIN},
+                falsifiers = CASE WHEN {newer} THEN EXCLUDED.falsifiers ELSE memories.falsifiers END
                 -- v0.9.0 G8 (#1825) — cid/cid_genesis OMITTED from DO UPDATE
                 -- SET: the surviving local row keeps its genesis cid on a
                 -- federation-merge (preserves the local genesis pre-image).
@@ -778,6 +780,14 @@ impl PostgresStore {
         // metadata carrier still held the value — the divergence re-emerged on
         // any onward hop that re-derived the column from a pg-sourced row.
         .bind(ai_memory_core::models::sal_pure::extract_kind_provenance(memory))
+        .bind(memory.authority_origin.as_str())
+        .bind(
+            serde_json::to_string(&memory.falsifiers).map_err(|e| {
+                StoreError::IntegrityFailed {
+                    detail: serialize_err(field_names::FALSIFIERS, e),
+                }
+            })?,
+        )
         // #2383 (N1) executes this upsert INSIDE the tx (was pool-direct) so
         // the envelope-owner reconciliation below commits atomically with it;
         // the bind above must therefore precede the tx-scoped execute, not the

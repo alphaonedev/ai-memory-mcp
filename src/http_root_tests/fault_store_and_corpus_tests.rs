@@ -513,6 +513,8 @@ async fn seed_b4_corpus(state: &Db, n: usize) {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&lock.0, &mem).unwrap();
     }

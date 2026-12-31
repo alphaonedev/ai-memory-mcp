@@ -44,15 +44,24 @@ pub const TRUST_DOMAIN_ENV: &str = "AI_MEMORY_FED_TRUST_DOMAIN";
 /// [`crate::identity::keypair`]'s `.pub` convention.
 const ISSUER_PUB_SUFFIX: &str = ".pub";
 
+/// `#10521` Phase 3 — on-disk suffix for a parallel-PKI FIPS 204 ML-DSA-87
+/// issuer public-key file (`<issuer_id>.mldsa87.pub`, raw 2,592 bytes).
+const ISSUER_MLDSA87_PUB_SUFFIX: &str = ".mldsa87.pub";
+
 /// Length of a raw Ed25519 verifying key on disk.
 const VERIFYING_KEY_LEN: usize = ed25519_dalek::PUBLIC_KEY_LENGTH;
 
 /// A set of trusted issuer keys, optionally scoped to a single trust
 /// domain. Cheap to clone the handle is not needed — it lives behind an
 /// `Arc` in the federation config, built once at boot.
+///
+/// `#10521` Phase 3 — supports NSA CNSA 2.0 parallel PKI: an issuer may hold
+/// an Ed25519 root key (`<issuer_id>.pub`), an ML-DSA-87 root key
+/// (`<issuer_id>.mldsa87.pub`), or both side by side without composite certs.
 #[derive(Debug, Clone, Default)]
 pub struct TrustBundle {
     issuers: BTreeMap<String, VerifyingKey>,
+    mldsa87_issuers: BTreeMap<String, Vec<u8>>,
     trust_domain: Option<String>,
 }
 
@@ -89,17 +98,139 @@ impl TrustBundle {
         self.issuers.insert(issuer_id.into(), key);
     }
 
-    /// Number of trusted issuers.
+    /// `#10521` Phase 3 — add a trusted FIPS 204 ML-DSA-87 issuer public key
+    /// (builder form; raw 2,592 bytes).
+    ///
+    /// # Errors
+    /// Fails closed if `pubkey_bytes.len() != 2592`.
+    pub fn with_mldsa87_issuer(
+        mut self,
+        issuer_id: impl Into<String>,
+        pubkey_bytes: Vec<u8>,
+    ) -> Result<Self, CredentialError> {
+        self.insert_mldsa87(issuer_id, pubkey_bytes)?;
+        Ok(self)
+    }
+
+    /// `#10521` Phase 3 — add a trusted FIPS 204 ML-DSA-87 issuer public key
+    /// (mutating form; raw 2,592 bytes).
+    ///
+    /// # Errors
+    /// Fails closed if `pubkey_bytes.len() != 2592`.
+    pub fn insert_mldsa87(
+        &mut self,
+        issuer_id: impl Into<String>,
+        pubkey_bytes: Vec<u8>,
+    ) -> Result<(), CredentialError> {
+        if pubkey_bytes.len() != ai_memory_security::identity::mldsa87::MLDSA87_PUBLIC_KEY_LEN {
+            return Err(CredentialError::BadSubjectKey);
+        }
+        self.mldsa87_issuers.insert(issuer_id.into(), pubkey_bytes);
+        Ok(())
+    }
+
+    /// Number of trusted issuers across classical Ed25519 and ML-DSA-87 roots.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.issuers.len()
+        self.issuers.len() + self.mldsa87_issuers.len()
     }
 
     /// Whether the bundle trusts no issuers — the signal a receiver uses to
     /// decide it must fall back to the legacy per-peer verify path.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.issuers.is_empty()
+        self.issuers.is_empty() && self.mldsa87_issuers.is_empty()
+    }
+
+    /// `#10521` Phase 3 — verify a suite-tagged v2 credential against this
+    /// trust bundle enforcing `expected_issuer_suite` as enrolled authority.
+    ///
+    /// # Errors
+    /// Fails closed on trust-domain mismatch, unknown issuer for the enrolled
+    /// suite, unknown suite, bad signature, or expired/not-yet-valid window.
+    pub fn verify_suite_credential(
+        &self,
+        signed: &super::suite_credential::SignedSuiteCredential,
+        expected_issuer_suite: ai_memory_security::identity::suite::SuiteId,
+        now_unix: i64,
+    ) -> Result<super::suite_credential::SuiteTaggedCredential, CredentialError> {
+        use ai_memory_security::identity::suite::SuiteId;
+        let cred = signed.credential();
+        if let Some(domain) = &self.trust_domain
+            && &cred.trust_domain != domain
+        {
+            return Err(CredentialError::WrongTrustDomain);
+        }
+        let issuer_pubkey_bytes: Vec<u8> = match expected_issuer_suite {
+            SuiteId::Ed25519Sha256 => self
+                .issuers
+                .get(&cred.issuer_id)
+                .ok_or(CredentialError::UnknownIssuer)?
+                .to_bytes()
+                .to_vec(),
+            SuiteId::MlDsa87 => self
+                .mldsa87_issuers
+                .get(&cred.issuer_id)
+                .ok_or(CredentialError::UnknownIssuer)?
+                .clone(),
+            SuiteId::HybridEd25519MlDsa87 => {
+                let ed_vk = self
+                    .issuers
+                    .get(&cred.issuer_id)
+                    .ok_or(CredentialError::UnknownIssuer)?;
+                let pq_pk = self
+                    .mldsa87_issuers
+                    .get(&cred.issuer_id)
+                    .ok_or(CredentialError::UnknownIssuer)?;
+                ai_memory_security::identity::mldsa87::combine_hybrid_public_key(ed_vk, pq_pk)
+            }
+            _ => return Err(CredentialError::UnknownSuite(expected_issuer_suite.tag())),
+        };
+        signed.verify_against_suite(expected_issuer_suite, &issuer_pubkey_bytes, now_unix)?;
+        Ok(cred.clone())
+    }
+
+    /// `#10521` Phase 3 — verify a suite-tagged `v2=` credential against the
+    /// ENROLLED issuer suite authority in this trust bundle.
+    ///
+    /// Anti-downgrade rule: when an issuer has an enrolled `.mldsa87.pub` key
+    /// in this bundle, a `v2=` credential claiming classical `Ed25519Sha256`
+    /// is refused with [`CredentialError::UnknownSuite`]; `MlDsa87` and
+    /// `HybridEd25519MlDsa87` are verified strictly against the enrolled
+    /// issuer key(s).
+    ///
+    /// # Errors
+    /// Propagates [`Self::verify_suite_credential`] errors or
+    /// [`CredentialError::UnknownIssuer`] / [`CredentialError::UnknownSuite`].
+    pub fn verify_suite_credential_for_enrolled(
+        &self,
+        signed: &super::suite_credential::SignedSuiteCredential,
+        now_unix: i64,
+    ) -> Result<super::suite_credential::SuiteTaggedCredential, CredentialError> {
+        use ai_memory_security::identity::suite::SuiteId;
+        let cred = signed.credential();
+        let has_ed = self.issuers.contains_key(&cred.issuer_id);
+        let has_pq = self.mldsa87_issuers.contains_key(&cred.issuer_id);
+        if !has_ed && !has_pq {
+            return Err(CredentialError::UnknownIssuer);
+        }
+        let expected_suite = match (has_ed, has_pq, cred.issuer_suite) {
+            (true, true, SuiteId::HybridEd25519MlDsa87) => SuiteId::HybridEd25519MlDsa87,
+            (_, true, SuiteId::MlDsa87) => SuiteId::MlDsa87,
+            // Enrolled PQ issuer refuses classical-only downgrade!
+            (_, true, other) => return Err(CredentialError::UnknownSuite(other.tag())),
+            (true, false, SuiteId::Ed25519Sha256) => SuiteId::Ed25519Sha256,
+            (_, false, other) => return Err(CredentialError::UnknownSuite(other.tag())),
+        };
+        self.verify_suite_credential(signed, expected_suite, now_unix)
+    }
+
+    /// Whether this bundle has an enrolled FIPS 204 ML-DSA-87 public key for
+    /// `issuer_id` (`<issuer_id>.mldsa87.pub`). Used by the inbound federation
+    /// verifier (H-6) to block classical v1 `X-Memory-Cred` downgrade attacks.
+    #[must_use]
+    pub fn issuer_has_mldsa87(&self, issuer_id: &str) -> bool {
+        self.mldsa87_issuers.contains_key(issuer_id)
     }
 
     /// The trust domain this bundle is scoped to, if any.
@@ -165,11 +296,26 @@ impl TrustBundle {
         for entry in entries {
             let entry = entry?;
             let path = entry.path();
-            let Some(issuer_id) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(ISSUER_PUB_SUFFIX))
-            else {
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some(issuer_id) = file_name.strip_suffix(ISSUER_MLDSA87_PUB_SUFFIX) {
+                let bytes = match fs::read(&path) {
+                    Ok(b) => b,
+                    Err(err) => {
+                        tracing::warn!(issuer = issuer_id, error = %err, "skipping unreadable ml-dsa-87 issuer key");
+                        continue;
+                    }
+                };
+                if bundle.insert_mldsa87(issuer_id.to_string(), bytes).is_err() {
+                    tracing::warn!(
+                        issuer = issuer_id,
+                        "skipping malformed ml-dsa-87 issuer key (expected 2592 raw bytes)"
+                    );
+                }
+                continue;
+            }
+            let Some(issuer_id) = file_name.strip_suffix(ISSUER_PUB_SUFFIX) else {
                 continue;
             };
             let bytes = match fs::read(&path) {
@@ -196,24 +342,36 @@ impl TrustBundle {
     }
 
     /// `#10830` (`DIST/SRE-P2-3`) — strict reload loader: refuses a missing
-    /// directory (`NotFound`), any unreadable `.pub` file, or any malformed
-    /// `.pub` file so a transient mount disappearance or partial write during
-    /// `SIGHUP` / periodic reload NEVER wipes an active valid `TrustBundle` to
-    /// empty.
+    /// directory (`NotFound`), any unreadable `.pub` / `.mldsa87.pub` file, or
+    /// any malformed key file so a transient mount disappearance or partial
+    /// write during `SIGHUP` / periodic reload NEVER wipes an active valid
+    /// `TrustBundle` to empty.
     ///
     /// # Errors
     /// Returns `io::Error` if `dir` does not exist, cannot be read, or contains
-    /// any unreadable/malformed `.pub` file.
+    /// any unreadable/malformed issuer key file.
     pub fn from_dir_strict(dir: &Path) -> std::io::Result<Self> {
         let mut bundle = Self::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
-            let Some(issuer_id) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(ISSUER_PUB_SUFFIX))
-            else {
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some(issuer_id) = file_name.strip_suffix(ISSUER_MLDSA87_PUB_SUFFIX) {
+                let bytes = fs::read(&path)?;
+                if bundle.insert_mldsa87(issuer_id.to_string(), bytes).is_err() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "malformed ml-dsa-87 issuer key {} (expected 2592 raw bytes)",
+                            path.display()
+                        ),
+                    ));
+                }
+                continue;
+            }
+            let Some(issuer_id) = file_name.strip_suffix(ISSUER_PUB_SUFFIX) else {
                 continue;
             };
             let bytes = fs::read(&path)?;
@@ -528,5 +686,70 @@ mod tests {
         let now = 1_900_000_000;
         let signed = sample_signed(&ca, "root", "fleet.example", now);
         bundle.verify(&signed, now).expect("loaded key verifies");
+    }
+
+    #[test]
+    fn parallel_pki_trust_bundle_verifies_mldsa87_and_rejects_downgrade() {
+        use super::super::suite_credential::{CRED_VERSION_V2, SuiteTaggedCredential};
+        use ai_memory_security::identity::mldsa87::MlDsa87Keypair;
+        use ai_memory_security::identity::suite::SuiteId;
+
+        let dir = crate::workspace_paths::workspace_local_runs().join("test-tmp");
+        fs::create_dir_all(&dir).expect("scratch");
+        let tmp = tempfile::tempdir_in(&dir).expect("tempdir in scratch");
+
+        let ed_ca = signing_key(12);
+        let pq_ca = MlDsa87Keypair::from_seed("root-ca", &[0x71u8; 32]).expect("pq ca");
+        let subj_pq = MlDsa87Keypair::from_seed("node-9", &[0x72u8; 32]).expect("subj pq");
+
+        {
+            use std::io::Write as _;
+            let mut f_ed = fs::File::options()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(tmp.path().join("root-ca.pub"))
+                .expect("open ed");
+            f_ed.write_all(&ed_ca.verifying_key().to_bytes())
+                .expect("ed");
+            let mut f_pq = fs::File::options()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(tmp.path().join("root-ca.mldsa87.pub"))
+                .expect("open pq");
+            f_pq.write_all(pq_ca.public_bytes()).expect("pq");
+        }
+
+        let bundle = TrustBundle::from_dir_strict(tmp.path())
+            .expect("strict load")
+            .with_trust_domain("nss.example");
+        assert_eq!(bundle.len(), 2);
+
+        let now = 1_900_000_000;
+        let cred = SuiteTaggedCredential {
+            subject_agent_id: "region/gov/node-9".to_string(),
+            subject_suite: SuiteId::MlDsa87,
+            subject_pubkey: subj_pq.public_bytes().to_vec(),
+            issuer_id: "root-ca".to_string(),
+            issuer_suite: SuiteId::MlDsa87,
+            trust_domain: "nss.example".to_string(),
+            not_before: now - 10,
+            not_after: now + 3600,
+            cred_version: CRED_VERSION_V2,
+        };
+        let signed = cred.sign_mldsa87(&pq_ca).expect("sign mldsa87");
+        let verified = bundle
+            .verify_suite_credential(&signed, SuiteId::MlDsa87, now)
+            .expect("verifies under MlDsa87 CA");
+        assert_eq!(verified.subject_suite, SuiteId::MlDsa87);
+
+        // Wrong expected suite (downgrade/confusion) fails closed.
+        assert_eq!(
+            bundle
+                .verify_suite_credential(&signed, SuiteId::Ed25519Sha256, now)
+                .unwrap_err(),
+            CredentialError::BadSignature
+        );
     }
 }

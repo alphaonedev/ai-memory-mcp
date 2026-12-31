@@ -418,11 +418,19 @@ pub fn dispatch_event_to_subs(
             // `SHA256(plaintext_secret)` regardless of which path
             // configured it).
             let canonical = format!("{ts}.{body}");
+            let hash_alg = ai_memory_security::identity::hash_alg::active_hash_algorithm();
+            let sign_with_key = |key_hex: &str| {
+                if hash_alg == ai_memory_security::identity::hash_alg::HashAlgorithm::Sha256 {
+                    hmac_sha256_hex(key_hex, &canonical)
+                } else {
+                    super::delivery::format_webhook_signature(hash_alg, key_hex, &canonical)
+                }
+            };
             let signature = match secret_hash.as_deref() {
-                Some(h) => Some(hmac_sha256_hex(h, &canonical)),
+                Some(h) => Some(sign_with_key(h)),
                 None => server_wide_secret.as_deref().map(|plain| {
                     let key_hash = sha256_hex(plain);
-                    hmac_sha256_hex(&key_hash, &canonical)
+                    sign_with_key(&key_hash)
                 }),
             };
             // R3-S1.HMAC (v0.7.0 fix campaign 2026-05-13): refuse to

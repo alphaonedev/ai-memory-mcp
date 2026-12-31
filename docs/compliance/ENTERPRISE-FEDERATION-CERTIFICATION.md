@@ -2953,3 +2953,56 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-sal/src/federation_dlq.rs
 - path: crates/ai-memory-sal/src/sal_reflect/fed_helpers.rs
 - path: crates/ai-memory-store-sqlite/src/checkpoints/reserved_kind.rs
+
+### Amendment 2026-12-29
+
+- path: crates/ai-memory-federation/src/identity/credential.rs
+- path: crates/ai-memory-federation/src/identity/mod.rs
+- path: crates/ai-memory-federation/src/identity/suite_credential.rs
+- path: crates/ai-memory-federation/src/identity/trust_bundle.rs
+- path: crates/ai-memory-federation/src/peer.rs
+- path: crates/ai-memory-federation/src/reflection_bookkeeping.rs
+- path: crates/ai-memory-federation/src/signing.rs
+- path: crates/ai-memory-federation/src/tests/mod.rs
+- path: crates/ai-memory-http/src/federation_receive/push_memories.rs
+- path: crates/ai-memory-http/src/federation_signing_check/push_memories.rs
+
+### Amendment 2026-12-30
+
+- path: crates/ai-memory-federation/src/erasure_receipt_d12.rs
+- path: crates/ai-memory-federation/src/lib.rs
+- path: crates/ai-memory-federation/src/outbound_scope/dispatch.rs
+- path: crates/ai-memory-federation/src/sovereign_gate_e1.rs
+- path: crates/ai-memory-federation/src/sync/broadcast_memory.rs
+- path: crates/ai-memory-federation/src/sync/mod.rs
+- path: crates/ai-memory-federation/src/tests/quorum_broadcast.rs
+
+### Amendment 2026-12-30
+
+- path: crates/ai-memory-federation/src/tests/config_and_mtls.rs
+
+### Amendment 2026-12-30
+
+- path: crates/ai-memory-sal/src/federation_dlq.rs
+
+### Amendment 2026-12-30
+
+- path: crates/ai-memory-federation/src/erasure_outbox.rs
+- path: crates/ai-memory-federation/src/identity/trust_bundle.rs
+- path: crates/ai-memory-federation/src/outbound_scope_serve.rs
+- path: crates/ai-memory-federation/src/peer.rs
+- path: crates/ai-memory-federation/src/signing.rs
+- path: crates/ai-memory-federation/src/sovereign_gate_e1.rs
+- path: crates/ai-memory-federation/src/sync/transport.rs
+- path: crates/ai-memory-federation/src/sync_daemon_push.rs
+- path: crates/ai-memory-http/src/federation_receive/push_memories.rs
+- path: crates/ai-memory-http/src/federation_signing_check.rs
+- path: crates/ai-memory-http/src/federation_signing_check/fed_p2d_credential_resolution_tests.rs
+- path: crates/ai-memory-http/src/federation_signing_check/nonce.rs
+- path: crates/ai-memory-http/src/federation_signing_check/push_memories.rs
+- path: crates/ai-memory-http/src/federation_signing_check/verify.rs
+- path: crates/ai-memory-http/src/federation_sync_since.rs
+
+### Amendment 2026-12-31
+
+- path: crates/ai-memory-http/src/federation_signing_check.rs

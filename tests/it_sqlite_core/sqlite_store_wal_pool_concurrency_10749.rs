@@ -84,6 +84,8 @@ fn sample_memory(id: &str, namespace: &str, title: &str, content: &str, agent: &
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 

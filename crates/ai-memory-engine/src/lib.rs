@@ -204,6 +204,7 @@ pub mod atomisation;
 pub mod autonomy;
 pub mod background;
 pub mod boot_cluster;
+pub mod classification_inherit;
 pub mod curator;
 pub mod decision;
 pub mod forensic;
@@ -216,6 +217,7 @@ pub mod persona;
 pub mod portability;
 pub mod recover;
 pub mod reload;
+pub mod skill_evolution;
 pub mod subscriptions;
 pub mod synthesis;
 pub mod transcripts;
@@ -368,6 +370,9 @@ pub mod reflection_origin;
 #[doc(hidden)]
 #[path = "tools/replay.rs"]
 pub mod replay;
+#[doc(hidden)]
+#[path = "tools/resolve.rs"]
+pub mod resolve;
 #[doc(hidden)]
 #[path = "tools/routine.rs"]
 pub mod routine;

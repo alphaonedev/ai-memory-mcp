@@ -171,6 +171,8 @@ fn mem(id: &str, ns: &str, title: &str, content: &str, owner: &str) -> Memory {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: ai_memory::models::LifecycleState::Open,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -818,7 +820,7 @@ async fn pg_sync_push_quota_refusal_returns_429() {
         0,
         "nothing applied before the very-first-row refusal; body={b}"
     );
-    assert_eq!(b["storage_backend"], "postgres", "body={b}");
+    assert!(b.get("storage_backend").is_none(), "#8962: body={b}");
 }
 
 // ===================================================================

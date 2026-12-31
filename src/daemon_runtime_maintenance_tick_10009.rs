@@ -118,6 +118,18 @@ pub async fn pg_maintenance_tick_with_shadow_retention(
         }
         Err(e) => tracing::warn!("pg-maint: lease_sweep_expired failed: {e}"),
     }
+    // v1.1.0 (#10817) — zero-LLM proactive parked-note review sweep on PostgreSQL.
+    match run_pg_review_due_sweep_tick(app, chrono::Utc::now()).await {
+        Ok(rep) if rep.notified > 0 => {
+            tracing::info!(
+                notified = rep.notified,
+                overdue = rep.overdue_count,
+                "pg-maint: emitted parked-note review_due notifications (#10817)"
+            );
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("pg-maint: review_due sweep failed: {e}"),
+    }
     pg_pending_timeout_tick(app).await;
 }
 
@@ -207,6 +219,40 @@ pub async fn pg_agent_quota_reset_tick(store: &dyn crate::store::MemoryStore) {
 /// lock, then runs its later legs.
 ///
 /// `archive_max_days` is the validated retention bound: `None` deletes no
+/// v1.1.0 (#10817) — run one PostgreSQL parked-note review sweep tick:
+/// executes [`crate::curator::review_due::execute_review_due_sweep_sal`]
+/// (emitting `#10813` `a2a_delivery_events` and persisting idempotent metadata
+/// stamps) and dispatches real `memory_review_due` webhooks via
+/// [`crate::handlers::dispatch_event_postgres`] for every emitted event.
+///
+/// # Errors
+/// Propagates SAL sweep errors.
+#[cfg(feature = "sal")]
+pub async fn run_pg_review_due_sweep_tick(
+    app: &crate::handlers::AppState,
+    now: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<crate::curator::review_due::ReviewDueSweepReport> {
+    let report = crate::curator::review_due::execute_review_due_sweep_sal(
+        app.store.as_ref(),
+        now,
+        &crate::curator::review_due::ReviewDueSweepConfig::default(),
+    )
+    .await?;
+    for ev in &report.events {
+        let details = crate::curator::review_due::review_due_event_details(ev);
+        crate::handlers::dispatch_event_postgres(
+            app,
+            &ev.event_type,
+            &ev.memory_id,
+            &ev.namespace,
+            ev.owner_agent_id.as_deref(),
+            Some(details),
+        )
+        .await;
+    }
+    Ok(report)
+}
+
 /// archived row; `Some(d)` deletes only the archived rows older than `d`
 /// days (#9945).
 #[doc(hidden)]

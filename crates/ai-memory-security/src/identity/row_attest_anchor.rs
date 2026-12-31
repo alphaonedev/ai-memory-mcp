@@ -53,12 +53,20 @@ const OPERATOR_KEYGEN_PUB_FILE: &str = crate::governance::rules_store::OPERATOR_
 /// Stem suffix of an X25519 (encryption, escrow) public key such as
 /// `recovery.x25519.pub` (A-5): never an Ed25519 row signer.
 const X25519_STEM_SUFFIX: &str = ".x25519";
-/// #10521 (`PQC-P1-2`) — reserved post-quantum / hybrid key suffixes allowed
-/// in the key directory so `v1.0.5 -> v1.1.0` rolling upgrades never trip
-/// [`Unanchored::Malformed`]. Both stem-suffix (`<agent>.mldsa65.pub[.ts]`)
-/// and trailing-suffix (`<agent>.pub.mldsa65[.ts]`) forms are skipped by the
-/// Ed25519-only v1.0.5 row-attestation trust anchor.
-pub const RESERVED_PQC_KEY_SUFFIXES: [&str; 4] = [".mldsa65", ".mlkem768", ".hybrid", ".pqc"];
+/// #10521 (`PQC-P1-2` / H-7) — reserved post-quantum / hybrid key suffixes
+/// allowed in the key directory so `v1.0.5 -> v1.1.0` rolling upgrades and live
+/// CNSA 2.0 ML-DSA-87 / ML-KEM-1024 keys never trip [`Unanchored::Malformed`].
+/// Both stem-suffix (`<agent>.mldsa87.pub[.ts]`, `<agent>.mlkem1024.pub`) and
+/// trailing-suffix (`<agent>.pub.mldsa87[.ts]`) forms are skipped by the
+/// Ed25519 row-attestation trust anchor.
+pub const RESERVED_PQC_KEY_SUFFIXES: [&str; 6] = [
+    ".mldsa65",
+    ".mldsa87",
+    ".mlkem768",
+    ".mlkem1024",
+    ".hybrid",
+    ".pqc",
+];
 /// Ed25519 public key length in bytes.
 const PUBLIC_KEY_LEN: usize = ed25519_dalek::PUBLIC_KEY_LENGTH;
 /// Directory entries the loader reads before it refuses the anchor as

@@ -197,7 +197,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         &addr,
         &mut bootstrap,
         Arc::clone(&tls_reload_slot),
-    );
+    )?;
 
     let checkpoint_state = bootstrap.db_state.clone();
     let drain_metrics = bootstrap.deferred_audit_metrics.clone();
@@ -236,6 +236,22 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
             key_path: tls_material.key_path.clone(),
             mtls_allowlist: args.mtls_allowlist.clone(),
         });
+        #[cfg(feature = "a2a-grpc")]
+        if let Some((_, grpc_handle)) = serve_helpers::spawn_a2a_grpc_listener(
+            app_state.clone(),
+            &tls_material.cert_path,
+            &tls_material.key_path,
+            app_config.effective_a2a_grpc_bind().as_deref(),
+            app_config.effective_a2a_grpc_client_ca().as_deref(),
+            app_state.runtime.shutdown_token.clone(),
+        )
+        .await?
+        {
+            server_aux_tasks_for_run
+                .lock()
+                .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
+                .push(grpc_handle);
+        }
         let app = crate::build_router_with_timeout(api_key_state, app_state, request_timeout);
         let grace = std::time::Duration::from_secs(args.shutdown_grace_secs);
         let handle = axum_server::Handle::new();
@@ -250,7 +266,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
             .push(signal_task);
 
         if prepared.cert_peer_bindings.is_some() || prepared.agent_table.is_some() {
-            axum_server::bind(prepared.socket_addr)
+            axum_server::from_tcp(prepared.listener)?
                 .acceptor(tls::serve_rustls_acceptor_with_bindings(
                     &prepared.tls_config,
                     prepared.cert_peer_bindings,
@@ -260,7 +276,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
                 .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
                 .await?;
         } else {
-            axum_server::bind(prepared.socket_addr)
+            axum_server::from_tcp(prepared.listener)?
                 .acceptor(tls::serve_rustls_acceptor(&prepared.tls_config))
                 .handle(handle)
                 .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())

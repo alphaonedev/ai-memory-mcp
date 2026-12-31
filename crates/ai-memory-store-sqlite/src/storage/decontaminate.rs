@@ -119,7 +119,7 @@ pub fn observe_and_release_sqlite(
         _ => return Ok(Observed::NotContained),
     }
     let plan = plan_release(parse_metadata(meta.as_deref()).as_ref());
-    let now = release_now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let changed = tx.execute(
         "UPDATE memories SET lifecycle_state = ?1, \
          metadata = CASE WHEN json_valid(metadata) THEN CASE WHEN json_type(metadata) = 'object' \
@@ -314,7 +314,7 @@ fn decontaminate_subtree_write_sqlite(
     super::record_stop::gate_storage_conn(conn)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let candidates = collect_subtree_candidates_sqlite(&tx, root_id, max_depth)?;
-    let now = release_now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     let mut report = SubtreeDecontaminateReport {
         root_id: root_id.to_string(),
         dry_run: false,

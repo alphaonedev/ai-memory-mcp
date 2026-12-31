@@ -339,7 +339,8 @@ impl PostgresStore {
 
     pub(super) async fn migrate_v98(&self) -> StoreResult<()> {
         debug_assert!(
-            MIGRATION_V98_CANONICAL_INBOX_NAMESPACE.contains("archived_memories"),
+            MIGRATION_V98_CANONICAL_INBOX_NAMESPACE
+                .contains(ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES),
             "#3401: the v98 DDL doc twin must migrate archived inbox rows"
         );
         let mut tx = self

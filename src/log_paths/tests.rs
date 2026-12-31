@@ -177,13 +177,29 @@ fn audit_dir_platform_default_resolves_per_os() {
     env.unset();
     let _inv = EnvGuard::capture("INVOCATION_ID");
     _inv.unset();
-    let resolved = resolve_audit_dir(None, None).unwrap();
-    assert_eq!(resolved.source, PathSource::PlatformDefault);
-    let s = resolved.path.to_string_lossy().to_string();
-    assert!(
-        s.contains("ai-memory") && s.contains("audit"),
-        "audit platform default should mention ai-memory and audit, got {s}"
-    );
+    match resolve_audit_dir(None, None) {
+        Ok(resolved) => {
+            assert_eq!(resolved.source, PathSource::PlatformDefault);
+            let s = resolved.path.to_string_lossy().to_string();
+            assert!(
+                s.contains("ai-memory") && s.contains("audit"),
+                "audit platform default should mention ai-memory and audit, got {s}"
+            );
+        }
+        Err(err) => {
+            // #8906: on Linux umask-0002 runners where the host's pre-existing
+            // platform-default `~/.local/state/ai-memory/audit` directory is
+            // group-writable (0o775), `enforce_not_world_writable` refuses it
+            // with an error naming the resolved platform-default path.
+            let msg = err.to_string();
+            assert!(
+                msg.contains("ai-memory")
+                    && msg.contains("audit")
+                    && (msg.contains("group-writable") || msg.contains("world-writable")),
+                "unexpected resolve_audit_dir platform-default error: {msg}"
+            );
+        }
+    }
 }
 
 #[test]

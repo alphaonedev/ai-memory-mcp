@@ -47,6 +47,10 @@ pub fn tool_examples(name: &str) -> Vec<crate::config::ToolExample> {
             json!({"source_id": "<uuid-a>", "target_id": "<uuid-b>", "relation": "derives_from"}),
             "Signed directional edge; returns {linked, source_id, target_id, relation, invalidation_notified, contaminated_stamped, attest_level}.",
         )],
+        tn::MEMORY_RESOLVE => vec![ex(
+            json!({"winner_id": "<uuid-winner>", "loser_id": "<uuid-loser>", "mode": "demote"}),
+            "Atomically link winner supersedes loser, demote or archive loser, and refresh winner TTL.",
+        )],
         tn::MEMORY_REFLECT => vec![ex(
             // v0.7.0 #1325 — example payload is byte-equal to a valid call.
             // Canonical parser field is `source_ids` (NOT `memory_ids`);
@@ -277,6 +281,9 @@ mod example_validity_1644_tests {
                     }
                     x if x == tn::MEMORY_LINK => {
                         parses_as::<crate::link::LinkRequest>(&name, call);
+                    }
+                    x if x == tn::MEMORY_RESOLVE => {
+                        parses_as::<crate::resolve::ResolveRequest>(&name, call);
                     }
                     x if x == tn::MEMORY_REFLECT => {
                         parses_as::<crate::reflect::ReflectRequest>(&name, call);

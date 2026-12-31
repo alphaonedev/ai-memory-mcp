@@ -182,7 +182,7 @@ Notes:
 
 ### `[encryption]`
 
-Declared in `src/config.rs` (`EncryptionSection`). Controls **app-level ChaCha20-Poly1305 per-row content encryption** (envelope versions `0x02` per-agent HKDF+AAD, `0x03` per-record DEK crypto-erasable, `0x04` erased tombstone, and `0x05` E2E scope envelope crypto-erasable; both `0x03` and `0x05` support crypto-erase). Distinct from whole-database SQLCipher, which separately requires compiling with `--features sqlcipher` and passing a passphrase via `--db-passphrase-file` or `AI_MEMORY_DB_PASSPHRASE`.
+Declared in `src/config.rs` (`EncryptionSection`). Controls **app-level per-row content encryption** (envelope versions `0x02` per-agent HKDF+AAD, `0x03` per-record DEK crypto-erasable, `0x04` erased tombstone, `0x05` E2E scope envelope crypto-erasable, and `0x06` post-quantum Envelope v3 ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM crypto-erasable; `0x03`, `0x05`, and `0x06` all support crypto-erase). Distinct from whole-database SQLCipher, which separately requires compiling with `--features sqlcipher` and passing a passphrase via `--db-passphrase-file` or `AI_MEMORY_DB_PASSPHRASE`.
 
 | Key | Rust Type | Default | Env Override | Valid Values & Notes |
 |---|---|---|---|---|
@@ -282,7 +282,7 @@ Declared in `src/config.rs` (`StorageSection`).
 | `max_memory_mb` | `Option<usize>` | `None` | — | **Inert / never enforced:** emits a one-shot `WARN` pointing to `[limits].max_storage_bytes`. |
 | `db_mmap_size_bytes` | `Option<i64>` | `268435456` (256 MiB) | `AI_MEMORY_DB_MMAP_SIZE` | SQLite `PRAGMA mmap_size` in bytes. `0` disables mmap; negative values fall through. |
 | `age_projection_mode` | `Option<String>` | `"sync"` | `AI_MEMORY_AGE_PROJECTION_MODE` | PostgreSQL-only graph projection mode for link writes: `"sync"` (inline Apache AGE `MERGE`) or `"deferred"` (enqueue to `kg_projection_outbox` for background drainer). Unparseable values fall back to `"sync"`. Ignored on SQLite. |
-| `append_only` | `Option<bool>` | `false` | `AI_MEMORY_APPEND_ONLY` | Routes memory mutations through the signed `memory_revisions` append-only ledger. Required `true` (paired with an armed daemon audit signing key) for `enterprise-federation` posture check #19. |
+| `append_only` | `Option<bool>` | `false` | `AI_MEMORY_APPEND_ONLY` | Routes memory mutations through the signed `memory_revisions` append-only ledger and routes `memory_delete` / `DELETE /api/v1/memories/{id}` through archive-first soft-delete (`archived_memories`, preserving auditability while explicit GDPR crypto-erase remains available via `memory_forget`; `#10843`). Required `true` (paired with an armed daemon audit signing key) for `enterprise-federation` posture check #19. |
 | `lineage_dag` | `Option<bool>` | `true` | `AI_MEMORY_LINEAGE_DAG` | Populates `memory_links.source_cid`/`target_cid`, enforces acyclicity on derivation edges, and activates the lineage query surface. Set `false` for legacy behavior. |
 | `consolidate_tombstone_sources` | `Option<bool>` | Tracks `lineage_dag` (`true`) | `AI_MEMORY_CONSOLIDATE_TOMBSTONE_SOURCES` | Tombstones source memories on consolidation (retaining `id` + `cid` and navigable `derived_from` edges) rather than hard-deleting them. Set `false` when hard-delete on consolidation is required. |
 

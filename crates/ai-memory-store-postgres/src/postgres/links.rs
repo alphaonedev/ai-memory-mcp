@@ -255,30 +255,38 @@ impl PostgresStore {
             if let (Some(source_at), Some(target_at)) = (source_at, target_at) {
                 // Mirror the sqlite three-arm decision. The O(1) strict-instant
                 // fast paths are UNCHANGED: Greater -> reject the forward
-                // (older -> newer) edge; Less -> admit the proper child ->
-                // parent edge. Only the EQUAL-instant case changes (#3041).
-                let refuse = match target_at.cmp(&source_at) {
-                    std::cmp::Ordering::Greater => true,
-                    std::cmp::Ordering::Less => false,
+                // (older -> newer) edge with the dedicated LinkForwardTimestamp
+                // variant carrying the actual relation (#10843); Less -> admit
+                // the proper child -> parent edge; Equal -> cycle check (#3041).
+                match target_at.cmp(&source_at) {
+                    std::cmp::Ordering::Greater => {
+                        return Err(StoreError::LinkRefused {
+                            detail: ai_memory_sal::sal_types::storage_error::StorageError::LinkForwardTimestamp {
+                                source_id: link.source_id.clone(),
+                                target_id: link.target_id.clone(),
+                                relation: link.relation.as_str().to_string(),
+                            }
+                            .to_string(),
+                        });
+                    }
+                    std::cmp::Ordering::Less => {}
                     std::cmp::Ordering::Equal => {
-                        Self::lineage_would_close_cycle_pg_on(
+                        if Self::lineage_would_close_cycle_pg_on(
                             &mut *conn,
                             &link.source_id,
                             &link.target_id,
                         )
                         .await
-                    }
-                };
-                if refuse {
-                    return Err(StoreError::LinkRefused {
-                        // Byte-identical wire body to the sqlite guard (the
-                        // LINK_CYCLE_ERR_PREFIX envelope, HTTP 409).
-                        detail: ai_memory_sal::sal_types::storage_error::StorageError::LinkReflectionCycle {
-                            source_id: link.source_id.clone(),
-                            target_id: link.target_id.clone(),
+                        {
+                            return Err(StoreError::LinkRefused {
+                                detail: ai_memory_sal::sal_types::storage_error::StorageError::LinkReflectionCycle {
+                                    source_id: link.source_id.clone(),
+                                    target_id: link.target_id.clone(),
+                                }
+                                .to_string(),
+                            });
                         }
-                        .to_string(),
-                    });
+                    }
                 }
             }
         }

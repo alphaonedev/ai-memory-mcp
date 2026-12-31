@@ -12,7 +12,7 @@ not just each individual signed payload. Verify end-to-end with
 - **Issue trail:** [#698](https://github.com/alphaonedev/ai-memory-mcp/issues/698).
 - **Code paths:** [`src/signed_events.rs`](../src/signed_events.rs),
   the `migrate_v34_backfill_chain` function in
-  [`src/storage/migrations.rs`](../src/storage/migrations.rs).
+  [`src/storage/migrations.rs`](../crates/ai-memory-store-sqlite/src/storage/migrations.rs).
 - **Schema:**
   - [`migrations/sqlite/0020_v07_signed_events.sql`](../migrations/sqlite/0020_v07_signed_events.sql)
     — base `signed_events` table (schema v25 origin; the v34 chain
@@ -69,10 +69,10 @@ struct-literal tail to leave them empty.
 
 **Unsigned posture.** Per-row Ed25519 `sig` population is gated on
 the resolved daemon `agent_id` having a `*.priv` keypair on disk
-under the key directory ([`load_daemon_signing_key`](../src/governance/audit/keys.rs)).
+under the key directory ([`load_daemon_signing_key`](../crates/ai-memory-security/src/governance/audit/keys.rs)).
 Since #3354 a ledger-writing command generates that key at boot when it
-is absent ([`ensure_daemon_signing_key`](../src/governance/audit/keys.rs)) and
-refuses to start ([`unsigned_ledger_refusal`](../src/governance/audit/keys.rs))
+is absent ([`ensure_daemon_signing_key`](../crates/ai-memory-security/src/governance/audit/keys.rs)) and
+refuses to start ([`unsigned_ledger_refusal`](../crates/ai-memory-security/src/governance/audit/keys.rs))
 when it can neither load nor generate one, so a writer never runs
 keyless (a writer is every command outside the egress, remediation and
 read-only verbs enumerated by `ledger_writer` in `src/main.rs`; serve, mcp
@@ -87,7 +87,7 @@ facts (`daemon_signing`, `signing`), not by a boot line.
 A fresh v0.7.0 install starts at v34 and writes the chain from row 1.
 A v0.7-alpha install at v33 has rows without `prev_hash` /
 `sequence`; the `migrate_v34_backfill_chain` function in
-[`src/storage/migrations.rs`](../src/storage/migrations.rs) walks the
+[`src/storage/migrations.rs`](../crates/ai-memory-store-sqlite/src/storage/migrations.rs) walks the
 existing rows in `rowid` order, assigns sequential `sequence`
 numbers, and computes `prev_hash` from the prior row's canonical
 bytes. The backfill is **idempotent** — re-running on an
@@ -105,7 +105,7 @@ collide with the legitimately-backfilled first row on the UNIQUE
 index, masking a real migration-needed state behind a misleading
 SQLITE_CONSTRAINT_UNIQUE.
 
-Pinned by [`tests/signed_events_chain_v34.rs`](../tests/signed_events_chain_v34.rs):
+Pinned by [`tests/signed_events_chain_v34.rs`](../tests/it_sqlite_a2a_coord/signed_events_chain_v34.rs):
 
 - First-row `prev_hash` is zero.
 - Multi-row chaining (each row's `prev_hash` = SHA-256 of prior
@@ -157,7 +157,7 @@ failures are surfaced separately because they are a disjoint
 property: the chain may still be intact even if individual
 signatures fail.
 
-Pinned by [`tests/cli_verify_chain.rs`](../tests/cli_verify_chain.rs).
+Pinned by [`tests/cli_verify_chain.rs`](../tests/it_sqlite_http_cli/cli_verify_chain.rs).
 
 ### Daemon signature domains and the legacy cutoff (#10074)
 
@@ -215,7 +215,7 @@ reflection ancestry attestation lives in the per-edge signatures.
 `signed_events` writes happen on the substrate `storage::insert` path
 under a transactional wrap that the PE-3 wire-point hook elevates so
 the chain stays monotonic under concurrent writers. The
-[`tests/deferred_audit_soak.rs`](../tests/deferred_audit_soak.rs)
+[`tests/deferred_audit_soak.rs`](../tests/it_sqlite_governance/deferred_audit_soak.rs)
 soak fires 5,000 concurrent inserts and asserts the chain walk passes
 afterwards. `append_signed_event`
 ([`src/signed_events.rs::append_signed_event`](../src/signed_events.rs)) wraps in a
@@ -318,7 +318,7 @@ post-hoc — a strong signal for incident response.
 canonical-CBOR bytes; the key material is the agent's identity
 keypair at `<key_dir>/<agent-id>.{pub,priv}` (key dir:
 `AI_MEMORY_KEY_DIR`, default platform config dir +
-`/ai-memory/keys` — [`src/identity/keypair.rs`](../src/identity/keypair.rs)).
+`/ai-memory/keys` — [`src/identity/keypair.rs`](../crates/ai-memory-security/src/identity/keypair.rs)).
 Rotation:
 
 1. **Back up the old key material first** (copy

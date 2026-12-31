@@ -130,6 +130,8 @@ fn handle_get_resolves_by_prefix_and_includes_links() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let id = db::insert(&conn, &mem).unwrap();
     let req = make_tools_call("memory_get", json!({"id": id}));
@@ -180,6 +182,8 @@ fn handle_get_links_returns_outbound_and_inbound() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     let mut tgt = src.clone();
     tgt.id = uuid::Uuid::new_v4().to_string();

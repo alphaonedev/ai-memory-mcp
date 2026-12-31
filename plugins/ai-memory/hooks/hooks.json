@@ -20,6 +20,17 @@
           }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory boot --quiet --limit 10 --budget-tokens 4096"
+          }
+        ]
+      }
     ]
   }
 }

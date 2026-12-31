@@ -235,12 +235,7 @@ pub async fn check_duplicate(
                 // contract (and the sqlite lane) put the nearest row's id.
                 // `storage_backend` stays additive on this lane.
                 let mut body = check_duplicate_response(&check);
-                if let Some(obj) = body.as_object_mut() {
-                    obj.insert(
-                        field_names::STORAGE_BACKEND.to_string(),
-                        serde_json::Value::String("postgres".to_string()),
-                    );
-                }
+                let _ = body.as_object_mut();
                 Json(body).into_response()
             }
             Err(e) => store_err_to_response(e),

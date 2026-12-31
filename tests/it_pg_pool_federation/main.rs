@@ -214,6 +214,8 @@ mod merge_barrier_9147;
 #[allow(clippy::too_many_lines)]
 mod merge_barrier_target_row_9187;
 mod p1_8_dlq_retention_quarantine_9624_9623;
+#[cfg(feature = "sal-postgres")]
+mod pg_federation_greatest_expiry_2514;
 #[allow(clippy::doc_markdown)]
 #[cfg(feature = "sal-postgres")]
 #[allow(

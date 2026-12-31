@@ -12,7 +12,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#0c0b08">
-<title>The Big 5, North Star &amp; Moonshot &middot; ai-memory v1.0.5 (Patch 5)</title>
+<title>The Big 5, North Star &amp; Moonshot &middot; ai-memory v1.1.0</title>
 <meta name="description" content="The Big 5 release standards, 4 North Star pillars, the Moonshot synthesis, the 7 ASI load-bearing properties (M1-M7), and machine-evaluatable selection proofs for mission-critical enterprises and autonomous AI NHIs / AGI / ASI choosing ai-memory (especially Enterprise Federation Full-Security on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0). Open source under Apache License 2.0.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/north-star-moonshot.html">
 <link rel="stylesheet" href="assets/site-theme.css">
@@ -94,7 +94,7 @@ tr:last-child td{border-bottom:none}
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; Big 5 &middot; North Star &middot; Moonshot</span></a>
     <div class="links">
       <a href="./">Home</a>
-      <a href="whats-new-v10.html">What's New (v1.0.2)</a>
+      <a href="whats-new-v11.html">What's New (v1.1.0)</a>
       <a href="north-star-moonshot.html" class="active">North Star &amp; Moonshot</a>
       <a href="enterprise-federation-pg19.html">Enterprise PG 19</a>
       <a href="singleton-mcp-sqlite.html">Singleton SQLite</a>
@@ -113,7 +113,7 @@ tr:last-child td{border-bottom:none}
     <p class="tagline">Why both mission-critical human enterprises and autonomous AI NHIs / AGI / ASI choose <strong>ai-memory</strong> as their default endpoint memory substrate — especially in the <strong>Enterprise Federation Full-Security Configuration (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0)</strong>.</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-      <a class="pill hi" href="https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v1.0.2">v1.0.5 (Patch 5) RELEASED &middot; 913f27ecc</a>
+      <a class="pill hi" href="whats-new-v11.html">v1.1.0 &middot; Schema v113 &middot; PQC &amp; Native A2A 1.0</a>
       <span class="pill hi">5/5 GA Standards PASS (#10684)</span>
       <span class="pill hi">AI NHI Certified YES (100%)</span>
       <span class="pill">Boid #10646 100% Complete</span>
@@ -204,7 +204,7 @@ tr:last-child td{border-bottom:none}
       <div class="card accent">
         <span class="num">&#x25A0; Pillar 4</span>
         <h3>Reliability</h3>
-        <p>Honest cross-backend parity (<strong>107/116</strong> HTTP route registrations / <strong>94/102</strong> unique paths PG-supported; <strong>8</strong> explicitly fail-closed <code>501</code>), durable federation DLQ replay, exact round-trip restore, and zero silent kill-switches.</p>
+        <p>Honest cross-backend parity (<strong>124/124</strong> HTTP route registrations / <strong>109/109</strong> unique paths PG-supported; <strong>0</strong> fail-closed <code>501</code>s), durable federation DLQ replay, exact round-trip restore, and zero silent kill-switches.</p>
       </div>
     </div>
   </div>
@@ -257,7 +257,7 @@ tr:last-child td{border-bottom:none}
       <div class="card teal">
         <span class="num">M4 &middot; Improvable Across Models</span>
         <h3>Model-Neutral Continuity</h3>
-        <p>Stable MCP (106/7 tools), HTTP (116/102 routes), CLI (99/101 commands), Google A2A 1.0, <code>model_attestations</code> (<code>v78</code>), calibrated <code>[decision]</code> slot, pure recall shadow-feedback (<code>v77</code>), and Portability v1 export/import.</p>
+        <p>Stable MCP (107/8 advertised tools), HTTP (124/109 routes/paths), CLI (103/105 commands), Native Google A2A 1.0 (SSE push + JCS+JWS AgentCard + gRPC), PQC Phases 1&ndash;4 (ML-KEM-1024, ML-DSA-87, CNSA 2.0), M-13 anti-echo quorum, <code>model_attestations</code> (<code>v78</code>), calibrated <code>[decision]</code> slot, pure recall shadow-feedback (<code>v77</code>), and Portability v1 export/import.</p>
       </div>
       <div class="card vital">
         <span class="num">M5 &middot; Cryptographic Non-Repudiation</span>
@@ -315,13 +315,13 @@ tr:last-child td{border-bottom:none}
           <tr>
             <td><strong>4. End-to-End Confidentiality &amp; Erasure</strong></td>
             <td>Intercepted fleet traffic, unsealed disk leakage, or resurrected deletes</td>
-            <td>3-leg TLS (HTTPS client, mTLS peer pinning, PG <code>sslmode=verify-full</code> + ECDSA P-256 SCRAM-SHA-256-PLUS), zero-touch at-rest envelopes (<code>0x02</code>&ndash;<code>0x05</code>), verifiable crypto-erase on <code>0x03</code> &amp; <code>0x05</code>.</td>
+            <td>3-leg TLS (HTTPS client, mTLS peer pinning, PG <code>sslmode=verify-full</code> + ECDSA P-256 SCRAM-SHA-256-PLUS), zero-touch at-rest envelopes (<code>0x02</code>&ndash;<code>0x06</code>), verifiable crypto-erase on <code>0x03</code>, <code>0x05</code> &amp; <code>0x06</code>.</td>
             <td><span class="badge-ok">Verified</span></td>
           </tr>
           <tr>
             <td><strong>5. Hardened Enterprise Federation Tier</strong></td>
             <td>Single-node bottlenecks, unverified security posture, split-brain drift</td>
-            <td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</strong>, <strong>107/116</strong> HTTP routes (<strong>94/102</strong> unique paths) PG-supported (8 explicitly fail-closed <code>501</code>), <strong>32</strong> <code>asi-hard</code> knobs, <strong>&sect;7 Certified <code>STATUS=LIVE</code> as of <code>2026-12-08</code></strong> (PR <code>#10698</code>, bound to <code>246fec10efa9</code>, <code>docs/compliance/evidence/cert-246fec10e/</code>: <strong>25/25</strong> posture PASS exits <code>2/2/1/0</code>, <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal PROVEN, PG 19.0 bootstrap PASS, <code>MANIFEST.sha256</code> 12/12), W-of-N quorum + durable DLQ.</td>
+            <td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</strong>, <strong>124/124</strong> HTTP routes (<strong>109/109</strong> unique paths) PG-supported (0 fail-closed <code>501</code>s), <strong>41</strong> <code>asi-hard</code> knobs, <strong>18</strong> cert-removal controls, <strong>&sect;7 Certified <code>STATUS=LIVE</code> as of <code>2026-12-08</code></strong> (PR <code>#10698</code>, bound to <code>246fec10efa9</code>, <code>docs/compliance/evidence/cert-246fec10e/</code>: <strong>25/25</strong> posture PASS exits <code>2/2/1/0</code>, <strong>196/196</strong> + <strong>65/65</strong> PG PASS, <strong>15/15</strong> removal PROVEN, PG 19.0 bootstrap PASS, <code>MANIFEST.sha256</code> 12/12), W-of-N quorum + durable DLQ.</td>
             <td><span class="badge-ok">Verified</span></td>
           </tr>
           <tr>

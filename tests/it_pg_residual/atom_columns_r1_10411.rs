@@ -627,6 +627,17 @@ async fn admin_import_refuses_a_merged_row_10411() {
     let body = admin_body(&src, None).await;
     let dest = dir.path().join("dest.db");
     seed_dest(&dest, &[(OTHER_ID, CHILD_TITLE)]);
+    // #8932/#8968: `admin_import` restamps incoming rows to `ADMIN` and
+    // refuses cross-owner `(title, namespace)` overwrites via `owner_guard`.
+    // Align the pre-existing destination row's owner to `ADMIN` so this test
+    // exercises same-owner merge detection (`#10411` F2) without weakening
+    // cross-owner `owner_guard`.
+    raw(&dest)
+        .execute(
+            "UPDATE memories SET metadata = json_set(metadata, '$.agent_id', ?1) WHERE id = ?2",
+            rusqlite::params![ADMIN, OTHER_ID],
+        )
+        .expect("align dest row owner to ADMIN");
     assert_admin_refused(&dest, &body, REASON_CHILD_MERGED, 1).await;
     assert_eq!(atom_columns(&dest, OTHER_ID), ALL_NULL);
     assert_eq!(content(&dest, OTHER_ID), DEST_CONTENT);

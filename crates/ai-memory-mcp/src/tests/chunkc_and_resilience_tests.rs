@@ -64,6 +64,8 @@ fn chunkc_promote_governance_pending() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&conn, &mem).unwrap()
     };
@@ -138,6 +140,8 @@ fn chunkc_promote_governance_denied() {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(&conn, &mem).unwrap()
     };
@@ -320,7 +324,10 @@ fn chunkc_namespace_inherit_chain_surfaces_governance() {
     assert!(payload["count"].as_u64().unwrap() >= 1);
     let standards = payload["standards"].as_array().unwrap();
     for entry in standards {
-        assert!(entry["governance"].is_object());
+        assert!(
+            entry["governance"].is_null(),
+            "#3395: NoGovernance standard in chain must serialize as null; got: {entry}"
+        );
     }
 }
 
@@ -777,6 +784,8 @@ fn chunkc_archive_gc_real_run_invokes_db_gc() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(&conn, &mem).unwrap();
     let req = make_tools_call("memory_gc", json!({"dry_run": false}));
@@ -824,6 +833,8 @@ fn chunkc_archive_gc_dry_run_returns_count() {
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin: crate::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     };
     db::insert(&conn, &mem).unwrap();
     let req = make_tools_call("memory_gc", json!({"dry_run": true}));

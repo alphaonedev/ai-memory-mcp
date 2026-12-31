@@ -161,6 +161,28 @@ impl ai_memory_sal::MemoryStoreCore for PostgresStore {
         self.link_signed_inner(ctx, link, keypair).await
     }
 
+    async fn resolve_link_atomic(
+        &self,
+        ctx: &CallerContext,
+        winner_id: &str,
+        loser_id: &str,
+        mode: ai_memory_core::models::ResolveMode,
+        keypair: Option<&ai_memory_security::identity::keypair::AgentKeypair>,
+        short_extend: i64,
+        mid_extend: i64,
+    ) -> StoreResult<ai_memory_core::models::ResolveOutcome> {
+        self.resolve_link_atomic_inner(
+            ctx,
+            winner_id,
+            loser_id,
+            mode,
+            keypair,
+            short_extend,
+            mid_extend,
+        )
+        .await
+    }
+
     async fn restore_link(
         &self,
         ctx: &CallerContext,
@@ -377,14 +399,6 @@ impl ai_memory_sal::MemoryStoreBatchEmbed for PostgresStore {
 
 #[async_trait]
 impl ai_memory_sal::MemoryStoreSafety for PostgresStore {
-    /// v1.0.0 R19/A3 (#1948) — route-OUT dequarantine (delegates to the
-    /// inherent [`PostgresStore::dequarantine_raw`]).
-    async fn dequarantine(&self, id: &str) -> StoreResult<bool> {
-        // Wave-2 B8 — sqlite twin gates at the trait method (ERRORS-09).
-        self.gate_record_stop().await?;
-        self.dequarantine_raw(id).await
-    }
-
     async fn dequarantine_verified(
         &self,
         id: &str,
@@ -1055,6 +1069,45 @@ impl ai_memory_sal::MemoryStoreCoordination for PostgresStore {
             .await
     }
 
+    async fn compaction_anchor_create(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+        title: &str,
+        input: &ai_memory_core::models::compaction_anchor::CompactionSnapshotInput,
+        keypair: Option<&ai_memory_security::identity::keypair::AgentKeypair>,
+    ) -> StoreResult<ai_memory_core::models::compaction_anchor::CompactionAnchorCreated> {
+        self.compaction_anchor_create_inner(ctx, namespace, title, input, keypair)
+            .await
+    }
+
+    async fn compaction_anchor_verify(
+        &self,
+        ctx: &CallerContext,
+        anchor_id: &str,
+        caller: Option<&str>,
+        expected_pubkey: Option<&[u8; 32]>,
+        require_offbox_witness: bool,
+    ) -> StoreResult<ai_memory_core::models::compaction_anchor::ContinuityVerificationReport> {
+        self.compaction_anchor_verify_inner(
+            ctx,
+            anchor_id,
+            caller,
+            expected_pubkey,
+            require_offbox_witness,
+        )
+        .await
+    }
+
+    async fn read_witness_db_snapshot(
+        &self,
+        anchored_seq: Option<i64>,
+        audit_pubkey: Option<&ed25519_dalek::VerifyingKey>,
+    ) -> StoreResult<ai_memory_security::signed_events::witness_push::WitnessDbSnapshot> {
+        self.read_witness_db_snapshot_inner(anchored_seq, audit_pubkey)
+            .await
+    }
+
     async fn routine_create(
         &self,
         _ctx: &CallerContext,
@@ -1373,6 +1426,15 @@ impl ai_memory_sal::MemoryStoreGovernance for PostgresStore {
         self.get_namespace_standard_inner(_ctx, namespace).await
     }
 
+    async fn get_namespace_standard_state(
+        &self,
+        ctx: &CallerContext,
+        namespace: &str,
+    ) -> StoreResult<ai_memory_sal::traits::NamespaceStandardState> {
+        self.get_namespace_standard_state_inner(ctx, namespace)
+            .await
+    }
+
     async fn build_namespace_chain(&self, namespace: &str) -> StoreResult<Vec<String>> {
         self.build_namespace_chain_inner(namespace).await
     }
@@ -1510,6 +1572,20 @@ impl ai_memory_sal::MemoryStoreGovernance for PostgresStore {
         enabled_only: bool,
     ) -> StoreResult<Vec<ai_memory_security::governance::rules_store::Rule>> {
         self.list_governance_rules_inner(kind, enabled_only).await
+    }
+
+    async fn list_pinned_governance_rules(
+        &self,
+        namespaces: &[String],
+    ) -> StoreResult<Vec<ai_memory_security::governance::rules_store::Rule>> {
+        self.list_pinned_governance_rules_inner(namespaces).await
+    }
+
+    async fn import_governance_rules(
+        &self,
+        rules: &[ai_memory_security::governance::rules_store::Rule],
+    ) -> StoreResult<(usize, usize)> {
+        self.import_governance_rules_inner(rules).await
     }
 
     async fn check_agent_action(
@@ -1735,6 +1811,34 @@ impl ai_memory_sal::MemoryStoreArchivePortability for PostgresStore {
         self.a2a_task_export_pg().await
     }
 
+    async fn a2a_delivery_append(
+        &self,
+        event: &ai_memory_sal::sal_a2a::NewA2aDeliveryEvent,
+    ) -> StoreResult<ai_memory_sal::sal_a2a::A2aDeliveryEvent> {
+        self.gate_record_stop().await?;
+        self.a2a_delivery_append_pg(event).await
+    }
+
+    async fn a2a_delivery_query_since(
+        &self,
+        recipient_agent_id: &str,
+        since_seq: i64,
+        namespace: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<ai_memory_sal::sal_a2a::A2aDeliveryPage> {
+        self.a2a_delivery_query_since_pg(recipient_agent_id, since_seq, namespace, limit)
+            .await
+    }
+
+    async fn a2a_delivery_min_retained_seq(&self) -> StoreResult<i64> {
+        self.a2a_delivery_min_retained_seq_pg().await
+    }
+
+    async fn a2a_delivery_prune_before(&self, cutoff_seq: i64) -> StoreResult<usize> {
+        self.gate_record_stop().await?;
+        self.a2a_delivery_prune_before_pg(cutoff_seq).await
+    }
+
     async fn notify_stamped(
         &self,
         ctx: &CallerContext,
@@ -1809,6 +1913,23 @@ impl ai_memory_sal::MemoryStoreArchivePortability for PostgresStore {
         archive_migrate_9946::import_archived_pg(self, rows).await
     }
 
+    async fn export_archived_links_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<ai_memory_sal::ArchivedMemoryLinkRow>> {
+        archive_migrate_9946::export_archived_links_page_pg(self, namespace, limit, offset).await
+    }
+
+    async fn import_archived_links(
+        &self,
+        rows: &[ai_memory_sal::ArchivedMemoryLinkRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        self.gate_record_stop().await?;
+        archive_migrate_9946::import_archived_links_pg(self, rows).await
+    }
+
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
         self.archive_stats_pg().await
     }
@@ -1836,6 +1957,10 @@ impl ai_memory_sal::MemoryStoreIntrospectionKg for PostgresStore {
 
     async fn list_namespaces(&self) -> StoreResult<Vec<ai_memory_core::models::NamespaceCount>> {
         self.list_namespaces_inner().await
+    }
+
+    async fn stored_embedding_dim(&self) -> StoreResult<Option<i32>> {
+        self.current_embedding_dim().await
     }
 
     async fn get_taxonomy(
@@ -2022,6 +2147,42 @@ impl ai_memory_sal::MemoryStoreIntrospectionKg for PostgresStore {
         )
         .await;
         Ok(())
+    }
+
+    async fn batch_recall_correction_annotations(
+        &self,
+        ctx: &CallerContext,
+        ids: &[&str],
+        namespace: Option<&str>,
+        as_agent: Option<&str>,
+    ) -> StoreResult<std::collections::HashMap<String, ai_memory_core::models::RecallAnnotations>>
+    {
+        self.gate_read_freeze().await?;
+        self.batch_recall_correction_annotations_pg(ctx, ids, namespace, as_agent)
+            .await
+    }
+
+    async fn close_superseded_memory(
+        &self,
+        ctx: &CallerContext,
+        target_id: &str,
+        closed_at: &str,
+    ) -> StoreResult<bool> {
+        self.close_superseded_memory_pg(ctx, target_id, closed_at)
+            .await
+    }
+
+    async fn recall_retracted_or_superseded(
+        &self,
+        ctx: &CallerContext,
+        context: &str,
+        namespace: Option<&str>,
+        limit: usize,
+        as_agent: Option<&str>,
+    ) -> StoreResult<Vec<(Memory, f64)>> {
+        self.gate_read_freeze().await?;
+        self.recall_retracted_or_superseded_pg(ctx, context, namespace, limit, as_agent)
+            .await
     }
 }
 

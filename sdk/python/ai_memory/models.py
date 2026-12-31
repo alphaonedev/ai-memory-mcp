@@ -127,14 +127,14 @@ class GovernancePolicy(_Base):
 class Memory(_Base):
     """A Memory row. Mirrors ``ai_memory::models::Memory``, which carries
 
-    **30 fields** at v1.0.0 (``Memory::FIELD_COUNT``, SSOT
-    ``src/models/memory.rs``) — and all 30 are now typed here (#2834). The
-    first 15 are the v0.6.x core; the 15 declared after ``metadata`` are the
-    v0.7.0+ additions (``reflection_depth``, ``memory_kind``, ``entity_id``,
+    **32 fields** at v1.1.0 (``Memory::FIELD_COUNT``, SSOT
+    ``src/models/memory.rs``) — and all 32 are now typed here (#2834, #10835,
+    #10838). The first 15 are the v0.6.x core; the 17 declared after ``metadata``
+    are the v0.7.0+ additions (``reflection_depth``, ``memory_kind``, ``entity_id``,
     ``persona_version``, ``citations``, ``source_uri``, ``source_span``,
     ``confidence_source``, ``confidence_signals``, ``confidence_decayed_at``,
     ``version``, ``lifecycle_state``, ``cid``, ``valid_from``,
-    ``valid_until``).
+    ``valid_until``, ``authority_origin``, ``falsifiers``).
 
     This is a **typing-completeness** change, not a data-loss fix: those 15
     already survived a round trip because ``_Base`` sets ``extra="allow"``, so
@@ -188,6 +188,8 @@ class Memory(_Base):
     cid: str | None = None
     valid_from: str | None = None
     valid_until: str | None = None
+    authority_origin: str | None = None
+    falsifiers: list[dict[str, Any]] | None = None
 
 
 class MemoryLink(_Base):

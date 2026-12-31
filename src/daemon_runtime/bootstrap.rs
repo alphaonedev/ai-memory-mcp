@@ -47,7 +47,7 @@ use super::supervisors::{
 };
 use super::tls_posture::{
     TlsMaterial, api_key_bind_guard, boot_security_posture_warnings,
-    enforce_admin_header_trust_boot_gate, enforce_unattested_admin_boot_gate,
+    enforce_admin_header_trust_boot_gate, enforce_unattested_admin_boot_gate, host_is_loopback,
     resolve_admin_agent_ids, resolve_tls_material,
 };
 
@@ -155,6 +155,7 @@ pub(super) struct ServeBootstrapParams<'a> {
 /// Phase-1 state handed back to `bootstrap_serve` before governance hooks install.
 pub(super) struct SqliteBootContext {
     pub(super) peer_set: federation::shared_source::ServePeerSet,
+    pub(super) explicit_api_key: Option<String>,
     pub(super) normalized_api_key: Option<String>,
     pub(super) tls_material: TlsMaterial,
     pub(super) resolved_ttl: crate::config::ResolvedTtl,
@@ -271,19 +272,34 @@ pub(super) fn preflight_and_open_sqlite(
     #[cfg(not(feature = "sal"))]
     refuse_postgres_store_url_without_feature(None)?;
 
-    let normalized_api_key: Option<String> =
+    let explicit_api_key: Option<String> =
         crate::handlers::transport::boot_shared_key(app_config.api_key.as_deref());
-    let keyless_loopback_boot = match api_key_bind_guard(
-        normalized_api_key.is_some(),
-        params.host,
-        params.require_strict_auth,
-    ) {
-        Ok(None) => false,
-        Ok(Some(warning)) => {
-            tracing::warn!("{warning}");
-            true
+    let mut normalized_api_key: Option<String> = explicit_api_key.clone();
+    // #2046 (v1.1.0) — API-key auth defaults ON (`require_strict_auth == true`),
+    // backed on loopback by automatic `<key_dir>/loopback-api-key` adoption
+    // after TLS material resolution below. Explicit `AI_MEMORY_REQUIRE_API_KEY=1`
+    // (or `asi-hard`, `#1458`) disables loopback auto-adoption and refuses any
+    // keyless bind immediately. Non-loopback binds with no explicit key are
+    // ALWAYS refused immediately here (before TLS/bootstrap).
+    let adopt_loopback_key = normalized_api_key.is_none()
+        && host_is_loopback(params.host)
+        && params.require_strict_auth
+        && !super::security_gates::require_api_key_explicit_strict();
+    let keyless_loopback_boot = if adopt_loopback_key {
+        true
+    } else {
+        match api_key_bind_guard(
+            normalized_api_key.is_some(),
+            params.host,
+            params.require_strict_auth,
+        ) {
+            Ok(None) => false,
+            Ok(Some(warning)) => {
+                tracing::warn!("{warning}");
+                true
+            }
+            Err(reason) => anyhow::bail!("{reason}"),
         }
-        Err(reason) => anyhow::bail!("{reason}"),
     };
 
     // R-04 / R-12 (#1798 full-spectrum review) — loud non-loopback
@@ -326,23 +342,46 @@ pub(super) fn preflight_and_open_sqlite(
         shape_assessment.declared,
     )?;
 
-    // #7251 — prerequisite for #2046 (v1.1.0 auth-on-by-default):
-    // on first keyless loopback boot, atomically mint a `0600` key into
-    // `<key_dir>/loopback-api-key`, print it ONCE, and emit a WARN announcing
-    // the v1.1.0 default flip (never re-logged). Runs AFTER `#3705`/`#3709`
-    // TLS material resolution so an unwritable key directory refuses with the
-    // transit-encryption error before minting a one-time key for a doomed boot.
+    // #7251 + #2046 (v1.1.0 auth-on-by-default):
+    // on loopback boot with no explicit `api_key`:
+    //   - under v1.1.0 default (`adopt_loopback_key == true`): atomically mint
+    //     or read `<key_dir>/loopback-api-key` (`0600`) and ADOPT it into
+    //     `ApiKeyState` so loopback endpoints are authenticated by default
+    //     without breaking zero-config single-operator UX.
+    //   - under explicit `AI_MEMORY_REQUIRE_API_KEY=0` opt-out: preserve the
+    //     #7251 pre-gen UX without enforcing the key.
     if keyless_loopback_boot {
-        match crate::identity::keypair::default_key_dir() {
+        let key_dir = crate::identity::keypair::default_key_dir();
+        match key_dir {
             Ok(key_dir) => {
-                let _outcome =
+                let outcome =
                     crate::storage::loopback_key_bootstrap::bootstrap_keyless_loopback_api_key(
                         &key_dir,
                         &mut std::io::stderr(),
                     )
-                    .context("keyless loopback bootstrap API key failed (#7251)")?;
+                    .context("keyless loopback bootstrap API key failed (#7251/#2046)")?;
+                if adopt_loopback_key {
+                    let adopted = match outcome {
+                        crate::storage::loopback_key_bootstrap::LoopbackKeyOutcome::Minted {
+                            key,
+                            ..
+                        } => key.to_string(),
+                        crate::storage::loopback_key_bootstrap::LoopbackKeyOutcome::AlreadyPresent {
+                            path,
+                        } => crate::storage::loopback_key_bootstrap::read_loopback_bootstrap_api_key(
+                            &path,
+                        )
+                        .context("adopting existing loopback bootstrap API key failed (#2046)")?
+                        .to_string(),
+                    };
+                    normalized_api_key = Some(adopted);
+                }
             }
             Err(e) => {
+                if adopt_loopback_key {
+                    return Err(e)
+                        .context("resolving key directory for #2046 loopback API key adoption");
+                }
                 tracing::warn!(error = %e, "{M_KEYLESS_LOOPBACK_DIR}");
             }
         }
@@ -564,6 +603,7 @@ pub(super) fn preflight_and_open_sqlite(
 
     Ok(SqliteBootContext {
         peer_set,
+        explicit_api_key,
         normalized_api_key,
         tls_material,
         resolved_ttl,
@@ -687,12 +727,13 @@ pub(super) async fn init_embedder_llm_and_federation(
         // `host:<hostname>` default. A blank flag is skipped by the
         // resolver, so it can never collapse the identity to empty.
         federation::identity::resolve_federation_identity(params.federation_identity),
-        // v0.7.0 fold-A2A1.4 (#702) — thread the operator-configured
-        // `[api] api_key` into federation outbound so peer POSTs carry
-        // `x-api-key`. Without this, cross-host federation BREAKS when
-        // any peer runs with api-key auth (peer returns 401 → quorum
-        // never converges). `None` keeps the prior behaviour unchanged.
-        app_config.api_key.clone(),
+        // v0.7.0 fold-A2A1.4 (#702) + #9382 + B6-H2 — thread ONLY the
+        // normalized explicitly configured `[api] api_key` (blank/whitespace
+        // collapsed to `None`, computed once in preflight so `#9354` emits
+        // at most one boot WARN), NEVER `sq.normalized_api_key` (which may hold
+        // the host-local `#2046` `<key_dir>/loopback-api-key` bootstrap key
+        // that must never leak to outbound remote federation peers).
+        sq.explicit_api_key.clone(),
     )
     .context("federation config")?;
     // #9996 — peers are deny-scoped unless AI_MEMORY_FED_PEER_OUTBOUND_SCOPE
@@ -1318,23 +1359,22 @@ pub(super) async fn wire_store_and_spawn_workers(
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                // Both backends normalise errors to a string so ONE funnel
-                // (`identity_binding::refresh_agent_keys`) owns ticket → read
-                // → install-or-keep; a read a revoke overtook is discarded,
-                // never re-arming the revoked key (#4066).
+                // #9336 — sealed refresh entrypoints acquire the load ticket
+                // and read directly from the authoritative store inside the
+                // ticket window (no caller-supplied closure can inject stale
+                // pre-read rows).
                 #[cfg(feature = "sal")]
-                let load = || async {
-                    refresh_store
-                        .list_agent_api_keys()
-                        .await
-                        .map_err(|e| e.to_string())
-                };
+                crate::handlers::identity_binding::refresh_agent_keys_from_store(
+                    &registry,
+                    refresh_store.as_ref(),
+                )
+                .await;
                 #[cfg(not(feature = "sal"))]
-                let load = || async {
-                    let guard = refresh_db.lock().await;
-                    crate::db::list_agent_api_keys(&guard.0).map_err(|e| e.to_string())
-                };
-                crate::handlers::identity_binding::refresh_agent_keys(&registry, load).await;
+                crate::handlers::identity_binding::refresh_agent_keys_from_sqlite(
+                    &registry,
+                    &refresh_db,
+                )
+                .await;
             }
         }));
     }

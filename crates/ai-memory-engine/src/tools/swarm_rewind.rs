@@ -78,16 +78,11 @@ impl McpTool for SwarmRewindTool {
          derived swarm, freeze affected routines, and report the lineage token/cost."
     }
     fn docs() -> &'static str {
-        "#3266 MVG. `to` is a claim-id/memory-id (the cascade root) or a checkpoint id that \
-         references one. In ONE atomic transaction the root and every record transitively derived \
-         from it (over derived_from/reflects_on/derives_from) are stamped `contaminated` — hidden \
-         from ordinary recall but never deleted (the durable text is untouched; the pre-taint \
-         lifecycle_state is recorded so a future restore is exact). Operator-named routines are \
-         frozen (idempotent). ONE signed `swarm.rewind` event is appended to the audit chain. \
-         Returns the #3323 lineage cost (tokens + micro-USD) of the rewound subtree. Idempotent: \
-         re-running an already-rewound root is a no-op that appends no duplicate event. `dry_run` \
-         previews the effect with zero writes. Refused while the record plane is stopped, and a \
-         root already tombstoned/quarantined (already contained) is refused."
+        "#3266 MVG. Resolves `to` (memory or checkpoint id) and atomically stamps the root + \
+         provenance descendants `contaminated` (hidden from recall, never deleted), freezes named \
+         routines, appends one signed `swarm.rewind` audit event, and returns #3323 lineage cost. \
+         Idempotent; `dry_run` previews without writes. Refused under record-stop or on already \
+         tombstoned/quarantined roots."
     }
     fn input_schema() -> Value {
         crate::tool_schema::input_schema_for::<SwarmRewindRequest>()

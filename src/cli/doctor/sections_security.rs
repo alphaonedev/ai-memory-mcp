@@ -288,6 +288,44 @@ pub(super) fn section_transit_encryption_3705(
             .map_or_else(|_| "<key_dir>".to_string(), |d| d.display().to_string()),
         crate::tls_bootstrap::TLS_SUBDIR
     );
+    let tls_profile_fact = match std::env::var_os(crate::tls::TLS_PROFILE_ENV) {
+        Some(raw_os) => match raw_os
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("non-UTF-8 value"))
+            .and_then(crate::tls::TlsProfile::parse)
+        {
+            Ok(p) => format!(
+                "{} (provider=aws-lc-rs, preferred_kx={}, source=env)",
+                p.as_str(),
+                p.preferred_kx_group_name()
+            ),
+            Err(e) => {
+                refuses.push(format!("invalid {} ({e})", crate::tls::TLS_PROFILE_ENV));
+                format!("INVALID — REFUSES at next boot ({e})")
+            }
+        },
+        None => match app_config.tls.as_ref().and_then(|t| t.profile.as_deref()) {
+            Some(raw) => match crate::tls::TlsProfile::parse(raw) {
+                Ok(p) => format!(
+                    "{} (provider=aws-lc-rs, preferred_kx={}, source=config)",
+                    p.as_str(),
+                    p.preferred_kx_group_name()
+                ),
+                Err(e) => {
+                    refuses.push(format!("invalid [tls].profile ({e})"));
+                    format!("INVALID — REFUSES at next boot ({e})")
+                }
+            },
+            None => {
+                let p = crate::tls::TlsProfile::default();
+                format!(
+                    "{} (provider=aws-lc-rs, preferred_kx={}, source=default)",
+                    p.as_str(),
+                    p.preferred_kx_group_name()
+                )
+            }
+        },
+    };
     let verdict = if refuses.is_empty() {
         "boots with in-process TLS only (a plaintext listener is refused)".to_string()
     } else {
@@ -309,6 +347,7 @@ pub(super) fn section_transit_encryption_3705(
     let mut facts = vec![
         ("mandate".into(), MANDATE.to_string()),
         ("listener_tls".into(), listener_tls),
+        ("tls_profile".into(), tls_profile_fact),
         ("local_tls_material".into(), local_tls_material),
         ("require_tls_token".into(), token),
         ("downgrade_paths_armed".into(), downgrade_paths),
@@ -518,6 +557,25 @@ pub(super) fn section_key_posture_3717(caller_agent_id: Option<&str>) -> ReportS
         }
         .into(),
     ));
+    facts.push((
+        "crypto_signature_suites".into(),
+        format!(
+            "active={}, supported={}",
+            crate::identity::suite::active_signature_suite().as_str(),
+            crate::identity::suite::SuiteId::all()
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    ));
+    facts.push((
+        "crypto_hash_algorithm".into(),
+        format!(
+            "active={}, supported=sha256, sha384, sha512",
+            crate::identity::hash_alg::active_hash_algorithm().as_str()
+        ),
+    ));
     let mut severity = Severity::Info;
     for (r, step) in posture.roles.iter().zip(&plan.steps) {
         let word = crate::cli::keys::state_word(r);
@@ -603,5 +661,105 @@ impl DiagnosticProbe for KeyPostureProbe<'_> {
     }
 }
 
+/// v1.1.0 `M-13` (`CV-B1`, #10765) — report whether anti-echo independent
+/// corroboration is hard-enforced (`asi-hard` or federated/multi-node) or
+/// running in advisory local-singleton mode with a loud notice.
+#[must_use]
+pub(super) fn section_m13_anti_echo_posture(
+    is_asi_hard: bool,
+    is_federated_or_multi_node: bool,
+) -> ReportSection {
+    use ai_memory_core::models::verifier_kind::QuorumProfile;
+
+    let profile = QuorumProfile::for_deployment(is_asi_hard, is_federated_or_multi_node);
+    let (severity, mode_label, note) = if profile.is_hard_enforced() {
+        (
+            Severity::Info,
+            "hard_enforced",
+            Some(
+                "M-13 anti-echo quorum is hard-enforced: unattested model_family \
+                 claims count 0, same canonical_model_family collapses to 1, and \
+                 each verifier_pubkey contributes at most 1 vote."
+                    .to_string(),
+            ),
+        )
+    } else {
+        (
+            Severity::Warning,
+            "advisory_local_singleton",
+            Some(
+                "ADVISORY: local singleton SQLite deployment does not hard-enforce \
+                 model_attestations on distinct_model_family claims. Same \
+                 canonical_model_family still collapses to 1, missing model_family \
+                 earns weight 0.0, and each verifier_pubkey contributes at most 1 vote. \
+                 Enable asi-hard or federated posture for hard enforcement."
+                    .to_string(),
+            ),
+        )
+    };
+    ReportSection {
+        name: super::probe::SECTION_M13_ANTI_ECHO.into(),
+        severity,
+        facts: vec![
+            ("profile".into(), mode_label.into()),
+            ("asi_hard".into(), is_asi_hard.to_string()),
+            (
+                "federated_or_multi_node".into(),
+                is_federated_or_multi_node.to_string(),
+            ),
+            (
+                "hard_enforced".into(),
+                profile.is_hard_enforced().to_string(),
+            ),
+            (
+                "requires_doctor_notice".into(),
+                profile.requires_loud_doctor_notice().to_string(),
+            ),
+        ],
+        note,
+    }
+}
+
 #[cfg(test)]
 pub(super) use audit_sections::{section_audit_trail_3975_with, section_logging_pipeline_3651};
+
+#[cfg(test)]
+mod m13_doctor_tests {
+    use super::*;
+
+    #[test]
+    fn m13_anti_echo_posture_hard_on_vs_advisory_notice() {
+        let hard_asi = section_m13_anti_echo_posture(true, false);
+        assert_eq!(hard_asi.severity, Severity::Info);
+        assert!(
+            hard_asi
+                .facts
+                .iter()
+                .any(|(k, v)| k == "profile" && v == "hard_enforced")
+        );
+
+        let hard_fed = section_m13_anti_echo_posture(false, true);
+        assert_eq!(hard_fed.severity, Severity::Info);
+        assert!(
+            hard_fed
+                .facts
+                .iter()
+                .any(|(k, v)| k == "hard_enforced" && v == "true")
+        );
+
+        let advisory = section_m13_anti_echo_posture(false, false);
+        assert_eq!(advisory.severity, Severity::Warning);
+        assert!(
+            advisory
+                .facts
+                .iter()
+                .any(|(k, v)| k == "profile" && v == "advisory_local_singleton")
+        );
+        assert!(
+            advisory
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("ADVISORY"))
+        );
+    }
+}

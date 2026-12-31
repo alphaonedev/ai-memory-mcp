@@ -10,6 +10,8 @@ use super::probe::{
 use crate::db;
 use std::path::Path;
 
+const FACT_RULES_ENABLED_BUT_INERT: &str = "rules_enabled_but_inert";
+
 /// Accumulator for the Identity doctor section.
 pub(super) type IdentityAcc = (Vec<(String, String)>, Severity, Vec<String>);
 
@@ -557,9 +559,9 @@ pub(super) fn section_governance(conn: &rusqlite::Connection) -> ReportSection {
                 (enabled.len() - inert.len()).to_string(),
             ));
             if inert.is_empty() {
-                facts.push(("rules_enabled_but_inert".into(), "none".into()));
+                facts.push((FACT_RULES_ENABLED_BUT_INERT.into(), "none".into()));
             } else {
-                facts.push(("rules_enabled_but_inert".into(), inert.join(",")));
+                facts.push((FACT_RULES_ENABLED_BUT_INERT.into(), inert.join(",")));
                 if !matches!(severity, Severity::Critical) {
                     severity = Severity::Warning;
                 }

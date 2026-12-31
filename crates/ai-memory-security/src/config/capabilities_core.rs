@@ -72,6 +72,7 @@ impl TierConfig {
             schema_version: "2".to_string(),
             federation_security: None,
             deployment_shape: None,
+            tls_profile: Some(CapabilityTlsProfile::current()),
             tier: self.tier.as_str().to_string(),
             version: crate::PKG_VERSION.to_string(),
             features: CapabilityFeatures {
@@ -136,6 +137,7 @@ impl TierConfig {
                 // `[permissions].mode` is unset in `config.toml`.
                 mode: active_permissions_mode().as_str().to_string(),
                 active_rules: 0,
+                governed_namespace_standards: None,
                 // v0.7.0 K5: zero-state — no policies known until the
                 // overlay queries the live DB. `Vec::is_empty` means
                 // the field is omitted from the wire entirely (matches
@@ -186,6 +188,9 @@ impl TierConfig {
             // L1-1 — always static for v0.7.0; Goal/Plan/Step/Decision
             // land in L1-6/v0.8.0.
             memory_kinds: default_memory_kinds(),
+            // #10521 Phases 3 & 4 — active signature suite, hash algorithm,
+            // PQC signature & re-anchor posture telemetry.
+            crypto_posture: Some(CapabilityCryptoPosture::current()),
         }
     }
 }
@@ -220,6 +225,41 @@ impl TierConfig {
 ///   implementation exists: `permissions.rule_summary`,
 ///   `hooks.by_event`, `approval.subscribers`,
 ///   `approval.default_timeout_seconds`.
+/// `#10521` Phase 1 — live TLS cryptographic profile telemetry advertised via
+/// capabilities bootstrap (`memory_capabilities` / `/capabilities`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CapabilityTlsProfile {
+    /// Active profile name (`"interop"`, `"cnsa2"`, or `"classical"`).
+    pub profile: String,
+    /// Underlying rustls crypto provider (`"aws-lc-rs"`).
+    pub provider: String,
+    /// True when post-quantum key exchange (`X25519MLKEM768` or `MLKEM1024`)
+    /// is offered on TLS 1.3 connections.
+    pub pq_kx_enabled: bool,
+    /// First-preference key-exchange group (`"X25519MLKEM768"`, `"MLKEM1024"`,
+    /// or `"X25519"`).
+    pub preferred_kx_group: String,
+    /// True only for `"cnsa2"` (TLS 1.3 + `MLKEM1024` + `TLS_AES_256_GCM_SHA384`
+    /// transport only; X.509 certificate verification remains classical pending
+    /// upstream rustls ML-DSA cert support).
+    pub cnsa2_transport_only: bool,
+}
+
+impl CapabilityTlsProfile {
+    /// Snapshot the currently active TLS profile from [`crate::tls::active_tls_profile`].
+    #[must_use]
+    pub fn current() -> Self {
+        let profile = crate::tls::active_tls_profile();
+        Self {
+            profile: profile.as_str().to_string(),
+            provider: "aws-lc-rs".to_string(),
+            pq_kx_enabled: profile.pq_kx_enabled(),
+            preferred_kx_group: profile.preferred_kx_group_name().to_string(),
+            cnsa2_transport_only: profile.is_cnsa2(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Capabilities {
     /// #3582: daemon's own boot evaluation, shared by SQLite/PostgreSQL and
@@ -231,6 +271,9 @@ pub struct Capabilities {
     /// process has not evaluated its shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment_shape: Option<crate::config::shape::detector::ShapeAssessment>,
+    /// #10521 Phase 1: active TLS cryptographic profile telemetry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_profile: Option<CapabilityTlsProfile>,
     /// Schema-version discriminator. Always `"2"` since v0.6.3.
     pub schema_version: String,
     pub tier: String,
@@ -293,6 +336,104 @@ pub struct Capabilities {
     /// don't know the field from breaking.
     #[serde(default = "default_memory_kinds")]
     pub memory_kinds: Vec<String>,
+
+    /// `#10521` Phases 3 & 4 — live signature suite, hash algorithm, PQC
+    /// signature availability, re-anchor backend parity, and CBOM posture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crypto_posture: Option<CapabilityCryptoPosture>,
+}
+
+/// `#10521` Phases 3 & 4 — machine-checkable cryptographic posture for
+/// signatures, hash versioning, re-anchor ceremonies, federation multi-sig,
+/// at-rest Envelope v3, and CBOM reporting (additive alongside `tls_profile`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CapabilityCryptoPosture {
+    /// Active signature suite (`"ed25519"`, `"mldsa87"`, or `"hybrid-ed25519-mldsa87"`).
+    pub active_signature_suite: String,
+    /// All signature suites compiled and verifiable by this binary.
+    pub supported_signature_suites: Vec<String>,
+    /// Active algorithm-tagged hash algorithm (`"sha256"`, `"sha384"`, `"sha512"`).
+    pub active_hash_algorithm: String,
+    /// All supported algorithm-tagged hash algorithms.
+    pub supported_hash_algorithms: Vec<String>,
+    /// True when FIPS 204 ML-DSA-87 post-quantum signatures are compiled in and
+    /// verified runnable (`aws-lc-rs`).
+    pub pqc_signatures_available: bool,
+    /// Backends supporting the `re-anchor/v1` crypto-agility ceremony (`#2004`, `#2217`).
+    pub reanchor_backends: Vec<String>,
+    /// True when multi-value `X-Memory-Sig: ed25519=..., mldsa87=...` is wired
+    /// into live federation send/receive verification.
+    pub federation_multi_sig_supported: bool,
+    /// True when the active `AI_MEMORY_SIGNATURE_SUITE` knob enables PQ or
+    /// hybrid multi-value federation signatures at runtime.
+    #[serde(default)]
+    pub federation_multi_sig_active: bool,
+    /// True when at-rest encryption AND post-quantum Envelope v3 (`0x06`,
+    /// ML-KEM-1024 + AES-256-GCM) are BOTH active for new writes right now.
+    #[serde(default)]
+    pub envelope_v3_active: bool,
+    /// True when the compiled TLS provider (`aws-lc-rs`) exposes post-quantum
+    /// key exchange (`MLKEM1024` / `X25519MLKEM768`).
+    #[serde(default)]
+    pub pqc_tls_compiled: bool,
+    /// Runtime surfaces currently enforcing `active_hash_algorithm`.
+    #[serde(default)]
+    pub hash_algorithm_enforced_surfaces: Vec<String>,
+    /// Supported Cryptographic Bill of Materials format (`"CycloneDX-1.6"`).
+    pub cbom_format: String,
+}
+
+impl CapabilityCryptoPosture {
+    /// Snapshot the live cryptographic posture from compile-time capabilities
+    /// and active runtime config/state (zero hardcoded claims for inactive knobs).
+    #[must_use]
+    pub fn current() -> Self {
+        use crate::identity::hash_alg::{HashAlgorithm, active_hash_algorithm};
+        use crate::identity::suite::{SuiteId, active_signature_suite};
+        #[cfg(feature = "sal-postgres")]
+        let reanchor_backends = vec!["sqlite".to_string(), "postgres".to_string()];
+        #[cfg(not(feature = "sal-postgres"))]
+        let reanchor_backends = vec!["sqlite".to_string()];
+        let active_suite = active_signature_suite();
+        let supported_suites: Vec<String> = SuiteId::all()
+            .iter()
+            .map(|s| s.as_str().to_string())
+            .collect();
+        let pqc_signatures_available = SuiteId::all().contains(&SuiteId::MlDsa87);
+        let federation_multi_sig_supported = pqc_signatures_available;
+        let federation_multi_sig_active =
+            federation_multi_sig_supported && active_suite != SuiteId::Ed25519Sha256;
+        let envelope_v3_active = crate::encryption::encryption_enabled(None)
+            && crate::encryption::active_envelope_v3_enabled();
+        let pqc_tls_compiled =
+            crate::tls::tls_crypto_provider_for_profile(crate::tls::TlsProfile::Cnsa2)
+                .kx_groups
+                .iter()
+                .any(|g| g.name() == rustls::NamedGroup::MLKEM1024);
+        let hash_algorithm_enforced_surfaces = vec![
+            "webhooks".to_string(),
+            "approvals".to_string(),
+            crate::models::field_names::CAPABILITIES.to_string(),
+            "backup_manifests".to_string(),
+        ];
+        Self {
+            active_signature_suite: active_suite.as_str().to_string(),
+            supported_signature_suites: supported_suites,
+            active_hash_algorithm: active_hash_algorithm().as_str().to_string(),
+            supported_hash_algorithms: HashAlgorithm::ALL
+                .iter()
+                .map(|h| h.as_str().to_string())
+                .collect(),
+            pqc_signatures_available,
+            reanchor_backends,
+            federation_multi_sig_supported,
+            federation_multi_sig_active,
+            envelope_v3_active,
+            pqc_tls_compiled,
+            hash_algorithm_enforced_surfaces,
+            cbom_format: "CycloneDX-1.6".to_string(),
+        }
+    }
 }
 
 /// v0.7.0 Gap 4 (#887) — the three thresholds powering the
@@ -620,8 +761,14 @@ pub struct CapabilityPermissions {
     /// Enforcement mode. `"advisory"` until P4 ships the gate.
     pub mode: String,
     /// Number of namespace standards whose `metadata.governance` is
-    /// non-null. Counts policies, not memories.
+    /// non-null. Counts namespace-standard governance policies, not
+    /// `governance_rules` rows (see `governance.rules_*` for live
+    /// operator-signed rules counts, `#3032`).
     pub active_rules: usize,
+    /// `#3032` — Explicit alias clarifying that [`Self::active_rules`] counts
+    /// governed namespace standards rather than `governance_rules` rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governed_namespace_standards: Option<usize>,
     /// v0.7.0 K5: ordered list of one-line summaries — one entry per
     /// active governance policy, sorted lexicographically by namespace.
     /// Each entry names the namespace plus the policy's `write`,

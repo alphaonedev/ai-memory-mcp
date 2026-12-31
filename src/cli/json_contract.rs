@@ -92,6 +92,7 @@ pub fn json_support(command: &Command) -> JsonSupport {
         | Command::Agents(..)
         | Command::Identity(..)
         | Command::Keys(..)
+        | Command::Init(..)
         | Command::Tls(..)
         | Command::Capability(..)
         | Command::Rules(..)
@@ -101,6 +102,7 @@ pub fn json_support(command: &Command) -> JsonSupport {
         | Command::Pending(..)
         | Command::Backup(..)
         | Command::Restore(..)
+        | Command::Witness(..)
         | Command::Features => JsonSupport::Global,
         // v1.0.0 #3587 U4 — `capture-turn` emits the same envelope the
         // `memory_capture_turn` MCP tool returns; the global `--json` flag
@@ -166,6 +168,8 @@ pub fn json_support(command: &Command) -> JsonSupport {
         | Command::ReflectionOrigin(..)
         | Command::Links(..)
         | Command::Cost(..)
+        | Command::A2a(..)
+        | Command::ReSeal(..)
         | Command::QuotaStatus(..) => JsonSupport::Local,
 
         // `sal`-gated twins of the Local arm above. An or-pattern cannot

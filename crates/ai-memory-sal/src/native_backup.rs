@@ -746,3 +746,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "native_backup_tests.rs"]
+mod cov_tests;

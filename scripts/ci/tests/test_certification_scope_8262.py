@@ -362,8 +362,8 @@ TRUST_PEER_MENTIONS = [
     (CERT_REL, '658752ca4236ef35'),  # The other 10 of 20 are PASS on the bare leg beca
     (CERT_REL, 'af7ab8e531f0ce01'),  # - id: AI_MEMORY_FED_SYNC_TRUST_PEER
     ('docs/federation.md', '9114c40302e2a16b'),  # | `AI_MEMORY_FED_SYNC_TRUST_PEER` | unset (deny)
-    ('docs/federation.md', 'd1c14ba729644f29'),  # Constants: the `*_ENV` consts in [`src/federatio
-    ('docs/federation.md', '47076363d44ce9d9'),  # The default posture is **strict**: an inbound wr
+    ('docs/federation.md', '3f641d519981d481'),  # Constants: the `*_ENV` consts in [`src/federatio (link fixed -> crates/ai-memory-federation)
+    ('docs/federation.md', '4df6b131213446e4'),  # The default posture is **strict**: an inbound wr (link fixed -> crates/ai-memory-federation)
     ('docs/federation.md', '589e406df42d3312'),  # - `/sync/since` (the pull) is scoped the same wa
     (CHANGELOG_REL, 'c00c189f9edbbc01'),  # REFUTED and deliberately not changed: `peer_atte
     (CHANGELOG_REL, '745185d8613bdd20'),  # - **`ai-memory doctor --posture enterprise-feder

@@ -197,6 +197,8 @@ pub fn generate_scenarios() -> Vec<Scenario> {
                 cid: None,
                 valid_from: None,
                 valid_until: None,
+                authority_origin: ai_memory::models::AuthorityOrigin::default(),
+                falsifiers: Vec::new(),
                 // Deterministic id derived from scenario + j so a
                 // re-materialised snapshot is byte-identical.
                 id: format!("{scenario_id}-obs-{j:02}"),

@@ -246,7 +246,8 @@ pub async fn recall_memories_get(
     // decoration on the HTTP recall envelope. Default HTTP shape is
     // bare (v0.6.x backwards compat); the header opts callers into
     // the verbose decoration that already ships by default on MCP.
-    let provenance_shape = crate::handlers::accept_provenance::resolve_from_headers(&headers);
+    let provenance_shape =
+        crate::handlers::accept_provenance::resolve_for_request(req.verbose_provenance, &headers);
     let ledger_reader = common::bound_ledger_reader(&app, &headers, &caller_principal);
     recall_response(
         &app,
@@ -347,8 +348,9 @@ pub async fn recall_memories_post(
     if let Some(resp) = crate::handlers::record_stop_http::refuse_if_reads_frozen(&app).await {
         return resp;
     }
-    // v0.7.x #1155 — same Accept-Provenance gating as the GET path.
-    let provenance_shape = crate::handlers::accept_provenance::resolve_from_headers(&headers);
+    // v0.7.x #1155 + #3029 — body `verbose_provenance` overrides Accept-Provenance header.
+    let provenance_shape =
+        crate::handlers::accept_provenance::resolve_for_request(req.verbose_provenance, &headers);
     let ledger_reader = common::bound_ledger_reader(&app, &headers, &caller_principal);
     recall_response(
         &app,

@@ -361,6 +361,7 @@ fn purity_pure_default_all_sqlite_entry_paths() {
             format: "human".to_string(),
             session_id: None,
             min_score: None,
+            retracted_only: false,
         };
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -1321,7 +1322,10 @@ fn v77_migration_backfills_preexisting_rows_folded() {
     // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
     // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
     // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 109);
+    // #10835/#10837/#10838: tip pin moved 109 -> 110 with v1.1.0 continuity core.
+    // #10765/#10806: tip pin moved 111 -> 112 with CV-B2/CV-B5/CV-B6 storage.
+    // #10817/#10765: tip pin moved 112 -> 113 with memories.review_due_at + raw_f32_le.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 113);
     let version: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_version",

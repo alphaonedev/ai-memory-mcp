@@ -70,6 +70,8 @@ fn probe_memory() -> Memory {
         cid: None,
         valid_from: None,
         valid_until: None,
+        authority_origin: ai_memory::models::AuthorityOrigin::default(),
+        falsifiers: Vec::new(),
     }
 }
 
@@ -519,14 +521,9 @@ async fn benign_default_arms_degrade_without_refusing() {
     let s = DefaultsOnlyStore;
     let ctx = CallerContext::for_agent("cov-3521".to_string());
 
-    // No quarantine state → nothing to release, and that is not an error.
-    assert!(
-        !s.dequarantine("m-3521")
-            .await
-            .expect("dequarantine default")
-    );
-    // #4208 — the evidence-bound release default is FAIL-CLOSED: an adapter that
-    // cannot prove the stored surface never releases a quarantine.
+    // #4208 + #6224 — raw unverified `dequarantine` is retired; the
+    // evidence-bound release default is FAIL-CLOSED: an adapter that cannot
+    // prove the stored surface never releases a quarantine.
     let mut verified = probe_memory();
     verified.metadata = serde_json::json!({"agent_id": "a", "attest_level": "agent_attested"});
     assert!(

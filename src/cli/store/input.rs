@@ -20,6 +20,7 @@ pub(super) struct PreparedStore {
     pub(super) write_v2: Option<PathBuf>,
     pub(super) capability: Option<String>,
     pub(super) capability_file: Option<PathBuf>,
+    pub(super) on_conflict: crate::mcp::tools::OnConflictMode,
 }
 
 /// Resolve the content payload: literal `-` means read stdin via the
@@ -108,6 +109,16 @@ pub(super) fn prepare_store(
             obj.insert("scope".to_string(), serde_json::Value::String(s.clone()));
         }
     }
+    if let Some(ref raw_due) = args.review_due_at {
+        let canon = crate::models::review_due::validate_review_due_at(raw_due)
+            .map_err(|e| anyhow::anyhow!("invalid --review-due-at: {e}"))?;
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
+                serde_json::Value::String(canon),
+            );
+        }
+    }
 
     // v0.7.0 F2.3 (#1427) — Form-4 + Form-6 caller-supplied fields.
     // Validate each before constructing the Memory; clap-side validation
@@ -182,6 +193,32 @@ pub(super) fn prepare_store(
             Some(s.to_string())
         }
     };
+    let authority_origin = match args.authority_origin.as_deref() {
+        None => crate::models::AuthorityOrigin::default(),
+        Some(raw) => {
+            let parsed =
+                crate::models::AuthorityOrigin::parse_str(raw.trim()).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "invalid --authority-origin '{raw}': expected one of operator_directive, \
+                     verified_evidence, agent_inference, peer_agent, external_untrusted"
+                    )
+                })?;
+            let is_operator = crate::identity::is_admin_agent(&agent_id);
+            crate::models::validate_authority_origin_write(parsed, is_operator)
+                .map_err(anyhow::Error::msg)?;
+            parsed
+        }
+    };
+    let falsifiers: Vec<crate::models::Falsifier> = match args.falsifiers.as_deref() {
+        None => Vec::new(),
+        Some(raw) => {
+            let parsed: Vec<crate::models::Falsifier> = serde_json::from_str(raw)
+                .map_err(|e| anyhow::anyhow!("invalid --falsifiers JSON: {e}"))?;
+            validate::validate_falsifiers(&parsed)
+                .map_err(|e| anyhow::anyhow!("invalid --falsifiers: {e}"))?;
+            parsed
+        }
+    };
 
     let mem = models::Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
@@ -220,7 +257,13 @@ pub(super) fn prepare_store(
         confidence_decayed_at: None,
         version: 1,
         lifecycle_state: crate::models::LifecycleState::Open,
+        authority_origin,
+        falsifiers,
     };
+
+    let on_conflict =
+        crate::mcp::tools::OnConflictMode::parse(args.on_conflict.as_deref().unwrap_or("merge"))
+            .map_err(|e| anyhow::anyhow!(e))?;
 
     Ok(PreparedStore {
         mem,
@@ -231,5 +274,6 @@ pub(super) fn prepare_store(
         write_v2: args.write_v2,
         capability: args.capability,
         capability_file: args.capability_file,
+        on_conflict,
     })
 }

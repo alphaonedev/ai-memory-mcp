@@ -161,8 +161,13 @@ where
     B: FnOnce(&Connection) -> anyhow::Result<()>,
 {
     let args = parse_promote_args(params)?;
-    let inputs =
-        load_verified_promotion_inputs(conn, args.reflection_id, read_caller, read_rechecked)?;
+    let inputs = load_verified_promotion_inputs(
+        conn,
+        args.reflection_id,
+        args.skill_name,
+        read_caller,
+        read_rechecked,
+    )?;
     let artifacts =
         build_verified_skill_artifacts(&inputs.reflection, &inputs.sources, &args, caller)?;
 
@@ -523,6 +528,8 @@ mod tests {
             confidence_decayed_at: None,
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
+            authority_origin: crate::models::AuthorityOrigin::default(),
+            falsifiers: Vec::new(),
         };
         db::insert(conn, &m).expect("insert observation")
     }
