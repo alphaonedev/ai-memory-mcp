@@ -177,6 +177,11 @@ fn audit_dir_platform_default_resolves_per_os() {
     env.unset();
     let _inv = EnvGuard::capture("INVOCATION_ID");
     _inv.unset();
+    // Hermetic XDG_STATE_HOME so host ~/.local/state/ai-memory/audit perms
+    // cannot fail the #8906 group-writable check on Linux umask-0002 runners.
+    let tmp = tempfile::tempdir().unwrap();
+    let xdg = EnvGuard::capture("XDG_STATE_HOME");
+    xdg.set(tmp.path().to_str().unwrap());
     let resolved = resolve_audit_dir(None, None).unwrap();
     assert_eq!(resolved.source, PathSource::PlatformDefault);
     let s = resolved.path.to_string_lossy().to_string();

@@ -147,10 +147,10 @@ async fn spawn_daemon(
     (format!("http://{addr}"), shutdown, handle)
 }
 
-/// Phase 4 — the postgres route gate middleware short-circuits any
-/// (method, path) tuple not in the supported list with a 501 envelope
-/// rather than letting the handler silently use the empty scratch
-/// `SQLite` connection.
+/// Phase 4 + `#2804` — all 109 HTTP paths (including `/api/v1/skill/*`) are
+/// now natively supported on PostgreSQL (`0` unmigrated endpoints remain);
+/// verify `GET /api/v1/skill/list` serves `200 OK` natively on PG while an
+/// unrouted path falls through the route gate to Axum `404` (`#1410`).
 #[tokio::test(flavor = "multi_thread")]
 async fn route_gate_returns_501_for_unsupported_endpoint() {
     let Some(url) = postgres_url() else {
@@ -160,12 +160,8 @@ async fn route_gate_returns_501_for_unsupported_endpoint() {
     let (base, shutdown, handle) = spawn_daemon(&url).await;
     let client = pg_test_client("ai:ext-test");
 
-    // Pick an endpoint that is routed but NOT on
-    // `postgres_endpoint_supported`. /api/v1/forget was the original
-    // sentinel here but has since been migrated (Wave-3 Continuation
-    // 3); GET /api/v1/skill/list is still un-migrated on postgres so
-    // the gate's 501 contract surfaces there. If a future commit
-    // migrates skill/list, swap this for another unmigrated path.
+    // #2804: `/api/v1/skill/list` is now natively migrated on PostgreSQL
+    // (`109/109` paths supported, `0` unmigrated routes remain).
     let resp = client
         .get(format!("{base}/api/v1/skill/list"))
         .send()
@@ -173,16 +169,25 @@ async fn route_gate_returns_501_for_unsupported_endpoint() {
         .expect("skill/list GET");
     assert_eq!(
         resp.status(),
-        reqwest::StatusCode::NOT_IMPLEMENTED,
-        "un-migrated endpoint must surface 501 on postgres-backed daemon"
+        reqwest::StatusCode::OK,
+        "#2804: skill/list must now succeed natively on postgres-backed daemon"
     );
     let body: Value = resp.json().await.expect("body");
-    assert_eq!(body["storage_backend"], "postgres");
     assert!(
-        body["error"]
-            .as_str()
-            .unwrap()
-            .contains("not yet implemented")
+        body.get("skills").is_some(),
+        "native PG skill/list must return skills list: {body}"
+    );
+
+    // #1410: unrouted paths still pass through `postgres_route_gate` to Axum 404.
+    let unrouted = client
+        .get(format!("{base}/api/v1/unrouted-sentinel-1410"))
+        .send()
+        .await
+        .expect("unrouted GET");
+    assert_eq!(
+        unrouted.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "#1410: unregistered route must fall through to 404"
     );
 
     shutdown.notify_one();

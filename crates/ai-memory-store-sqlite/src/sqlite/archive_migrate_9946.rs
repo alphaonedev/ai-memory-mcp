@@ -90,11 +90,11 @@ pub(super) fn import_archived_sqlite(
                     source_span, confidence_source, confidence_signals,
                     confidence_decayed_at, mentioned_entity_id, version,
                     lifecycle_state, encrypted_envelope, kind_provenance,
-                    valid_from, valid_until, cid, authority_origin, falsifiers
+                    valid_from, valid_until, cid, authority_origin, falsifiers, review_due_at
                 ) VALUES (
                     ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,
                     ?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,
-                    ?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43,?44
+                    ?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43,?44,?45
                 ) ON CONFLICT(id) DO NOTHING",
             )
             .map_err(|e| sqlite_err("prepare import_archived insert", e))?;
@@ -180,6 +180,7 @@ pub(super) fn import_archived_sqlite(
                     mem.cid,
                     mem.authority_origin.as_str(),
                     falsifiers_json,
+                    crate::models::review_due::read_review_due_at(&mem.metadata),
                 ])
                 .map_err(|e| sqlite_err(&format!("import archived memory {}", mem.id), e))?;
 

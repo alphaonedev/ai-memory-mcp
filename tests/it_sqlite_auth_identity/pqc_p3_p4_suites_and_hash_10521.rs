@@ -761,10 +761,14 @@ fn v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip() {
         .expect("saved .priv key file");
     let priv_str = priv_file.to_str().expect("priv utf8");
 
+    // Register & bind the signer agent's pubkey BEFORE enabling at-rest
+    // encryption so the `_agents` registration row metadata stays plaintext
+    // JSON for `json_set` in `bind_agent_pubkey`, while holding a single
+    // canonical `MultiEnvVarGuard` for the entire test (`#7347`).
     let _env = common::MultiEnvVarGuard::apply(&[
         ("AI_MEMORY_KEY_DIR", Some(kd_str)),
         (MCP_SIGNING_KEY_FILE_ENV, Some(priv_str)),
-        (ENV_ENCRYPT_AT_REST, Some("1")),
+        (ENV_ENCRYPT_AT_REST, None),
         (ENV_ENVELOPE_VERSION, None),
     ]);
 
@@ -788,6 +792,12 @@ fn v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip() {
             .expect("possession proof");
         ai_memory::db::bind_agent_pubkey(&conn, signer_agent, &pub_b64, proof)
             .expect("bind pubkey");
+    }
+
+    // SAFETY: `_env` holds `common::ENV_LOCK` for the full scope and restores
+    // `ENV_ENCRYPT_AT_REST` on drop; test also runs inside `run_isolated_child_or_spawn`.
+    unsafe {
+        std::env::set_var(ENV_ENCRYPT_AT_REST, "1");
     }
 
     let now = chrono::Utc::now().to_rfc3339();

@@ -413,6 +413,8 @@ impl Daemon {
                 ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
                 "1",
             )
+            // #2046 — keyless loopback metrics scrape harness; explicit opt-out.
+            .env("AI_MEMORY_REQUIRE_API_KEY", "0")
             .args([
                 "serve",
                 "--host",

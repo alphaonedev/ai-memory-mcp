@@ -446,6 +446,8 @@ fn spawn_child_with(
             ai_memory::identity::test_key_dir::install(),
         )
         .env("AI_MEMORY_EMBED_OFFLINE", "1")
+        // #2046 — keyless loopback SIGKILL durability harness; explicit opt-out.
+        .env("AI_MEMORY_REQUIRE_API_KEY", "0")
         .env(TEST_FORENSIC_WRITER_DELAY_ENV, "0")
         .env(TEST_FORENSIC_WRITER_HOLD_DIR_ENV, hold)
         .current_dir(home)

@@ -258,7 +258,7 @@ pub fn gc_for_caller(conn: &Connection, archive: bool, caller: Option<&str>) -> 
                       reflection_depth, atomised_into, atom_of, memory_kind,
                       entity_id, persona_version, citations, source_uri, source_span,
                       confidence_source, confidence_signals, confidence_decayed_at,
-                      mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers,
+                      mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers, review_due_at,
               -- v1.0.0 #2385 — the v74 GENESIS content-id travels WITH the row
               -- into cold storage so archive→restore CARRIES the address instead
               -- of re-minting it (see `restore_archived` / the v90 ladder arm).
@@ -270,7 +270,7 @@ pub fn gc_for_caller(conn: &Connection, archive: bool, caller: Option<&str>) -> 
                             reflection_depth, atomised_into, atom_of, memory_kind,
                             entity_id, persona_version, citations, source_uri, source_span,
                             confidence_source, confidence_signals, confidence_decayed_at,
-                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers,
+                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers, review_due_at,
                     cid, cid_genesis
                      FROM memories
                      WHERE id IN ({expired_chunk_ids})"

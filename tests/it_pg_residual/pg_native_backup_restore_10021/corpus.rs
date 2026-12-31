@@ -115,6 +115,11 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                 ("sovereign_class", Some("restricted"), "restricted"),
                 ("verifier_kind", Some("1"), "1"),
                 ("verifier_model_family", Some("claude"), "claude"),
+                (
+                    "review_due_at",
+                    Some("2035-06-15T12:00:00Z"),
+                    "2035-06-15T12:00:00Z",
+                ),
                 ("version", Some("4"), "4"),
             ],
             &[
@@ -214,6 +219,11 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                 ("sovereign_class", Some("internal"), "internal"),
                 ("verifier_kind", Some("2"), "2"),
                 ("verifier_model_family", Some("gemini"), "gemini"),
+                (
+                    "review_due_at",
+                    Some("2035-07-15T12:00:00Z"),
+                    "2035-07-15T12:00:00Z",
+                ),
                 ("version", Some("4"), "4"),
             ],
         ],
@@ -582,6 +592,11 @@ pub const CORPUS: &[(&str, &[&[Cell]])] = &[
                     "[{\"condition\":\"stale\",\"evidence_kind\":\"test\",\"status\":\"active\"}]",
                 ),
                 "[{\"condition\":\"stale\",\"evidence_kind\":\"test\",\"status\":\"active\"}]",
+            ),
+            (
+                "review_due_at",
+                Some("2035-06-15T12:00:00Z"),
+                "2035-06-15T12:00:00Z",
             ),
             ("version", Some("4"), "4"),
         ]],

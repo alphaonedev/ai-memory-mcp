@@ -1006,6 +1006,10 @@ const SPINE_TS: [&str; 2] = [
 /// Set every optional `Memory` field the struct carries (#10015).
 fn set_edge_fields(mem: &mut Memory) {
     use ai_memory::models::{Citation, ConfidenceSignals, SourceSpan};
+    // #10817 (v113): populate `review_due_at` via canonical `serde_json` metadata
+    // BEFORE insert so `db::insert` and `db::archive_memory` sync the column on
+    // both `memories` and `archived_memories` with byte-identical key ordering.
+    mem.metadata["review_due_at"] = serde_json::json!("2035-06-15T12:00:00Z");
     mem.last_accessed_at = Some("2031-04-03T09:00:00.000000+00:00".to_string());
     mem.expires_at = Some("2099-01-01T00:00:00.000000+00:00".to_string());
     mem.entity_id = Some("entity-fidelity-9944".to_string());

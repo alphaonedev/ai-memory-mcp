@@ -181,6 +181,8 @@ impl Drop for Daemon {
 fn serve(sb: &Sandbox, url: &str) -> (Daemon, u16) {
     let port = free_port();
     let child = command(sb, url)
+        // #2046 — keyless loopback tombstone signing harness; explicit opt-out.
+        .env("AI_MEMORY_REQUIRE_API_KEY", "0")
         .args(["serve", "--port", &port.to_string(), "--tls-cert"])
         .arg(&sb.tls_cert)
         .arg("--tls-key")

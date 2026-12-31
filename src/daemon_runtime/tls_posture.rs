@@ -262,7 +262,7 @@ pub(super) fn api_key_bind_guard(
     }
     if strict {
         return Err(format!(
-            "refusing to start without an API key: AI_MEMORY_REQUIRE_API_KEY is active (v1.1.0 default, #2046), which \
+            "refusing to start without an API key: AI_MEMORY_REQUIRE_API_KEY is set (strict enforcement, #1458/#2046), which \
              mandates `api_key` on every bind (requested host {host:?}). A reverse proxy, \
              --network=host container, or socat forward can present loopback to the daemon \
              while exposing it off-host, so the loopback guard alone is insufficient. \

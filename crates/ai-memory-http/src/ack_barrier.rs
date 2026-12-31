@@ -37,7 +37,7 @@ use crate::handlers::routes as r;
 
 /// The `POST` routes that never mutate. Written by hand; a route that is not
 /// here waits.
-pub const READ_ONLY_POST_ROUTES: [&str; 19] = [
+pub const READ_ONLY_POST_ROUTES: [&str; 21] = [
     r::RECALL,
     r::EXPAND_QUERY,
     r::MEMORY_LOAD_FAMILY,
@@ -57,6 +57,8 @@ pub const READ_ONLY_POST_ROUTES: [&str; 19] = [
     r::MEMORY_SUBSCRIPTION_DLQ_LIST,
     r::MEMORY_RULE_LIST,
     r::MEMORY_CHECK_AGENT_ACTION,
+    r::SOVEREIGN_AGREEMENTS_VERIFY,
+    r::SOVEREIGN_ERASE_RECEIPTS_VERIFY,
 ];
 
 /// The HTTP status of the refusal.

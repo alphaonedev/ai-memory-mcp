@@ -86,6 +86,27 @@ pub(super) fn require_api_key_strict() -> bool {
     )
 }
 
+/// #1458 / #2046 — `true` ONLY when `AI_MEMORY_REQUIRE_API_KEY` is EXPLICITLY
+/// set to a truthy value (or `asi-hard` profile is active), demanding an
+/// operator-configured `api_key` and refusing auto-adopted loopback bootstrap
+/// keys. When unset (`None`), v1.1.0 `#2046` default-on auth adopts
+/// `<key_dir>/loopback-api-key` on loopback.
+pub(super) fn require_api_key_explicit_strict() -> bool {
+    if let Some(explicit) = crate::effective_policy::EffectivePolicy::with_current(|p| {
+        p.effective_env(crate::config::ENV_REQUIRE_API_KEY)
+            .is_some_and(crate::security_profile::is_truthy)
+    }) {
+        return explicit;
+    }
+    if crate::security_profile::is_asi_hard() {
+        return true;
+    }
+    std::env::var(crate::config::ENV_REQUIRE_API_KEY)
+        .ok()
+        .as_deref()
+        .is_some_and(crate::security_profile::is_truthy)
+}
+
 /// #2032 M2 → #3705 — decide whether a bind may proceed. Since the
 /// "only encrypted data in transit" mandate the decision has ONE input:
 /// in-process TLS (`--tls-cert` + `--tls-key` both set) is present, or the

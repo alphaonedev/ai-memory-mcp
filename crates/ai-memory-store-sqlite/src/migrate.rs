@@ -610,7 +610,6 @@ async fn phase_governance_rules(
     if filtered.is_empty() {
         return;
     }
-    report.batches += 1;
     if let Some(dst) = to {
         match dst.import_governance_rules(&filtered).await {
             Ok((written, skipped)) => {
@@ -648,6 +647,7 @@ async fn phase_archived_links(
             .await
         {
             Ok(rows) => rows,
+            Err(crate::store::StoreError::UnsupportedCapability { .. }) => return,
             Err(e) => {
                 report.errors.push(format!(
                     "source export_archived_links_page failed at offset {offset}: {e}"

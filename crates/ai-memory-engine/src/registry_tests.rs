@@ -430,7 +430,7 @@ mod d1_6_987_tests {
     /// (`tests/budget_tokens.rs`) and must be re-blessed into the five
     /// `tests/snapshots/tools_list_*.json` profiles.
     const PROPERTY_ADDITIONS: &[(&str, &[&str])] = &[
-        // #2258, #3171/#9554, #10803, #10835, #10838 — bitemporal validity, v2 write attestation envelope, recall-consumption cite batch, authority_origin, and falsifiers.
+        // #2258, #3171/#9554, #10803, #10817, #10835, #10838 — bitemporal validity, v2 write attestation envelope, recall-consumption cite batch, authority_origin, falsifiers, and review_due_at.
         (
             "memory_store",
             &[
@@ -443,8 +443,11 @@ mod d1_6_987_tests {
                 "cited_memory_ids",
                 "authority_origin",
                 "falsifiers",
+                "review_due_at",
             ],
         ),
+        // #10817 — optional parked-note review_due_at upper-bound filter on `memory_list`.
+        ("memory_list", &["review_due_before"]),
         // #3011 — optional signal TTL, wiring `signals.expires_at`.
         ("memory_signal_send", &["ttl_secs"]),
         // #10785 — optional unread filter (`read_at IS NULL`) on `memory_signal_inbox`.
@@ -498,10 +501,15 @@ mod d1_6_987_tests {
         ("memory_skill_get", &["agent_id"]),
         ("memory_skill_promote_from_reflection", &["agent_id"]),
         ("memory_skill_register", &["agent_id"]),
-        // #3171, #10835, #10838 — caller binding + authority_origin + falsifiers on update.
+        // #3171, #10817, #10835, #10838 — caller binding + authority_origin + falsifiers + review_due_at on update.
         (
             "memory_update",
-            &["agent_id", "authority_origin", "falsifiers"],
+            &[
+                "agent_id",
+                "authority_origin",
+                "falsifiers",
+                "review_due_at",
+            ],
         ),
         // #8487 - optional sender idempotency key on memory_notify.
         ("memory_notify", &["idempotency_key"]),

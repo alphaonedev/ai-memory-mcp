@@ -81,7 +81,8 @@ pub(super) const SQL_ARCHIVE_ON_CONFLICT_LAST_WINS: &str = "ON CONFLICT (id) DO 
      encrypted_envelope = EXCLUDED.encrypted_envelope, valid_from = EXCLUDED.valid_from, \
      valid_until = EXCLUDED.valid_until, \
      cid = EXCLUDED.cid, cid_genesis = EXCLUDED.cid_genesis, \
-     authority_origin = EXCLUDED.authority_origin, falsifiers = EXCLUDED.falsifiers";
+     authority_origin = EXCLUDED.authority_origin, falsifiers = EXCLUDED.falsifiers, \
+     review_due_at = EXCLUDED.review_due_at";
 /// #1642 / #2503 — postgres twin of
 /// `storage::SQL_SEVER_NAMESPACE_META_BY_STANDARD_ID` (`src/storage/mod.rs`).
 ///

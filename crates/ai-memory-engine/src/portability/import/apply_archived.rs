@@ -208,10 +208,10 @@ pub(super) fn apply_archived_memories(
                      source_span, confidence_source, confidence_signals, \
                      confidence_decayed_at, mentioned_entity_id, version, \
                      lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, \
-                     authority_origin, falsifiers) \
+                     authority_origin, falsifiers, review_due_at) \
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19, \
                          ?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36, \
-                         ?37,?38,?39,?40,?41,?42,?43)",
+                         ?37,?38,?39,?40,?41,?42,?43,?44)",
                 params![
                     mem.id,
                     mem.tier.as_str(),
@@ -266,6 +266,7 @@ pub(super) fn apply_archived_memories(
                     mem.valid_until,
                     mem.authority_origin.as_str(),
                     serde_json::to_string(&mem.falsifiers)?,
+                    crate::models::review_due::read_review_due_at(&mem.metadata),
                 ],
             )
             .with_context(|| format!("import archived_memory {}", mem.id))?;

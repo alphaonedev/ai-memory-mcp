@@ -483,7 +483,13 @@ async fn seed(store: &PostgresStore, sealed: Sealed) -> Corpus {
     let ctx = ctx().with_server_stamped_principal();
     let mut live = Vec::new();
     for (i, (title, ns, tier, content, tags, with_emb)) in LIVE_ROWS.iter().enumerate() {
-        let mem = corpus_memory(title, ns, tier.clone(), content, tags);
+        let mut mem = corpus_memory(title, ns, tier.clone(), content, tags);
+        if i == 0 {
+            // #10817 (v113): populate `review_due_at` via `metadata.review_due_at`
+            // (synced into `memories.review_due_at` by the v113 trigger) so PG
+            // export/import proves `review_due_at` round-trip fidelity.
+            mem.metadata["review_due_at"] = serde_json::json!("2035-06-15T12:00:00Z");
+        }
         let id = if *with_emb {
             store
                 .store_with_embedding(&ctx, &mem, Some(&embedding(i)), Some(EMBEDDING_SPACE))

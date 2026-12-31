@@ -280,6 +280,9 @@ fn spawn_daemon(db: &std::path::Path, extra_envs: &[(&str, &str)]) -> DaemonChil
             // cold-fetches ~90 MB from the Hub (the #2019 hermetic-coverage
             // guarantee); the model comes from the staged cache forwarded below.
             .env("AI_MEMORY_EMBED_OFFLINE", "1")
+            // #2046 — acceptance suite exercises keyless loopback HTTP routes;
+            // explicit opt-out (default-on loopback adoption pinned in #2046 tests).
+            .env("AI_MEMORY_REQUIRE_API_KEY", "0")
             .env_remove("AI_MEMORY_DB");
         // #3788 — the HOME override above hides the real HF cache the offline
         // loader reads; forward it (hf-hub honours HF_HOME). Set BEFORE extra_envs
@@ -1464,6 +1467,7 @@ fn embedder_offline_empty_cache_reports_fallback_miss_not_coldfetch_3788() {
         .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .env("AI_MEMORY_KEY_DIR", key_dir_sandbox::pin())
         .env("AI_MEMORY_EMBED_OFFLINE", "1")
+        .env("AI_MEMORY_REQUIRE_API_KEY", "0")
         .env("HF_HOME", &empty_hf)
         .args([
             "--db",

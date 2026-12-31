@@ -196,6 +196,11 @@ fn cmd(binary: &str) -> std::process::Command {
     // explicit documented opt-out on every spawned child. The required
     // default itself is pinned in tests/agent_attestation_integrity.rs.
     c.env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0");
+    // #2046 — the v1.1.0 loopback default adopts `<key_dir>/loopback-api-key`;
+    // this suite's keyless loopback HTTP tests exercise other subject matter,
+    // so pin the explicit documented opt-out. The default-on adoption itself is
+    // pinned in `serve_integration::serve_loopback_adopts_key_and_rejects_unauthenticated_2046`.
+    c.env("AI_MEMORY_REQUIRE_API_KEY", "0");
     // #1501 — the CLI `recall`/`store` subprocesses default to the semantic
     // tier, which lazily downloads the MiniLM weights from HuggingFace Hub on
     // first touch. Spawned once per test, many of these race on the shared
@@ -6318,11 +6323,13 @@ fn test_governance_default_returned_when_unset() {
         "memory_namespace_get_standard",
         &serde_json::json!({"namespace": "plain"}),
     );
+    // #3395: a bound standard with no `governance` block (`StandardMetadata::NoGovernance`)
+    // now surfaces `"governance": null` instead of synthesizing permissive `"any"` defaults.
     let gov = &get_resp["governance"];
-    assert_eq!(gov["write"], "any");
-    assert_eq!(gov["promote"], "any");
-    assert_eq!(gov["delete"], "owner");
-    assert_eq!(gov["approver"], "human");
+    assert!(
+        gov.is_null(),
+        "#3395: unset governance must surface null, got {gov}"
+    );
     let _ = std::fs::remove_file(&db);
 }
 

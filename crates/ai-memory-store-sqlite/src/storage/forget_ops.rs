@@ -51,7 +51,7 @@ pub fn forget(
                       reflection_depth, atomised_into, atom_of, memory_kind,
                       entity_id, persona_version, citations, source_uri, source_span,
                       confidence_source, confidence_signals, confidence_decayed_at,
-                      mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers,
+                      mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers, review_due_at,
               -- v1.0.0 #2385 — the v74 GENESIS content-id travels WITH the row
               -- into cold storage so archive→restore CARRIES the address instead
               -- of re-minting it (see `restore_archived` / the v90 ladder arm).
@@ -63,7 +63,7 @@ pub fn forget(
                             reflection_depth, atomised_into, atom_of, memory_kind,
                             entity_id, persona_version, citations, source_uri, source_span,
                             confidence_source, confidence_signals, confidence_decayed_at,
-                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers,
+                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers, review_due_at,
                     cid, cid_genesis
                      FROM memories WHERE rowid IN (
                         SELECT m.rowid FROM memories_fts fts
@@ -85,7 +85,7 @@ pub fn forget(
                       reflection_depth, atomised_into, atom_of, memory_kind,
                       entity_id, persona_version, citations, source_uri, source_span,
                       confidence_source, confidence_signals, confidence_decayed_at,
-                      mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers,
+                      mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers, review_due_at,
               -- v1.0.0 #2385 — the v74 GENESIS content-id travels WITH the row
               -- into cold storage so archive→restore CARRIES the address instead
               -- of re-minting it (see `restore_archived` / the v90 ladder arm).
@@ -97,7 +97,7 @@ pub fn forget(
                             reflection_depth, atomised_into, atom_of, memory_kind,
                             entity_id, persona_version, citations, source_uri, source_span,
                             confidence_source, confidence_signals, confidence_decayed_at,
-                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers,
+                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers, review_due_at,
                     cid, cid_genesis
                      FROM memories WHERE (?1 IS NULL OR namespace = ?1) AND (?2 IS NULL OR tier = ?2)",
                     params![namespace, tier_str, now],
@@ -545,7 +545,7 @@ pub fn forget_for_caller(
                       reflection_depth, atomised_into, atom_of, memory_kind,
                       entity_id, persona_version, citations, source_uri, source_span,
                       confidence_source, confidence_signals, confidence_decayed_at,
-                      mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers,
+                      mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers, review_due_at,
               -- v1.0.0 #2385 — the v74 GENESIS content-id travels WITH the row
               -- into cold storage so archive→restore CARRIES the address instead
               -- of re-minting it (see `restore_archived` / the v90 ladder arm).
@@ -557,7 +557,7 @@ pub fn forget_for_caller(
                             reflection_depth, atomised_into, atom_of, memory_kind,
                             entity_id, persona_version, citations, source_uri, source_span,
                             confidence_source, confidence_signals, confidence_decayed_at,
-                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers,
+                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers, review_due_at,
                     cid, cid_genesis
                      FROM memories WHERE rowid IN (
                         SELECT m.rowid FROM memories_fts fts
@@ -580,7 +580,7 @@ pub fn forget_for_caller(
                       reflection_depth, atomised_into, atom_of, memory_kind,
                       entity_id, persona_version, citations, source_uri, source_span,
                       confidence_source, confidence_signals, confidence_decayed_at,
-                      mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers,
+                      mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers, review_due_at,
               -- v1.0.0 #2385 — the v74 GENESIS content-id travels WITH the row
               -- into cold storage so archive→restore CARRIES the address instead
               -- of re-minting it (see `restore_archived` / the v90 ladder arm).
@@ -592,7 +592,7 @@ pub fn forget_for_caller(
                             reflection_depth, atomised_into, atom_of, memory_kind,
                             entity_id, persona_version, citations, source_uri, source_span,
                             confidence_source, confidence_signals, confidence_decayed_at,
-                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers,
+                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, authority_origin, falsifiers, review_due_at,
                     cid, cid_genesis
                      FROM memories WHERE (?1 IS NULL OR namespace = ?1)
                        AND (?2 IS NULL OR tier = ?2)

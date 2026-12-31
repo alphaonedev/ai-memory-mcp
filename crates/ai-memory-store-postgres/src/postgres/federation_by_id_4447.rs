@@ -569,7 +569,7 @@ impl PostgresStore {
                             confidence_source, confidence_signals, confidence_decayed_at,
                             -- #2196 - carry lifecycle_state through the manual archive so a
                             -- non-open state survives archive->restore (postgres parity).
-                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers
+                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers, review_due_at
                         )
                         SELECT id, tier, namespace, title, content, tags, priority, confidence,
                                source, access_count, created_at, updated_at, last_accessed_at,
@@ -578,7 +578,7 @@ impl PostgresStore {
                                reflection_depth, atomised_into, atom_of, memory_kind,
                                entity_id, persona_version, citations, source_uri, source_span,
                                confidence_source, confidence_signals, confidence_decayed_at,
-                               mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers
+                               mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis, authority_origin, falsifiers, review_due_at
                         FROM memories WHERE id = $3
                           AND ($4::bool
                                OR metadata->>'agent_id' = $5
@@ -1002,7 +1002,7 @@ impl PostgresStore {
                         confidence_source, confidence_signals, confidence_decayed_at,
                         mentioned_entity_id, version, lifecycle_state, encrypted_envelope,
                         cid, cid_genesis, kind_provenance, valid_from, valid_until,
-                        authority_origin, falsifiers
+                        authority_origin, falsifiers, review_due_at
                     )
                     SELECT id, COALESCE(original_tier, 'long'), namespace, title, content,
                            tags, priority, confidence, source, access_count, created_at,
@@ -1063,7 +1063,8 @@ impl PostgresStore {
                                          THEN metadata->>'kind_provenance' END),
                            valid_from, valid_until,
                            COALESCE(authority_origin, 'agent_inference'),
-                           COALESCE(falsifiers, '[]')
+                           COALESCE(falsifiers, '[]'),
+                           COALESCE(review_due_at, NULLIF(btrim(metadata->>'review_due_at'), ''))
                     FROM archived_memories WHERE id = $2
                       -- v1.0.0 #3271 — owner-predicated write (defense-in-depth with
                       -- the owner probe above; same predicate). $6 bypass

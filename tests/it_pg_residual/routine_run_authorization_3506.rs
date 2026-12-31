@@ -20,7 +20,7 @@ use crate::mcp_wait;
 
 const OWNER: &str = "ai:routine-owner-3506";
 const STRANGER: &str = "ai:routine-stranger-3506";
-const CASE: &str = "AI_MEMORY_ROUTINE_AUTHZ_3506_CASE";
+const CASE: &str = "AI_MEMORY_TEST_ROUTINE_AUTHZ_3506_CASE";
 
 fn sandbox() -> tempfile::TempDir {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
@@ -40,11 +40,13 @@ impl Mcp {
         reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
     )]
     fn start(path: &std::path::Path, home: &std::path::Path) -> Self {
+        let child_home = home.join("home");
+        std::fs::create_dir_all(&child_home).expect("child home");
         let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"))
             .arg("--db")
             .arg(path)
             .args(["mcp", "--profile", "full", "--tier", "keyword"])
-            .env("HOME", home)
+            .env("HOME", &child_home)
             .env(
                 ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
                 "1",

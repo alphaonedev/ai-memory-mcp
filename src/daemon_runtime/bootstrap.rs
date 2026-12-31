@@ -277,10 +277,14 @@ pub(super) fn preflight_and_open_sqlite(
     let mut normalized_api_key: Option<String> = explicit_api_key.clone();
     // #2046 (v1.1.0) — API-key auth defaults ON (`require_strict_auth == true`),
     // backed on loopback by automatic `<key_dir>/loopback-api-key` adoption
-    // after TLS material resolution below. Non-loopback binds with no explicit
-    // key are ALWAYS refused immediately here (before TLS/bootstrap).
-    let adopt_loopback_key =
-        normalized_api_key.is_none() && host_is_loopback(params.host) && params.require_strict_auth;
+    // after TLS material resolution below. Explicit `AI_MEMORY_REQUIRE_API_KEY=1`
+    // (or `asi-hard`, `#1458`) disables loopback auto-adoption and refuses any
+    // keyless bind immediately. Non-loopback binds with no explicit key are
+    // ALWAYS refused immediately here (before TLS/bootstrap).
+    let adopt_loopback_key = normalized_api_key.is_none()
+        && host_is_loopback(params.host)
+        && params.require_strict_auth
+        && !super::security_gates::require_api_key_explicit_strict();
     let keyless_loopback_boot = if adopt_loopback_key {
         true
     } else {
