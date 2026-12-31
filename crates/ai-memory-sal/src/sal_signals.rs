@@ -1772,3 +1772,429 @@ impl From<crate::StoreError> for CorroborationError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        AuthorityOrigin, ConfidenceSource, LifecycleState, Memory, MemoryKind, Tier,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn error_codes_display_and_conversions_cover_all_variants() {
+        let cases = [
+            (
+                CorroborationError::SelfCorroboration,
+                corroboration_error_codes::SELF_CORROBORATION,
+                "own memory",
+            ),
+            (
+                CorroborationError::DuplicateCorroboration,
+                corroboration_error_codes::DUPLICATE_CORROBORATION,
+                "already corroborated",
+            ),
+            (
+                CorroborationError::InvalidInput("bad field".into()),
+                corroboration_error_codes::INVALID_INPUT,
+                "bad field",
+            ),
+            (
+                CorroborationError::MemoryNotFound,
+                corroboration_error_codes::MEMORY_NOT_FOUND,
+                "memory not found",
+            ),
+            (
+                CorroborationError::SourceMemoryNotFound,
+                corroboration_error_codes::SOURCE_MEMORY_NOT_FOUND,
+                "source memory not found",
+            ),
+            (
+                CorroborationError::MemoryNotCorroboratable {
+                    state: LifecycleState::Tombstoned,
+                },
+                corroboration_error_codes::MEMORY_NOT_CORROBORATABLE,
+                "cannot be corroborated",
+            ),
+            (
+                CorroborationError::LimitReached,
+                corroboration_error_codes::CORROBORATION_LIMIT_REACHED,
+                "maximum corroboration limit",
+            ),
+            (
+                CorroborationError::RecordStopped {
+                    reason: "halted".into(),
+                },
+                corroboration_error_codes::RECORD_STOPPED,
+                "halted",
+            ),
+            (
+                CorroborationError::Storage("disk full".into()),
+                "corroboration_storage_error",
+                "storage operation failed",
+            ),
+        ];
+        for (err, code, substr) in cases {
+            assert_eq!(err.code(), code);
+            assert!(
+                err.to_string().contains(substr),
+                "display '{}' missing '{substr}'",
+                err
+            );
+        }
+
+        let from_storage = CorroborationError::from(
+            crate::sal_types::storage_error::StorageError::InvalidArgument {
+                reason: "oops".into(),
+            },
+        );
+        assert!(matches!(from_storage, CorroborationError::Storage(_)));
+
+        #[cfg(feature = "sal")]
+        {
+            let from_store = CorroborationError::from(crate::StoreError::NotFound {
+                id: "missing".into(),
+            });
+            assert!(matches!(from_store, CorroborationError::Storage(_)));
+        }
+    }
+
+    #[test]
+    fn env_parsers_uri_canonicalizer_and_citation_extractors() {
+        // Env parser edge cases (pure strings, zero env mutation).
+        assert_eq!(parse_usize_env(Some("   ".into())), None);
+        assert_eq!(parse_usize_env(Some("3".into())), Some(3));
+        assert_eq!(parse_bool_env(Some("  ".into())), None);
+        assert_eq!(parse_bool_env(Some("maybe".into())), None);
+        assert_eq!(parse_bool_env(Some("true".into())), Some(true));
+        assert_eq!(parse_bool_env(Some("false".into())), Some(false));
+        assert_eq!(parse_f64_in_range_env(Some(" ".into()), 0.0, 1.0), None);
+        assert_eq!(parse_i32_in_range_env(Some(" ".into()), 1, 10), None);
+
+        // sanitize_discount and round_weight edge cases.
+        assert!(
+            (sanitize_discount(f64::NAN) - DEFAULT_SAME_MODEL_FAMILY_DISCOUNT).abs() < f64::EPSILON
+        );
+        assert!((round_weight(-1.0) - 0.0).abs() < f64::EPSILON);
+        assert!((round_weight(f64::INFINITY) - 0.0).abs() < f64::EPSILON);
+
+        // canonicalize_source_uri covers empty, invalid scheme, http :80, empty authority,
+        // root path, tracking-param stripping + sorted query, and non-http schemes.
+        assert_eq!(canonicalize_source_uri("   "), None);
+        assert_eq!(canonicalize_source_uri("bad!scheme://example.com"), None);
+        assert_eq!(canonicalize_source_uri("https:///only-path"), None);
+        assert_eq!(
+            canonicalize_source_uri("http://Example.COM:80"),
+            Some("http://example.com".to_string())
+        );
+        assert_eq!(
+            canonicalize_source_uri("http://example.com:80/?b=2&utm_source=x&fbclid=y&a=1#frag"),
+            Some("http://example.com?a=1&b=2".to_string())
+        );
+        assert_eq!(
+            canonicalize_source_uri("doi:10.1000/xyz123/"),
+            Some("doi:10.1000/xyz123".to_string())
+        );
+        assert_eq!(canonicalize_source_uri("doi:   "), None);
+
+        // extract_source_digests with citations array containing uri and hash.
+        let cits = vec![
+            json!({"uri": "https://docs.example/spec?utm_medium=bot&v=1", "hash": "ABCD1234"}),
+            json!({"uri": "doi:10.1000/xyz123"}),
+        ];
+        let (primary, digests) = extract_source_digests(None, Some(&cits), None);
+        assert_eq!(primary.as_deref(), Some("https://docs.example/spec?v=1"));
+        assert!(digests.iter().any(|d| d == "citation_hash:abcd1234"));
+        assert!(digests.len() >= 3);
+
+        // merge_source_uri_into_evidence: absent, already present, appended.
+        assert_eq!(
+            merge_source_uri_into_evidence(
+                Some("checked https://a.example".into()),
+                Some("https://a.example")
+            ),
+            Some("checked https://a.example".to_string())
+        );
+        assert_eq!(
+            merge_source_uri_into_evidence(Some("checked".into()), Some("https://a.example")),
+            Some("checked https://a.example".to_string())
+        );
+        assert_eq!(
+            merge_source_uri_into_evidence(None, Some("https://a.example")),
+            Some("https://a.example".to_string())
+        );
+    }
+
+    #[test]
+    fn validate_corroborate_input_rejects_all_invalid_shapes() {
+        let valid = CorroborateInput {
+            memory_id: "mem-100".to_string(),
+            writer_id: "ai:bob".to_string(),
+            model_family: Some("claude".to_string()),
+            evidence: Some("verified".to_string()),
+            source_memory_id: Some("mem-200".to_string()),
+            operator_endorsed: false,
+        };
+        assert!(validate_corroborate_input(&valid).is_ok());
+
+        // Invalid memory_id
+        let mut bad_id = valid.clone();
+        bad_id.memory_id = String::new();
+        assert!(matches!(
+            validate_corroborate_input(&bad_id),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Empty writer_id
+        let mut empty_writer = valid.clone();
+        empty_writer.writer_id = "   ".to_string();
+        assert!(matches!(
+            validate_corroborate_input(&empty_writer),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Invalid writer_id shape
+        let mut bad_writer = valid.clone();
+        bad_writer.writer_id = "bad\nwriter".to_string();
+        assert!(matches!(
+            validate_corroborate_input(&bad_writer),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Oversized evidence
+        let mut big_ev = valid.clone();
+        big_ev.evidence = Some("e".repeat(MAX_EVIDENCE_BYTES + 1));
+        assert!(matches!(
+            validate_corroborate_input(&big_ev),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Empty source_memory_id
+        let mut empty_src = valid.clone();
+        empty_src.source_memory_id = Some("  ".to_string());
+        assert!(matches!(
+            validate_corroborate_input(&empty_src),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Invalid source_memory_id
+        let mut bad_src = valid.clone();
+        bad_src.source_memory_id = Some("bad\nsrc".to_string());
+        assert!(matches!(
+            validate_corroborate_input(&bad_src),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+
+        // Self-referencing source_memory_id
+        let mut self_src = valid;
+        self_src.source_memory_id = Some("mem-100".to_string());
+        assert!(matches!(
+            validate_corroborate_input(&self_src),
+            Err(CorroborationError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn metadata_reset_replay_pubkey_dedup_limit_and_operator_endorse() {
+        // Non-object target metadata with gate disabled strips/normalizes cleanly.
+        let disabled = ResolvedCorroborationConfig::default();
+        let mut non_obj = json!("forged");
+        assert!(!reset_corroboration_metadata_for_mutation(
+            &json!({}),
+            &mut non_obj,
+            disabled,
+            "sha-1".to_string(),
+            Some(2),
+        ));
+
+        let mut incoming_forged = json!({"corroboration": {"status": "corroborated"}});
+        assert!(reset_corroboration_metadata_for_mutation(
+            &json!({}),
+            &mut incoming_forged,
+            disabled,
+            "sha-1".to_string(),
+            Some(2),
+        ));
+        assert!(incoming_forged.get(CORROBORATION_METADATA_KEY).is_none());
+
+        let enabled = ResolvedCorroborationConfig {
+            require_corroboration: 2,
+            ..ResolvedCorroborationConfig::default()
+        };
+        let mut non_obj_enabled = json!("bad");
+        assert!(reset_corroboration_metadata_for_mutation(
+            &json!({}),
+            &mut non_obj_enabled,
+            enabled,
+            "sha-2".to_string(),
+            Some(3),
+        ));
+        assert!(non_obj_enabled.get(CORROBORATION_METADATA_KEY).is_some());
+
+        // collect_corroboration_author_identities with consolidated_from_agents array
+        let authors = collect_corroboration_author_identities(&json!({
+            "agent_id": "ai:a",
+            "consolidated_from_agents": ["ai:b", "ai:a", 123]
+        }));
+        assert_eq!(authors, vec!["ai:a".to_string(), "ai:b".to_string()]);
+
+        // corroboration_status_for_memory detects content sha mismatch -> Asserted
+        let mem = Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            authority_origin: AuthorityOrigin::AgentInference,
+            falsifiers: Vec::new(),
+            id: "m-1".to_string(),
+            tier: Tier::Mid,
+            namespace: "ns".to_string(),
+            title: "t".to_string(),
+            content: "changed".to_string(),
+            tags: Vec::new(),
+            priority: 5,
+            confidence: 0.8,
+            source: "agent".to_string(),
+            access_count: 0,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: json!({
+                "corroboration": {
+                    "status": "corroborated",
+                    "content_sha256": "stale-digest"
+                }
+            }),
+            reflection_depth: 0,
+            memory_kind: MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: LifecycleState::Open,
+        };
+        assert_eq!(
+            corroboration_status_for_memory(&mem),
+            Some(CorroborationStatus::Asserted)
+        );
+
+        // from_metadata_bound_with_sources replays author_source_digests, duplicate pubkey skip,
+        // stored source_citation_digest, and operator_endorsed new model family.
+        let meta = json!({
+            "agent_id": "ai:author",
+            "corroboration": {
+                "status": "asserted",
+                "distinct_writers": ["ai:author"],
+                "distinct_model_families": ["claude"],
+                "required_corroboration": 2,
+                "effective_weight": 1.0,
+                "same_model_family_discount": 0.5,
+                "operator_endorsed": false,
+                "corroborations": [
+                    {
+                        "writer_id": "ai:w1",
+                        "model_family": "gemini",
+                        "weight": 1.0,
+                        "operator_endorsed": true,
+                        "writer_pubkey_sha256": "pk-hash-1",
+                        "source_citation_digest": "custom-digest-1",
+                        "corroborated_at": "2026-01-01T00:00:00Z"
+                    },
+                    {
+                        "writer_id": "ai:w2-sybil",
+                        "model_family": "gpt",
+                        "weight": 1.0,
+                        "operator_endorsed": false,
+                        "writer_pubkey_sha256": "pk-hash-1",
+                        "corroborated_at": "2026-01-01T00:01:00Z"
+                    }
+                ]
+            }
+        });
+        let mut rec = CorroborationRecord::from_metadata_bound_with_sources(
+            &meta,
+            enabled,
+            Some("claude"),
+            None,
+            false,
+            &["author-digest-1".to_string()],
+        );
+        assert_eq!(rec.corroborations.len(), 1);
+        assert!(rec.distinct_model_families.iter().any(|m| m == "gemini"));
+        assert!(
+            rec.distinct_source_digests
+                .iter()
+                .any(|d| d == "author-digest-1")
+        );
+        assert!(
+            rec.distinct_source_digests
+                .iter()
+                .any(|d| d == "custom-digest-1")
+        );
+
+        // Persisted prior pubkey match returns DuplicateCorroboration.
+        let writer_pks = vec!["pk-hash-1".to_string()];
+        let err = rec
+            .apply_with_sources(
+                Some("ai:author"),
+                &[],
+                CorroborationKeyBindings {
+                    writer_pubkeys: &writer_pks,
+                    author_pubkeys: &[],
+                    prior_writer_pubkeys: &[],
+                },
+                "ai:w3",
+                Some("gpt".to_string()),
+                None,
+                None,
+                false,
+                "2026-01-01T00:02:00Z".to_string(),
+                false,
+                None,
+                None,
+                &CorroborationSourceContext::default(),
+            )
+            .expect_err("persisted pubkey reuse rejected");
+        assert_eq!(err, CorroborationError::DuplicateCorroboration);
+
+        // Filling up to MAX_CORROBORATION_ENTRIES triggers LimitReached.
+        while rec.corroborations.len() < MAX_CORROBORATION_ENTRIES {
+            rec.corroborations.push(CorroborationEntry {
+                writer_id: format!("ai:filler-{}", rec.corroborations.len()),
+                model_family: None,
+                weight: 0.0,
+                operator_endorsed: false,
+                evidence: None,
+                source_memory_id: None,
+                writer_pubkey_sha256: None,
+                source_uri: None,
+                source_citation_digest: None,
+                duplicate_source: false,
+                corroborated_at: "2026-01-01T00:03:00Z".to_string(),
+            });
+        }
+        let err = rec
+            .apply_with_sources(
+                Some("ai:author"),
+                &[],
+                CorroborationKeyBindings::default(),
+                "ai:overflow",
+                Some("gpt".to_string()),
+                None,
+                None,
+                false,
+                "2026-01-01T00:04:00Z".to_string(),
+                false,
+                None,
+                None,
+                &CorroborationSourceContext::default(),
+            )
+            .expect_err("limit reached");
+        assert_eq!(err, CorroborationError::LimitReached);
+    }
+}

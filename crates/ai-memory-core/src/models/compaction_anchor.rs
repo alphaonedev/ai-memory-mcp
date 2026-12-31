@@ -1171,4 +1171,239 @@ mod tests {
                 .any(|r| r == "scope_partial_truncation")
         );
     }
+
+    #[test]
+    fn parse_covers_optional_strings_multiline_lists_and_type_errors() {
+        // Multiline summary_hint allows \n, \r, \t; whitespace-only optional fields become None; null list becomes empty.
+        let parsed = CompactionSnapshotInput::parse(&json!({
+            "session_id": "sess-ok",
+            "thread_id": "   ",
+            "summary_hint": "line1\nline2\r\tindented",
+            "exact_ids": null,
+            "scope_partial": true
+        }))
+        .expect("valid compaction snapshot input");
+        assert_eq!(parsed.thread_id, None);
+        assert_eq!(
+            parsed.summary_hint.as_deref(),
+            Some("line1\nline2\r\tindented")
+        );
+        assert!(parsed.exact_ids.is_empty());
+        assert!(parsed.scope_partial);
+
+        let blank_summary = CompactionSnapshotInput::parse(&json!({
+            "session_id": "sess-ok",
+            "summary_hint": "   \t\n  "
+        }))
+        .expect("blank summary becomes None");
+        assert_eq!(blank_summary.summary_hint, None);
+
+        assert!(
+            CompactionSnapshotInput::parse(&json!({"session_id": "s", "scope_partial": "yes"}))
+                .expect_err("non-bool scope_partial")
+                .contains("boolean")
+        );
+        assert!(
+            CompactionSnapshotInput::parse(&json!({"session_id": "s", "thread_id": 123}))
+                .expect_err("non-string thread_id")
+                .contains("must be a string")
+        );
+        assert!(
+            CompactionSnapshotInput::parse(&json!({"session_id": "s", "summary_hint": 123}))
+                .expect_err("non-string summary_hint")
+                .contains("must be a string")
+        );
+        assert!(
+            CompactionSnapshotInput::parse(&json!({
+                "session_id": "s",
+                "summary_hint": "x".repeat(MAX_COMPACTION_SUMMARY_HINT_BYTES + 1)
+            }))
+            .expect_err("oversized summary_hint")
+            .contains("exceeds maximum length")
+        );
+        assert!(
+            CompactionSnapshotInput::parse(&json!({"session_id": "s", "exact_ids": "not-arr"}))
+                .expect_err("non-array list")
+                .contains("array of strings")
+        );
+        assert!(
+            CompactionSnapshotInput::parse(&json!({"session_id": "s", "exact_ids": [42]}))
+                .expect_err("non-string list element")
+                .contains("must be a string")
+        );
+        assert!(
+            CompactionSnapshotInput::parse(&json!({"session_id": "s", "exact_ids": ["   "]}))
+                .expect_err("empty list element")
+                .contains("must not be empty")
+        );
+    }
+
+    #[test]
+    fn evaluate_covers_all_mismatch_partial_chain_and_transition_sort_paths() {
+        // Not a compaction snapshot -> unknown_partial.
+        let mut not_snap = clean_evidence(sample_record());
+        not_snap.is_compaction_snapshot = false;
+        let rep = evaluate_continuity_verdict(not_snap);
+        assert_eq!(rep.verdict, ContinuityVerdictKind::UnknownPartial);
+        assert!(
+            rep.partial_reasons
+                .iter()
+                .any(|r| r == "checkpoint_is_not_compaction_snapshot")
+        );
+
+        // Missing/corrupt record -> unauthorized_mismatch.
+        let mut no_rec = clean_evidence(sample_record());
+        no_rec.record = None;
+        let rep = evaluate_continuity_verdict(no_rec);
+        assert_eq!(rep.verdict, ContinuityVerdictKind::UnauthorizedMismatch);
+        assert!(
+            rep.mismatch_details
+                .iter()
+                .any(|m| m == "compaction_snapshot_payload_corrupt")
+        );
+
+        // Hash mismatch + broken chain (without detail) + missing memory without transitions.
+        let mut ev1 = clean_evidence(sample_record());
+        ev1.stored_snapshot_sha256 = Some("00".repeat(32));
+        ev1.chain_intact = false;
+        ev1.chain_error = None;
+        ev1.memory_probes.insert(
+            "mem-missing".to_string(),
+            MemoryContinuityProbe::Missing {
+                transitions: Vec::new(),
+            },
+        );
+        let rep1 = evaluate_continuity_verdict(ev1);
+        assert_eq!(rep1.verdict, ContinuityVerdictKind::UnauthorizedMismatch);
+        assert!(
+            rep1.mismatch_details
+                .iter()
+                .any(|m| m == "snapshot_hash_mismatch")
+        );
+        assert!(
+            rep1.mismatch_details
+                .iter()
+                .any(|m| m == "signed_events_chain_broken")
+        );
+        assert!(
+            rep1.mismatch_details
+                .iter()
+                .any(|m| m == "unsigned_memory_missing:mem-missing")
+        );
+
+        // Partial-only paths (no mismatches): unsigned anchor + visibility_scope_partial + withheld.
+        let mut ev1p = clean_evidence(sample_record());
+        ev1p.anchor_signed = false;
+        ev1p.visibility_scope_partial = true;
+        ev1p.memory_probes.insert(
+            "mem-withheld".to_string(),
+            MemoryContinuityProbe::VisibilityWithheld,
+        );
+        let rep1p = evaluate_continuity_verdict(ev1p);
+        assert_eq!(rep1p.verdict, ContinuityVerdictKind::UnknownPartial);
+        assert!(rep1p.partial_reasons.iter().any(|r| r == "anchor_unsigned"));
+        assert!(
+            rep1p
+                .partial_reasons
+                .iter()
+                .any(|r| r == "visibility_scope_partial")
+        );
+        assert!(
+            rep1p
+                .partial_reasons
+                .iter()
+                .any(|r| r == "visibility_withheld:mem-withheld")
+        );
+
+        // Partial-only path: verifying_key_unavailable.
+        let mut ev2p = clean_evidence(sample_record());
+        ev2p.verifying_key_unavailable = true;
+        let rep2p = evaluate_continuity_verdict(ev2p);
+        assert_eq!(rep2p.verdict, ContinuityVerdictKind::UnknownPartial);
+        assert!(
+            rep2p
+                .partial_reasons
+                .iter()
+                .any(|r| r == "verifying_key_unavailable")
+        );
+
+        // Missing hash + broken chain with detail.
+        let mut ev2 = clean_evidence(sample_record());
+        ev2.stored_snapshot_sha256 = None;
+        ev2.chain_intact = false;
+        ev2.chain_error = Some("gap at seq 5".to_string());
+        let rep2 = evaluate_continuity_verdict(ev2);
+        assert!(
+            rep2.mismatch_details
+                .iter()
+                .any(|m| m == "snapshot_hash_missing")
+        );
+        assert!(
+            rep2.mismatch_details
+                .iter()
+                .any(|m| m == "signed_events_chain_broken: gap at seq 5")
+        );
+
+        // Invalid signature + chain rollback.
+        let mut ev3 = clean_evidence(sample_record());
+        ev3.anchor_signature_valid = false;
+        ev3.db_head_seq = 2;
+        let rep3 = evaluate_continuity_verdict(ev3);
+        assert!(
+            rep3.mismatch_details
+                .iter()
+                .any(|m| m == "anchor_signature_invalid")
+        );
+        assert!(
+            rep3.mismatch_details
+                .iter()
+                .any(|m| m.starts_with("signed_events_rollback:"))
+        );
+
+        // Pubkey pin mismatch + head hash diverged.
+        let mut ev4 = clean_evidence(sample_record());
+        ev4.pubkey_pin_matches = false;
+        ev4.anchored_seq_hash_matches = false;
+        let rep4 = evaluate_continuity_verdict(ev4);
+        assert!(
+            rep4.mismatch_details
+                .iter()
+                .any(|m| m == "anchor_pubkey_pin_mismatch")
+        );
+        assert!(
+            rep4.mismatch_details
+                .iter()
+                .any(|m| m.starts_with("signed_events_head_mismatch:"))
+        );
+
+        // Changed probe WITH authorized transitions + sorting across multiple transitions.
+        let mut ev5 = clean_evidence(sample_record());
+        ev5.memory_probes.insert(
+            "mem-b".to_string(),
+            MemoryContinuityProbe::Changed {
+                detail: "updated".to_string(),
+                transitions: vec![
+                    AuthorizedTransitionDetail::new(
+                        "mem-b".to_string(),
+                        AuthorizedTransitionKind::MemoryUpdated,
+                        20,
+                        "ai:writer".to_string(),
+                        None,
+                    ),
+                    AuthorizedTransitionDetail::new(
+                        "mem-a".to_string(),
+                        AuthorizedTransitionKind::KgInvalidate,
+                        10,
+                        "ai:writer".to_string(),
+                        None,
+                    ),
+                ],
+            },
+        );
+        let rep5 = evaluate_continuity_verdict(ev5);
+        assert_eq!(rep5.verdict, ContinuityVerdictKind::AuthorizedInvalidation);
+        assert_eq!(rep5.authorizing_transitions.len(), 2);
+        assert_eq!(rep5.authorizing_transitions[0].event_seq, 10);
+        assert_eq!(rep5.authorizing_transitions[1].event_seq, 20);
+    }
 }

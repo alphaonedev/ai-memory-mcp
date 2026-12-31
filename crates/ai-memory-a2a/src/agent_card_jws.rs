@@ -912,4 +912,102 @@ mod tests {
             assert!(check_fn(&err), "unexpected err={err:?}");
         }
     }
+
+    #[test]
+    fn covers_visitor_types_depth_caps_b64_canonical_and_raw_card_errors() {
+        // From<JcsError>
+        let from_jcs = CardJwsError::from(JcsError::MaxDepthExceeded(MAX_JCS_DEPTH));
+        assert!(matches!(
+            from_jcs,
+            CardJwsError::Jcs(JcsError::MaxDepthExceeded(_))
+        ));
+
+        // Non-canonical base64url trailing bits: "AB" decodes to [0] which re-encodes as "AA".
+        assert!(matches!(
+            decode_b64url_strict("AB", "sig"),
+            Err(CardJwsError::InvalidBase64(_))
+        ));
+
+        // Interface URL with valid suffix but invalid origin triggers InvalidPublicUrl.
+        let mut bad_iface = public_agent_card("https://agent.example").expect("card");
+        bad_iface.supported_interfaces[0].url =
+            format!("ftp://not-http.example{}", crate::A2A_RPC_PATH);
+        assert_eq!(
+            public_agent_card_jcs(&bad_iface),
+            Err(CardJwsError::InvalidPublicUrl)
+        );
+
+        // NoDupVisitor exercises i64, u64, f64, escaped String (visit_string), unit (null),
+        // seq, map, trailing tokens (de.end), and max depth on both arrays and objects.
+        let parsed = parse_json_no_duplicates(
+            br#"{"neg":-7,"pos":42,"flt":1.5,"esc":"line\nbreak","nil":null,"arr":[true,false]}"#,
+        )
+        .expect("parse all JSON value types");
+        assert_eq!(parsed["neg"], json!(-7));
+        assert_eq!(parsed["pos"], json!(42));
+        assert_eq!(parsed["esc"], json!("line\nbreak"));
+        assert_eq!(parsed["nil"], Value::Null);
+
+        // Non-finite f64 directly via visitor + expecting() method.
+        let mut expecting_buf = String::new();
+        {
+            use serde::de::Visitor as _;
+            struct FmtProxy;
+            impl fmt::Display for FmtProxy {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    NoDupVisitor { depth: 0 }.expecting(f)
+                }
+            }
+            let _ = std::fmt::write(&mut expecting_buf, format_args!("{FmtProxy}"));
+            let nan_res: Result<Value, serde::de::value::Error> =
+                NoDupVisitor { depth: 0 }.visit_f64(f64::NAN);
+            assert!(nan_res.is_err());
+        }
+        assert!(expecting_buf.contains("duplicate object keys"));
+
+        // Exceeding MAX_JCS_DEPTH via nested arrays and nested objects.
+        let deep_arr = format!(
+            "{}{}",
+            "[".repeat(MAX_JCS_DEPTH + 2),
+            "]".repeat(MAX_JCS_DEPTH + 2)
+        );
+        assert_eq!(
+            parse_json_no_duplicates(deep_arr.as_bytes()),
+            Err(CardJwsError::Jcs(JcsError::MaxDepthExceeded(MAX_JCS_DEPTH)))
+        );
+        let deep_obj = format!(
+            "{}1{}",
+            r#"{"a":"#.repeat(MAX_JCS_DEPTH + 2),
+            "}".repeat(MAX_JCS_DEPTH + 2)
+        );
+        assert_eq!(
+            parse_json_no_duplicates(deep_obj.as_bytes()),
+            Err(CardJwsError::Jcs(JcsError::MaxDepthExceeded(MAX_JCS_DEPTH)))
+        );
+
+        // Trailing tokens after valid JSON fail de.end().
+        assert!(matches!(
+            parse_json_no_duplicates(br#"{} trailing"#),
+            Err(CardJwsError::InvalidProtectedHeader(_))
+        ));
+
+        // Missing `alg` in protected header.
+        let sk = test_key(55);
+        let vk = sk.verifying_key();
+        let mut c = public_agent_card("https://agent.example").expect("card");
+        c.signatures = Some(vec![AgentCardSignature {
+            protected: URL_SAFE_NO_PAD.encode(br#"{"kid":"k1"}"#),
+            signature: URL_SAFE_NO_PAD.encode([2u8; 64]),
+            header: None,
+        }]);
+        assert_eq!(
+            verify_signed_agent_card(&c, |_| Some(vk)),
+            Err(CardJwsError::UnsupportedAlgorithm("<missing>".to_string()))
+        );
+
+        // Valid JSON object that fails AgentCard deserialization in verify_raw_agent_card_jws.
+        let err = verify_raw_agent_card_jws(br#"{"not_an_agent_card":true}"#, |_| Some(vk))
+            .expect_err("invalid AgentCard shape");
+        assert!(matches!(err, CardJwsError::AllowlistViolation(_)));
+    }
 }

@@ -428,4 +428,87 @@ mod tests {
                 .contains(ROUTINE_OWNER_UNKNOWN)
         );
     }
+
+    #[test]
+    fn sal_routine_plan_covers_array_scalar_substitution_default_edge_and_validation_errors() {
+        // Array + scalar (bool/num/null) placeholder substitution and omitted edge `type` -> Sibling.
+        let rt = frozen_routine(json!({
+            "actions": [
+                {
+                    "kind": "step",
+                    "title": "first",
+                    "payload": {
+                        "items": ["{{v}}", 42, true, null],
+                        "num": 7
+                    }
+                },
+                {"kind": "step", "title": "second"}
+            ],
+            "edges": [{"from": 0, "to": 1}]
+        }));
+        let out = plan(&rt, &json!({"v": "ok"}), 200, Some("ai:alice")).expect("plan ok");
+        assert_eq!(
+            out.actions[0].payload["items"],
+            json!(["ok", 42, true, null])
+        );
+        assert_eq!(out.edges.len(), 1);
+        assert_eq!(out.edges[0].2, EdgeType::Sibling);
+
+        // Non-object arguments and non-object template
+        assert!(
+            plan(&rt, &json!([]), 200, Some("ai:alice"))
+                .err()
+                .expect("non-object args")
+                .contains("arguments must be a JSON object")
+        );
+        let bad_tpl = frozen_routine(json!("not-an-object"));
+        assert!(
+            plan(&bad_tpl, &json!({}), 200, Some("ai:alice"))
+                .err()
+                .expect("non-object template")
+                .contains("routine template must be a JSON object")
+        );
+
+        // Invalid action specs: non-object, missing kind, missing title
+        for (tpl, substr) in [
+            (json!({"actions": ["not-obj"]}), "must be an object"),
+            (
+                json!({"actions": [{"title": "t"}]}),
+                "missing a string `kind`",
+            ),
+            (
+                json!({"actions": [{"kind": "k"}]}),
+                "missing a string `title`",
+            ),
+            (
+                json!({"actions": [{"kind": "k", "title": "t"}], "edges": "not-arr"}),
+                "template `edges` must be an array",
+            ),
+            (
+                json!({"actions": [{"kind": "k", "title": "t"}], "edges": ["not-obj"]}),
+                "template edge [0] must be an object",
+            ),
+            (
+                json!({"actions": [{"kind": "k", "title": "t"}], "edges": [{"to": 0}]}),
+                "needs a numeric `from` index",
+            ),
+            (
+                json!({"actions": [{"kind": "k", "title": "t"}], "edges": [{"from": 0}]}),
+                "needs a numeric `to` index",
+            ),
+            (
+                json!({"actions": [{"kind": "k", "title": "t"}], "edges": [{"from": 9, "to": 0}]}),
+                "`from` index 9 out of range",
+            ),
+            (
+                json!({"actions": [{"kind": "k", "title": "t"}], "edges": [{"from": 0, "to": 9}]}),
+                "`to` index 9 out of range",
+            ),
+        ] {
+            let err = plan(&frozen_routine(tpl), &json!({}), 200, Some("ai:alice"))
+                .err()
+                .expect("invalid template must fail");
+            assert!(err.contains(substr), "got '{err}', want '{substr}'");
+        }
+    }
 }

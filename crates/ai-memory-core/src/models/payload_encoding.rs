@@ -703,4 +703,84 @@ mod tests {
             p_i8.attestation_fold().unwrap()
         );
     }
+
+    #[test]
+    fn error_tags_display_and_tensor_framing_validation() {
+        let je = PayloadError::JsonEncode("boom".to_string());
+        assert_eq!(je.tag(), "payload_json_encode");
+        assert_eq!(je.to_string(), "payload_json_encode: boom");
+
+        let te = PayloadError::InvalidTensorPayload("bad".to_string());
+        assert_eq!(te.tag(), "payload_invalid_tensor");
+        assert_eq!(te.to_string(), "payload_invalid_tensor: bad");
+
+        // Non-tensor encodings fail validate_tensor_bytes.
+        for enc in [
+            PayloadEncoding::Utf8Text,
+            PayloadEncoding::TypedJson,
+            PayloadEncoding::StructuredCbor,
+            PayloadEncoding::BinaryBlob,
+        ] {
+            let err = validate_tensor_bytes(enc, &[1, 2, 3, 4, 5, 6, 7, 8])
+                .expect_err("non-tensor must fail");
+            assert_eq!(err.tag(), "payload_invalid_tensor");
+        }
+
+        // Arrow IPC requires >= 8 header bytes.
+        assert!(validate_tensor_bytes(PayloadEncoding::ArrowIpc, &[0u8; 7]).is_err());
+        assert!(validate_tensor_bytes(PayloadEncoding::ArrowIpc, &[0u8; 8]).is_ok());
+
+        // FlatbufTensor requires >= 8 bytes and valid root_off in [4, len).
+        assert!(validate_tensor_bytes(PayloadEncoding::FlatbufTensor, &[0u8; 7]).is_err());
+        let mut bad_small_off = [0u8; 8];
+        bad_small_off[..4].copy_from_slice(&3u32.to_le_bytes());
+        assert!(validate_tensor_bytes(PayloadEncoding::FlatbufTensor, &bad_small_off).is_err());
+        let mut bad_oob_off = [0u8; 8];
+        bad_oob_off[..4].copy_from_slice(&8u32.to_le_bytes());
+        assert!(validate_tensor_bytes(PayloadEncoding::FlatbufTensor, &bad_oob_off).is_err());
+        let mut valid_fb = [0u8; 8];
+        valid_fb[..4].copy_from_slice(&4u32.to_le_bytes());
+        assert!(validate_tensor_bytes(PayloadEncoding::FlatbufTensor, &valid_fb).is_ok());
+
+        // decode_raw_bit_packed rejects buffers shorter than bit_count.div_ceil(8).
+        let err = decode_raw_bit_packed(&[0xFF], 9).expect_err("short bit-packed buffer");
+        assert!(err.to_string().contains("need at least 2"));
+    }
+
+    #[test]
+    fn f16_edge_cases_inf_nan_overflow_and_subnormals() {
+        let special_f32 = [
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            1e6_f32,
+            -1e6_f32,
+            1e-10_f32,
+            3.0e-5_f32,
+            -3.0e-5_f32,
+        ];
+        let encoded = encode_raw_f16_le(&special_f32);
+        let decoded = decode_raw_f16_le(&encoded).expect("decode f16 special values");
+        assert_eq!(decoded.len(), special_f32.len());
+        assert!(decoded[0].is_infinite() && decoded[0].is_sign_positive());
+        assert!(decoded[1].is_infinite() && decoded[1].is_sign_negative());
+        assert!(decoded[2].is_nan());
+        assert!(decoded[3].is_infinite() && decoded[3].is_sign_positive());
+        assert!(decoded[4].is_infinite() && decoded[4].is_sign_negative());
+        assert_eq!(decoded[5], 0.0);
+        assert!(decoded[6] > 0.0 && decoded[6] < 1e-4);
+        assert!(decoded[7] < 0.0 && decoded[7] > -1e-4);
+
+        // Explicit binary16 subnormal, +/-Inf, and NaN bit patterns.
+        let mut raw = Vec::new();
+        for bits in [0x0001u16, 0x8001u16, 0x7C00u16, 0xFC00u16, 0x7E01u16] {
+            raw.extend_from_slice(&bits.to_le_bytes());
+        }
+        let vals = decode_raw_f16_le(&raw).expect("decode explicit f16 bit patterns");
+        assert!(vals[0] > 0.0 && vals[0] < 1e-6);
+        assert!(vals[1] < 0.0 && vals[1] > -1e-6);
+        assert!(vals[2].is_infinite() && vals[2].is_sign_positive());
+        assert!(vals[3].is_infinite() && vals[3].is_sign_negative());
+        assert!(vals[4].is_nan());
+    }
 }

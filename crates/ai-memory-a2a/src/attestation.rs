@@ -445,4 +445,79 @@ mod tests {
             Err(A2aAttestationError::MissingVerifyingKeys)
         );
     }
+
+    #[test]
+    fn error_display_and_header_parsing_and_malformed_envelopes() {
+        let all_errors = [
+            (
+                A2aAttestationError::RequiredMissing,
+                "a2a attestation required by policy",
+            ),
+            (
+                A2aAttestationError::Malformed,
+                "malformed a2a attestation envelope",
+            ),
+            (
+                A2aAttestationError::UnknownKey,
+                "unknown a2a attestation key id",
+            ),
+            (
+                A2aAttestationError::InvalidSignature,
+                "invalid a2a attestation signature",
+            ),
+            (
+                A2aAttestationError::AgentMismatch,
+                "a2a attestation agent_id mismatch",
+            ),
+            (
+                A2aAttestationError::InvalidTimestamp,
+                "invalid a2a attestation timestamp",
+            ),
+            (
+                A2aAttestationError::StaleTimestamp,
+                "stale a2a attestation timestamp",
+            ),
+            (
+                A2aAttestationError::MissingVerifyingKeys,
+                "a2a attestation required but no verifying keys are configured",
+            ),
+        ];
+        for (err, expected) in all_errors {
+            assert_eq!(err.to_string(), expected);
+        }
+
+        // parse_attestation_header: None, invalid JSON, and valid envelope JSON.
+        assert_eq!(parse_attestation_header(None), Ok(None));
+        assert_eq!(
+            parse_attestation_header(Some("{not-valid-json")),
+            Err(A2aAttestationError::Malformed)
+        );
+        let (sk, vk) = test_key(19);
+        let env = sign_env(&sk, "alice", "kid-19", b"body");
+        let raw_json = serde_json::to_string(&env).expect("serialize envelope");
+        assert_eq!(
+            parse_attestation_header(Some(&raw_json)),
+            Ok(Some(env.clone()))
+        );
+
+        let policy = A2aAttestationPolicy::resolve(false, false);
+        // Empty required field -> Malformed.
+        let empty_kid = A2aAttestationEnvelope {
+            kid: "  ".to_string(),
+            ..env.clone()
+        };
+        assert_eq!(
+            verify_request_attestation(policy, "alice", Some(&empty_kid), b"body", |_, _| Some(vk)),
+            Err(A2aAttestationError::Malformed)
+        );
+        // Valid base64url but wrong signature byte length (!= 64) -> Malformed.
+        let short_sig = A2aAttestationEnvelope {
+            signature_b64: B64_URL_NO_PAD.encode([0u8; 32]),
+            ..env
+        };
+        assert_eq!(
+            verify_request_attestation(policy, "alice", Some(&short_sig), b"body", |_, _| Some(vk)),
+            Err(A2aAttestationError::Malformed)
+        );
+    }
 }

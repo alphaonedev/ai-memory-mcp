@@ -798,3 +798,215 @@ pub fn authorize_claimed_by(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordination_guard::ActingPrincipal;
+    use crate::models::{AuthorityOrigin, Lease, MemoryKind};
+    use serde_json::json;
+
+    fn sample_pending(payload: serde_json::Value) -> PendingAction {
+        PendingAction {
+            id: "pa-1".to_string(),
+            action_type: "reflect".to_string(),
+            memory_id: None,
+            namespace: "team/alpha".to_string(),
+            payload,
+            requested_by: "ai:requester".to_string(),
+            requested_at: "2026-01-01T00:00:00Z".to_string(),
+            status: "pending".to_string(),
+            decided_by: None,
+            decided_at: None,
+            approvals: Vec::new(),
+            decision_attestation: None,
+        }
+    }
+
+    fn sample_memory(ns: &str) -> Memory {
+        Memory {
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+            authority_origin: AuthorityOrigin::AgentInference,
+            falsifiers: Vec::new(),
+            id: "mem-1".to_string(),
+            tier: Tier::Mid,
+            namespace: ns.to_string(),
+            title: "title".to_string(),
+            content: "content".to_string(),
+            tags: vec!["t1".to_string()],
+            priority: 5,
+            confidence: 0.8,
+            source: "agent".to_string(),
+            access_count: 1,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            last_accessed_at: None,
+            expires_at: None,
+            metadata: json!({"agent_id": "ai:requester"}),
+            reflection_depth: 0,
+            memory_kind: MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: LifecycleState::Open,
+        }
+    }
+
+    #[test]
+    fn verify_payload_agent_id_and_prepare_pending_store_memory() {
+        // Claimed payload.agent_id != requested_by -> ApproverLaundering
+        let pa = sample_pending(json!({"agent_id": "ai:other"}));
+        let err = verify_payload_agent_id(&pa).expect_err("laundering rejected");
+        assert!(matches!(
+            err.downcast_ref::<StorageError>(),
+            Some(StorageError::ApproverLaundering { .. })
+        ));
+
+        // Signed pending store memory with invalid created_at -> InvalidArgument
+        let mut signed_mem = sample_memory("team/alpha");
+        signed_mem.metadata = json!({
+            (field_names::ATTEST_LEVEL): crate::identity::verify::AttestLevel::AgentAttested.as_str()
+        });
+        signed_mem.created_at = "not-a-timestamp".to_string();
+        let err = prepare_pending_store_memory(&mut signed_mem, "ai:requester")
+            .expect_err("bad signed created_at");
+        assert!(matches!(
+            err.downcast_ref::<StorageError>(),
+            Some(StorageError::InvalidArgument { .. })
+        ));
+
+        // Unsigned memory with null metadata resets metadata and strips attest fields.
+        let mut unsigned_mem = sample_memory("team/alpha");
+        unsigned_mem.metadata = serde_json::Value::Null;
+        let has_sig = prepare_pending_store_memory(&mut unsigned_mem, "ai:requester")
+            .expect("unsigned store prepares");
+        assert!(!has_sig);
+        assert_eq!(unsigned_mem.metadata["agent_id"], json!("ai:requester"));
+    }
+
+    #[test]
+    fn reflect_input_from_pending_covers_validation_and_defaults() {
+        // Empty source_ids
+        assert!(reflect_input_from_pending(&sample_pending(json!({}))).is_err());
+
+        // Missing title
+        assert!(
+            reflect_input_from_pending(&sample_pending(json!({"source_ids": ["m1"]}))).is_err()
+        );
+
+        // Missing content
+        assert!(
+            reflect_input_from_pending(&sample_pending(json!({
+                "source_ids": ["m1"],
+                "title": "T"
+            })))
+            .is_err()
+        );
+
+        // Invalid tier
+        assert!(
+            reflect_input_from_pending(&sample_pending(json!({
+                "source_ids": ["m1"],
+                "title": "T",
+                "content": "C",
+                "tier": "not-a-tier"
+            })))
+            .is_err()
+        );
+
+        // Defaults namespace, tier (Mid), agent_id, and strips forged attest_level from metadata.
+        let ok = reflect_input_from_pending(&sample_pending(json!({
+            "source_ids": ["m1", "m2"],
+            "title": "Synthesis",
+            "content": "Summary",
+            "metadata": {
+                "attest_level": "agent_attested",
+                "custom": 1
+            }
+        })))
+        .expect("valid reflect input");
+        assert_eq!(ok.namespace.as_deref(), Some("team/alpha"));
+        assert_eq!(ok.tier, Tier::Mid);
+        assert_eq!(ok.agent_id, "ai:requester");
+        assert!(ok.metadata.get(field_names::ATTEST_LEVEL).is_none());
+        assert_eq!(ok.metadata.get("custom"), Some(&json!(1)));
+    }
+
+    #[test]
+    fn validate_promotion_target_and_build_clone_and_authorize_claimed_by() {
+        let src = sample_memory("org/team/sub");
+        assert!(validate_promotion_target(&src, "").is_err());
+        assert!(validate_promotion_target(&src, "org/team/sub").is_err());
+        assert!(validate_promotion_target(&src, "other").is_err());
+        assert!(validate_promotion_target(&src, "org/team").is_ok());
+
+        let cloned = build_promotion_clone(&src, "org/team", Some("ai:promoter"));
+        assert_eq!(cloned.namespace, "org/team");
+        assert_eq!(
+            cloned.metadata.get("promoted_from_namespace"),
+            Some(&json!("org/team/sub"))
+        );
+        assert!(cloned.metadata.get("promoted_at").is_some());
+
+        let live_lease = Lease {
+            action_id: "act-1".to_string(),
+            holder: "ai:holder".to_string(),
+            acquired_at: 100,
+            expires_at: 200,
+            heartbeat_at: 150,
+        };
+        // Missing claimed_by on a live leased action fails.
+        let err = authorize_claimed_by(
+            None,
+            ActingPrincipal::from_mcp_caller(Some("ai:holder")),
+            Some(&live_lease),
+            150,
+            "act-1",
+        )
+        .expect_err("leased action requires claimed_by");
+        assert!(err.contains("held by lease holder"));
+
+        // Missing claimed_by with expired lease succeeds.
+        assert!(
+            authorize_claimed_by(
+                None,
+                ActingPrincipal::from_mcp_caller(Some("ai:holder")),
+                Some(&live_lease),
+                250,
+                "act-1",
+            )
+            .is_ok()
+        );
+
+        // Wrong claimed_by vs live lease holder fails.
+        let err = authorize_claimed_by(
+            Some("ai:other"),
+            ActingPrincipal::from_mcp_caller(Some("ai:other")),
+            Some(&live_lease),
+            150,
+            "act-1",
+        )
+        .expect_err("non-holder rejected");
+        assert!(err.contains("is not the live lease holder"));
+
+        // Matching claimed_by and holder succeeds.
+        assert!(
+            authorize_claimed_by(
+                Some("ai:holder"),
+                ActingPrincipal::from_mcp_caller(Some("ai:holder")),
+                Some(&live_lease),
+                150,
+                "act-1",
+            )
+            .is_ok()
+        );
+    }
+}
