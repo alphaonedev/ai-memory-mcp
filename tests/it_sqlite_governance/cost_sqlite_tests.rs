@@ -205,11 +205,12 @@ fn sqlite_rollups_cover_ledger_recall_attribution_empty_lineage_and_missing_tabl
             .expect("namespace_rollup fallback")
             .is_none()
     );
-    assert!(
+    assert!(matches!(
         all_namespace_rollups(&counter_only)
             .expect("all_namespace_rollups fallback")
-            .is_empty()
-    );
+            .as_slice(),
+        []
+    ));
     let fallback_lin =
         lineage_nodes_rollup(&counter_only, "m1", &some_ids).expect("lineage fallback");
     assert_eq!(fallback_lin.tokens_total(), 0);
