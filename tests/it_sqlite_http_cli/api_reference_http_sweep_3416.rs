@@ -71,12 +71,17 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
     // `POST /api/v1/memories/resolve` and `memory_resolve`.
     // 2026-12-29 (#10813 v1.1.0 Wave 2) — 117/103/107 -> 118/104/107:
     // `GET /api/v1/a2a/stream` (authenticated SSE push plane).
+    // 2026-12-30 (#10765/#10806 v1.1.0 P0-6) — 118/104/107 -> 124/109/107:
+    // 6 mounted `v110_surfaces` HTTP routes across 5 unique paths (`POST/GET
+    // /api/v1/memories/{id}/payload`, `POST /api/v1/skills/{id}/outcomes`,
+    // `POST /api/v1/skills/{id}/rollback`, `POST /api/v1/sovereign/agreements/verify`,
+    // `POST /api/v1/sovereign/erase-receipts/verify`).
     assert_eq!(
-        routes, 118,
+        routes, 124,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        paths, 104,
+        paths, 109,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(

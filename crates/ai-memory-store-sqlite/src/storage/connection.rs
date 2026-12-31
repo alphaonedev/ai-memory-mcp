@@ -957,7 +957,7 @@ fn open_existing_guarded(path: &Path, access: ExistingAccess) -> Result<Connecti
             .open(path)
             .map_err(|e| {
                 anyhow::anyhow!(
-                    "cannot open {} non-blocking: {e}",
+                    "cannot open {} with O_NONBLOCK: {e}",
                     crate::url_display::db_path_display(path)
                 )
             })?;

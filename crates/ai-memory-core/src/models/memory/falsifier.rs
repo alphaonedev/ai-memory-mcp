@@ -329,6 +329,7 @@ fn read_cwd_git_head_sha() -> Option<String> {
 }
 
 fn hash_safe_relative_file(rel_path: &str, hex_len: usize) -> Option<String> {
+    use std::io::Read as _;
     use std::path::{Component, Path};
     if rel_path.is_empty() {
         return None;
@@ -344,15 +345,59 @@ fn hash_safe_relative_file(rel_path: &str, hex_len: usize) -> Option<String> {
     {
         return None;
     }
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(m) => m,
+    // M-1: verify no intermediate or leaf symlink escapes the workspace root.
+    let cwd = std::fs::canonicalize(std::env::current_dir().ok()?).ok()?;
+    let mut walk = cwd.clone();
+    for comp in path.components() {
+        if let Component::Normal(seg) = comp {
+            walk.push(seg);
+            match std::fs::symlink_metadata(&walk) {
+                Ok(m) => {
+                    if m.file_type().is_symlink() {
+                        return None;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Some("missing".to_string());
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+    let canon = match std::fs::canonicalize(&walk) {
+        Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("missing".to_string()),
         Err(_) => return None,
     };
-    if !meta.is_file() || meta.len() > MAX_SOURCE_REF_FILE_BYTES {
+    if !canon.starts_with(&cwd) {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    // M-1: open with O_NOFOLLOW | O_NONBLOCK and fstat() on the opened fd to
+    // eliminate TOCTOU and block FIFOs/devices/symlinks atomically.
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match opts.open(&canon) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("missing".to_string()),
+        Err(_) => return None,
+    };
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_SOURCE_REF_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let read_len = file
+        .take(MAX_SOURCE_REF_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if (read_len as u64) > MAX_SOURCE_REF_FILE_BYTES {
+        return None;
+    }
     let digest: [u8; 32] = Sha256::digest(&bytes).into();
     let mut full_hex = String::with_capacity(64);
     for byte in digest {

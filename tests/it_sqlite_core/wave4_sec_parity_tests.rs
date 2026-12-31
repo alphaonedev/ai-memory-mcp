@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Wave 4 Lane A red-first security + SQLite parity integration tests:
-//! - `#7068` FIFO non-blocking guard in `db::open_existing_read_only`
+//! - `#7068` FIFO O_NONBLOCK guard in `db::open_existing_read_only`
 //! - `#8932` / `#8968` cross-owner `(title, namespace)` `owner_guard` in HTTP import,
 //!   v2 portability `apply_live`, and `migrate`
 //! - `#8259` `/api/v1/capabilities` additive `embedding` dimension posture on SQLite

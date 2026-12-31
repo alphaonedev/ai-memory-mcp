@@ -68,9 +68,20 @@ fn make_mem(
     }
 }
 
+fn scratch_dir(prefix: &str) -> tempfile::TempDir {
+    let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".local-runs")
+        .join("v110-w1b1-continuity");
+    let _ = std::fs::create_dir_all(&base);
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(&base)
+        .expect("scratch tempdir")
+}
+
 #[test]
 fn issue_10839_corrections_win_at_recall_and_coverage_envelope() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("recall_10839.db");
     let conn = db::open(&db_path).expect("open db");
 
@@ -264,7 +275,7 @@ fn issue_10839_corrections_win_at_recall_and_coverage_envelope() {
 #[test]
 fn issue_10839_auto_close_superseded_and_retracted_only_recall() {
     let _agent_unset = ai_memory::identity::agent_id_env_unset_guard();
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("auto_close_10839.db");
     let conn = db::open(&db_path).expect("open db");
 
@@ -405,7 +416,7 @@ fn issue_10839_heuristic_contradiction_precision() {
 
 #[test]
 fn issue_10840_corroboration_source_uri_dedup_sqlite() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("corrob_10840.db");
     let conn = db::open(&db_path).expect("open db");
 
@@ -527,7 +538,7 @@ fn issue_10840_corroboration_source_uri_dedup_sqlite() {
 fn issue_10840_sqlite_0600_and_doctor_housekeeping_readonly() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("mode_10840.db");
     {
         let conn = db::open(&db_path).expect("open fresh db");
@@ -665,7 +676,7 @@ fn issue_10840_sqlite_0600_and_doctor_housekeeping_readonly() {
 
 #[test]
 fn issue_10843_stdio_fold_schema_enums_backend_and_input_validations() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("audit_10843.db");
     let conn = db::open(&db_path).expect("open db");
 
@@ -892,7 +903,7 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
     use ai_memory::mcp::{handle_detect_contradiction, handle_verify};
     use ai_memory::models::{AuthorityOrigin, Falsifier, FalsifierStatus};
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("p0_4_5_13.db");
     let cfg = AppConfig::default();
 
@@ -907,6 +918,7 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
         confidence: Some(0.9),
         source: "cli".to_string(),
         expires_at: None,
+        review_due_at: None,
         ttl_secs: None,
         scope: Some("collective".to_string()),
         kind: None,
@@ -931,6 +943,7 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
             }])
             .to_string(),
         ),
+        on_conflict: None,
     };
     let (mut so, mut se) = (Vec::new(), Vec::new());
     {
@@ -951,6 +964,7 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
         confidence: Some(0.9),
         source: "cli".to_string(),
         expires_at: None,
+        review_due_at: None,
         ttl_secs: None,
         scope: Some("collective".to_string()),
         kind: None,
@@ -973,6 +987,7 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
             }])
             .to_string(),
         ),
+        on_conflict: None,
     };
     let (mut so2, mut se2) = (Vec::new(), Vec::new());
     {
@@ -980,14 +995,14 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
         cli_store::run(&db_path, store_args_2, true, &cfg, None, &mut out).expect("cli store 2");
     }
     let stored_json2: Value = serde_json::from_slice(&so2).expect("parse store 2 json");
-    let mem_b_id = stored_json2["id"]
+    let updated_id = stored_json2["id"]
         .as_str()
         .expect("stored id 2")
         .to_string();
 
     // P0-13: CLI `update` accepts `--falsifiers` and preserves non-laundering on `--authority-origin`.
     let upd_args = cli_update::UpdateArgs {
-        id: mem_b_id.clone(),
+        id: updated_id.clone(),
         title: None,
         content: None,
         content_append: None,
@@ -999,6 +1014,7 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
         priority: None,
         confidence: None,
         expires_at: None,
+        review_due_at: None,
         metadata: None,
         source_uri: None,
         valid_until: None,
@@ -1020,11 +1036,13 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
 
     let conn = db::open(&db_path).expect("open db");
     let mem_a = db::get(&conn, &mem_a_id).expect("get a").expect("a exists");
-    let mem_b = db::get(&conn, &mem_b_id).expect("get b").expect("b exists");
+    let updated_mem = db::get(&conn, &updated_id)
+        .expect("get b")
+        .expect("b exists");
     assert_eq!(mem_a.authority_origin, AuthorityOrigin::VerifiedEvidence);
-    assert_eq!(mem_b.authority_origin, AuthorityOrigin::PeerAgent);
+    assert_eq!(updated_mem.authority_origin, AuthorityOrigin::PeerAgent);
     assert_eq!(
-        mem_b.falsifiers,
+        updated_mem.falsifiers,
         vec![Falsifier {
             condition: "Regression observed in load test v2".to_string(),
             evidence_kind: None,
@@ -1047,7 +1065,7 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
     let contra_val = handle_detect_contradiction(
         &conn,
         None,
-        &json!({"id_a": mem_a_id, "id_b": mem_b_id}),
+        &json!({"id_a": mem_a_id, "id_b": updated_id}),
         None,
     )
     .expect("memory_detect_contradiction");
@@ -1056,12 +1074,12 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
     assert_eq!(contra_val["needs_recheck"], json!(true));
     assert_eq!(contra_val["falsifiers_triggered"], json!(1));
 
-    // Link mem_b supersedes mem_a (with auto_close_superseded=true).
+    // Link updated_mem supersedes mem_a (with auto_close_superseded=true).
     handle_link(
         &conn,
         &db_path,
         &json!({
-            "source_id": mem_b_id,
+            "source_id": updated_id,
             "target_id": mem_a_id,
             "relation": "supersedes",
             "auto_close_superseded": true
@@ -1070,7 +1088,7 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
     )
     .expect("link supersedes");
 
-    // 2. MCP recall_decorate resolves live source_ref -> falsifiers_triggered on mem_b
+    // 2. MCP recall_decorate resolves live source_ref -> falsifiers_triggered on updated_mem
     let mcp_rec = handle_recall_caller(
         &conn,
         &json!({"context": "latency claim", "namespace": "ns-p0", "limit": 5}),
@@ -1087,15 +1105,15 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
     let mcp_mems = mcp_rec["memories"].as_array().expect("mcp memories");
     let b_hit = mcp_mems
         .iter()
-        .find(|m| m["id"].as_str() == Some(mem_b_id.as_str()))
-        .expect("mem_b recalled");
+        .find(|m| m["id"].as_str() == Some(updated_id.as_str()))
+        .expect("updated_mem recalled");
     assert_eq!(b_hit["falsifiers_triggered"], json!(1));
 
     // 3. MCP memory_verify surfaces falsifiers_triggered + needs_recheck on endpoints.
     let verify_val = handle_verify(
         &conn,
         &json!({
-            "source_id": mem_b_id,
+            "source_id": updated_id,
             "target_id": mem_a_id,
             "relation": "supersedes"
         }),
@@ -1149,7 +1167,7 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
     assert!(
         cli_a["superseded_by"].as_array().is_some_and(|arr| arr
             .iter()
-            .any(|r| r["id"].as_str() == Some(mem_b_id.as_str()))),
+            .any(|r| r["id"].as_str() == Some(updated_id.as_str()))),
         "CLI recall must attach superseded_by annotations: {cli_a}"
     );
 }

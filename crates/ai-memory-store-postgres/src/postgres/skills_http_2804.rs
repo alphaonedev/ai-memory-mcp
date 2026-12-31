@@ -16,6 +16,10 @@ use sqlx::Row as _;
 use uuid::Uuid;
 
 use ai_memory_core::models::field_names;
+use ai_memory_core::models::verifier_kind::{QuorumProfile, VerifierKind};
+use ai_memory_sal::sal_v110::{
+    DEFAULT_DELTA_CLAMP_FIXED, SkillOutcomeSample, fold_skill_outcomes, server_now_epoch_secs,
+};
 use ai_memory_sal::{CallerContext, MemoryStoreCore as _, StoreError, StoreResult};
 use ai_memory_security::identity::keypair::AgentKeypair;
 
@@ -267,6 +271,66 @@ fn parse_inline_skill_doc(raw: &str) -> StoreResult<(String, String, Option<Stri
         return Err(invalid_input("inline_skill body must not be empty"));
     }
     Ok((name, description, namespace, body))
+}
+
+/// M-3: write `data` to `dst` under `out_dir` without following any symlink
+/// along intermediate components or the leaf file, verifying the canonicalized
+/// parent stays strictly inside `out_dir`.
+fn write_export_file_no_symlink(out_dir: &Path, dst: &Path, data: &[u8]) -> StoreResult<()> {
+    use std::io::Write as _;
+    let canon_root = std::fs::canonicalize(out_dir)
+        .map_err(|e| invalid_input(format!("canonicalize export root failed: {e}")))?;
+    let rel = dst
+        .strip_prefix(out_dir)
+        .map_err(|_| invalid_input("export destination escapes export root"))?;
+    let mut walk = canon_root.clone();
+    if let Some(parent_rel) = rel.parent() {
+        for comp in parent_rel.components() {
+            if let Component::Normal(seg) = comp {
+                walk.push(seg);
+                match std::fs::symlink_metadata(&walk) {
+                    Ok(m) => {
+                        if m.file_type().is_symlink() || !m.file_type().is_dir() {
+                            return Err(invalid_input(format!(
+                                "refusing symlink or non-directory export parent: {}",
+                                walk.display()
+                            )));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::create_dir(&walk).map_err(|ce| {
+                            invalid_input(format!("create resource dir failed: {ce}"))
+                        })?;
+                    }
+                    Err(e) => {
+                        return Err(invalid_input(format!("stat export parent failed: {e}")));
+                    }
+                }
+            }
+        }
+    }
+    let canon_parent = std::fs::canonicalize(&walk)
+        .map_err(|e| invalid_input(format!("canonicalize export parent failed: {e}")))?;
+    if !canon_parent.starts_with(&canon_root) {
+        return Err(invalid_input("export parent escapes jailed root"));
+    }
+    let leaf = rel
+        .file_name()
+        .ok_or_else(|| invalid_input("export target missing file name"))?;
+    let final_path = canon_parent.join(leaf);
+    if let Ok(m) = std::fs::symlink_metadata(&final_path)
+        && m.file_type().is_symlink()
+    {
+        return Err(invalid_input(format!(
+            "refusing to overwrite symlink export target: {}",
+            final_path.display()
+        )));
+    }
+    let mut f = ai_memory_core::log_paths::open_write_truncate_nofollow(&final_path)
+        .map_err(|e| invalid_input(format!("open export file failed: {e}")))?;
+    f.write_all(data)
+        .map_err(|e| invalid_input(format!("write export file failed: {e}")))?;
+    Ok(())
 }
 
 impl super::PostgresStore {
@@ -717,8 +781,7 @@ impl super::PostgresStore {
         let body = verify_body_digest(&row)?;
         let out_dir = resolve_export_jail(target_folder, fallback_root)?;
         let skill_md = out_dir.join("SKILL.md");
-        std::fs::write(&skill_md, body.as_bytes())
-            .map_err(|e| invalid_input(format!("write SKILL.md failed: {e}")))?;
+        write_export_file_no_symlink(&out_dir, &skill_md, body.as_bytes())?;
 
         let res_rows = sqlx::query(
             "SELECT resource_path, content_blob, digest \
@@ -751,12 +814,7 @@ impl super::PostgresStore {
                     });
                 }
                 let dst = out_dir.join("resources").join(&rp);
-                if let Some(parent) = dst.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| invalid_input(format!("create resource dir failed: {e}")))?;
-                }
-                std::fs::write(&dst, &raw)
-                    .map_err(|e| invalid_input(format!("write resource {rp} failed: {e}")))?;
+                write_export_file_no_symlink(&out_dir, &dst, &raw)?;
                 written_files.push(format!("resources/{rp}"));
             }
         }
@@ -769,11 +827,130 @@ impl super::PostgresStore {
         }))
     }
 
+    /// H-8 (`#10765`, `#10806`, `#2804`) — PostgreSQL parity gate mirroring
+    /// SQLite `enforce_skill_outcomes_promotion_gate`: refuses promotion
+    /// fail-closed when the live head skill for `(namespace, skill_name)` is in
+    /// active rollback quarantine cooldown (`quarantined_until > now`) or when
+    /// independent anti-echo `skill_outcomes` evidence shows a failing majority
+    /// or net negative score delta.
+    async fn enforce_pg_skill_outcomes_promotion_gate(
+        &self,
+        namespace: &str,
+        skill_name: &str,
+    ) -> StoreResult<()> {
+        let head = sqlx::query(
+            "SELECT id, quarantined_until \
+             FROM skills \
+             WHERE namespace = $1 AND name = $2 AND superseded_by IS NULL \
+             ORDER BY created_at DESC, id DESC \
+             LIMIT 1",
+        )
+        .bind(namespace)
+        .bind(skill_name)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| super::to_store_err("check pg skill head for promotion gate", e))?;
+
+        let Some(head_row) = head else {
+            return Ok(());
+        };
+        let head_id: String = head_row
+            .try_get("id")
+            .map_err(|e| super::to_store_err("read pg skill head id", e))?;
+        let quarantined_until_opt: Option<i64> = head_row
+            .try_get("quarantined_until")
+            .map_err(|e| super::to_store_err("read pg skill quarantined_until", e))?;
+
+        if let Some(q_until) = quarantined_until_opt.and_then(|v| u64::try_from(v).ok()) {
+            let now = server_now_epoch_secs();
+            if now < q_until {
+                return Err(invalid_input(format!(
+                    "skill '{namespace}/{skill_name}' (head '{head_id}') is in active rollback \
+                     quarantine until epoch {q_until}; promotion refused by skill_outcomes gate"
+                )));
+            }
+        }
+
+        let outcome_rows = sqlx::query(
+            "SELECT verifier_kind, model_family, verifier_pubkey, family_attested, \
+                    pass, score_delta_fixed \
+             FROM skill_outcomes \
+             WHERE skill_id = $1 \
+             ORDER BY created_at ASC, id ASC",
+        )
+        .bind(&head_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| super::to_store_err("query pg skill_outcomes for promotion gate", e))?;
+
+        if outcome_rows.is_empty() {
+            return Ok(());
+        }
+
+        let mut samples = Vec::with_capacity(outcome_rows.len());
+        for row in outcome_rows {
+            let vk_i16: i16 = row
+                .try_get(0)
+                .map_err(|e| super::to_store_err("read verifier_kind", e))?;
+            let vk_byte = u8::try_from(vk_i16).map_err(|_| StoreError::IntegrityFailed {
+                detail: format!("skill_outcomes.verifier_kind out of range: {vk_i16}"),
+            })?;
+            let verifier_kind =
+                VerifierKind::from_byte(vk_byte).map_err(|e| StoreError::IntegrityFailed {
+                    detail: format!("invalid skill_outcomes.verifier_kind: {e}"),
+                })?;
+            let model_family: Option<String> = row
+                .try_get(1)
+                .map_err(|e| super::to_store_err("read model_family", e))?;
+            let verifier_pubkey: Vec<u8> = row
+                .try_get(2)
+                .map_err(|e| super::to_store_err("read verifier_pubkey", e))?;
+            let family_attested: bool = row
+                .try_get::<i16, _>(3)
+                .map_err(|e| super::to_store_err("read family_attested", e))?
+                != 0;
+            let pass: bool = row
+                .try_get::<i16, _>(4)
+                .map_err(|e| super::to_store_err("read pass", e))?
+                != 0;
+            let score_delta_fixed: i64 = row
+                .try_get(5)
+                .map_err(|e| super::to_store_err("read score_delta_fixed", e))?;
+            samples.push(SkillOutcomeSample {
+                verifier_kind,
+                model_family,
+                verifier_pubkey,
+                family_attested,
+                pass,
+                score_delta_fixed,
+            });
+        }
+
+        let profile = QuorumProfile::for_deployment(
+            ai_memory_security::security_profile::is_asi_hard(),
+            false,
+        );
+        let folded = fold_skill_outcomes(&samples, profile, DEFAULT_DELTA_CLAMP_FIXED);
+        if folded.independent_count > 0
+            && (folded.negative_count.saturating_mul(2) > folded.independent_count
+                || folded.net_delta_fixed < 0)
+        {
+            return Err(invalid_input(format!(
+                "skill '{namespace}/{skill_name}' blocked from reflection promotion by \
+                 skill_outcomes gate: independent_count={}, negative_count={}, \
+                 net_delta_fixed={}",
+                folded.independent_count, folded.negative_count, folded.net_delta_fixed,
+            )));
+        }
+        Ok(())
+    }
+
     /// `POST /api/v1/skill/{id}/promote` on PostgreSQL (`#2804`).
     ///
     /// # Errors
-    /// Returns `NotFound` if reflection is missing, `InvalidInput` if invalid,
-    /// or SQL errors.
+    /// Returns `NotFound` if reflection is missing, `InvalidInput` if invalid
+    /// or refused by the `skill_outcomes` / quarantine promotion gate, or SQL
+    /// errors.
     #[allow(clippy::too_many_arguments)]
     pub async fn pg_skill_promote(
         &self,
@@ -788,6 +965,8 @@ impl super::PostgresStore {
         self.gate_record_stop().await?;
         validate_skill_name(name)?;
         let mem = self.get(ctx, reflection_id).await?;
+        self.enforce_pg_skill_outcomes_promotion_gate(&mem.namespace, name)
+            .await?;
         let mut meta = json!({
             "promoted_from_reflection_id": mem.id,
             "reflection_depth": mem.reflection_depth,

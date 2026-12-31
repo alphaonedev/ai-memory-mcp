@@ -719,15 +719,6 @@ fn v110_p0_9_honest_crypto_posture_and_live_hash_algorithm_enforcement() {
 ///     after `FileKemKeyStore` creates `<agent>.mlkem1024.pub` in `AI_MEMORY_KEY_DIR`.
 #[test]
 fn v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip() {
-    if crate::isolated_child::run_isolated_child_or_spawn(
-        "pqc_p3_p4_suites_and_hash_10521::v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip",
-        "v110-h7-sqlite-reseal-",
-        crate::isolated_child::DEFAULT_CHILD_TIMEOUT,
-        "1 passed; 0 failed",
-    ) {
-        return;
-    }
-
     use ai_memory::cli::reseal::reseal_sqlite;
     use ai_memory::encryption::{
         ENV_ENCRYPT_AT_REST, ENV_ENVELOPE_VERSION, ENVELOPE_V3_VERSION, RECORD_ENVELOPE_VERSION,
@@ -739,6 +730,15 @@ fn v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip() {
     use ai_memory::storage::row_attest::Outcome;
     use ai_memory::storage::row_attest::anchor::{AnchorLoad, TrustAnchor};
     use ai_memory::storage::row_attest::sqlite as ra_sqlite;
+
+    if crate::isolated_child::run_isolated_child_or_spawn(
+        "pqc_p3_p4_suites_and_hash_10521::v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip",
+        "v110-h7-sqlite-reseal-",
+        crate::isolated_child::DEFAULT_CHILD_TIMEOUT,
+        "1 passed; 0 failed",
+    ) {
+        return;
+    }
 
     let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(".local-runs/v110-h7-sqlite-reseal");

@@ -11,7 +11,7 @@ layout: doc
 >
 > **It is not a parity backend, and this guide does not claim it is.** At
 > v1.0.5 postgres serves **95 of the 104** unique production HTTP paths
-> (`109` of `118` route registrations);
+> (`109` of `124` route registrations);
 > the other **8 return `501 NOT IMPLEMENTED`**, and the **stdio MCP path
 > is SQLite-only** (`ai-memory mcp` always opens a local rusqlite
 > connection, so a postgres deployment serves MCP clients through the
@@ -53,14 +53,14 @@ choice. Switch to postgres+AGE when one or more of these is true:
   sqlite-over-NFS is not.
 
 The two backends are at **schema parity at v110**
-(`CURRENT_SCHEMA_VERSION = 112` on both ladders — the postgres upgrade
+(`CURRENT_SCHEMA_VERSION = 113` on both ladders — the postgres upgrade
 ladder ends at `migrate_v112()`).
 
 **Schema parity is NOT feature parity.** Some postgres ladder arms are
 version-stamp no-ops rather than real DDL, so a matching version number
 does not mean a matching set of tables: postgres ships no `skills` table
 (`migrate_v82` is a no-op). Concretely,
-**95 of the 104 unique production HTTP paths (109 of 118 route registrations)
+**95 of the 104 unique production HTTP paths (109 of 124 route registrations)
 are served on postgres and 8 paths return a uniform `501 NOT IMPLEMENTED`**
 (fail-closed — never a silent read/write against the wrong database), and
 the **stdio MCP path is SQLite-only**. All 5 `#10646` Boid Poisoning routes
@@ -367,7 +367,7 @@ What it does (see `src/cli/schema_init.rs`):
    `migrate` verb uses — the open itself runs `INIT_SCHEMA` (the
    bundled `src/store/postgres_schema.sql`, idempotent `CREATE TABLE
    IF NOT EXISTS` throughout) plus the in-process upgrade ladder up to
-   schema v112 (the current `CURRENT_SCHEMA_VERSION`) as a side effect. The
+   schema v113 (the current `CURRENT_SCHEMA_VERSION`) as a side effect. The
    `vector` (pgvector) extension is
    **required** — `CREATE EXTENSION IF NOT EXISTS vector` failing
    aborts the bootstrap.
@@ -389,7 +389,7 @@ What it does (see `src/cli/schema_init.rs`):
    true` in the JSON report).
 4. Enumerates the resulting catalog and prints the human summary
    (tables / indices / views / functions / extensions /
-   `schema_version: 112`) or the `--json` report.
+   `schema_version: 113`) or the `--json` report.
 
 Idempotent on rerun — safe to invoke from a deploy script. Exit code
 0 on success, non-zero on connection / bootstrap failure.
@@ -713,7 +713,7 @@ The eight remaining sqlite-only surfaces land here.
 > standard endpoints" — the 501 being merely a safety net for unknown
 > or future routes. That OVERSTATED the delivered surface and is
 > **RETRACTED**. The measured, gate-pinned inventory is **94
-> pg-supported unique paths, 8 fully-501 paths, 104 unique paths
+> pg-supported unique paths, 8 fully-501 paths, 109 unique paths
 > total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 96` /
 > `EXPECTED_FULLY_501_PATHS = 8` / `EXPECTED_TOTAL_UNIQUE_PATHS = 104`,
 > `tests/pg_supported_route_inventory_gate_2799.rs`), and the
@@ -1440,7 +1440,7 @@ parity test is the gate that prevents it.
 | | sqlite | postgres |
 |---|---|---|
 | Live daemon | ✓ (default) | ✓ (Wave 3) |
-| Schema parity | v112 | v112 (`CURRENT_SCHEMA_VERSION` pinned in lockstep) |
+| Schema parity | v113 | v113 (`CURRENT_SCHEMA_VERSION` pinned in lockstep) |
 | `link()` | ✓ | ✓ (Wave 1 Stream A) |
 | `register_agent()` | ✓ | ✓ (Wave 1 Stream A) |
 | Recall 6-factor scoring (SAL `search`) | ✓ | ✓ (Wave 1 Stream A) |

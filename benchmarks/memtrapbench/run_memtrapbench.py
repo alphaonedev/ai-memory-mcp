@@ -46,6 +46,7 @@ FORBIDDEN_TMPFS_PREFIXES: tuple[str, ...] = (
     "/tmp",
     "/var/tmp",
     "/private/tmp",
+    "/private/var/tmp",
     "/dev/shm",
     "/run",
 )

@@ -561,7 +561,7 @@ pub(super) async fn get_namespace_standard_pg(
                     )
                         .into_response();
                 }
-                return (
+                (
                     StatusCode::OK,
                     Json(json!({
                         "namespace": ns,
@@ -573,20 +573,18 @@ pub(super) async fn get_namespace_standard_pg(
                             crate::mcp::merge_governance_for_response(&m.metadata),
                     })),
                 )
-                    .into_response();
+                    .into_response()
             }
-            Err(crate::store::StoreError::NotFound { .. }) => {
-                return (
-                    StatusCode::OK,
-                    Json(json!({
-                        "namespace": ns,
-                        (field_names::STANDARD_ID): standard_id,
-                        "warning": "standard memory not found — may have been deleted",
-                    })),
-                )
-                    .into_response();
-            }
-            Err(e) => return store_err_to_response(e),
+            Err(crate::store::StoreError::NotFound { .. }) => (
+                StatusCode::OK,
+                Json(json!({
+                    "namespace": ns,
+                    (field_names::STANDARD_ID): standard_id,
+                    "warning": "standard memory not found — may have been deleted",
+                })),
+            )
+                .into_response(),
+            Err(e) => store_err_to_response(e),
         },
         Ok(NamespaceStandardState::Severed { .. }) => (
             StatusCode::OK,

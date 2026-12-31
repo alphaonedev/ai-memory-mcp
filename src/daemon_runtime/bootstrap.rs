@@ -720,11 +720,12 @@ pub(super) async fn init_embedder_llm_and_federation(
         // `host:<hostname>` default. A blank flag is skipped by the
         // resolver, so it can never collapse the identity to empty.
         federation::identity::resolve_federation_identity(params.federation_identity),
-        // v0.7.0 fold-A2A1.4 (#702) + #9382 — thread the NORMALIZED
-        // `[api] api_key` (blank/whitespace collapsed to `None`) into
-        // federation outbound so peer POSTs carry valid `x-api-key` and
-        // never send blank or CRLF headers.
-        sq.normalized_api_key.clone(),
+        // v0.7.0 fold-A2A1.4 (#702) + #9382 + B6-H2 — thread ONLY the
+        // normalized explicitly configured `[api] api_key` (blank/whitespace
+        // collapsed to `None`), NEVER `sq.normalized_api_key` (which may hold
+        // the host-local `#2046` `<key_dir>/loopback-api-key` bootstrap key
+        // that must never leak to outbound remote federation peers).
+        crate::handlers::transport::boot_shared_key(app_config.api_key.as_deref()),
     )
     .context("federation config")?;
     // #9996 — peers are deny-scoped unless AI_MEMORY_FED_PEER_OUTBOUND_SCOPE

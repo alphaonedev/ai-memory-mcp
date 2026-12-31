@@ -13,7 +13,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <title>ai-memory · Feature Matrix — every tool, endpoint, command</title>
-<meta name="description" content="Complete v1.1.0 surface-area atlas: 107 MCP tools at --profile full (7 core + memory_capabilities at --profile core), 118 HTTP routes (104 unique paths) at /api/v1/, 102 CLI subcommands (default build) / 104 with --features sal, 29 doctor sections, 41 asi-hard knobs, 197 config leaves, 32 Memory fields, schema v112.">
+<meta name="description" content="Complete v1.1.0 surface-area atlas: 107 MCP tools at --profile full (7 core + memory_capabilities at --profile core), 124 HTTP routes (109 unique paths) at /api/v1/, 102 CLI subcommands (default build) / 109 with --features sal, 29 doctor sections, 41 asi-hard knobs, 199 config leaves, 32 Memory fields, schema v112.">
 <meta name="theme-color" content="#0c0b08">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/feature-matrix.html">
 <style>
@@ -340,7 +340,7 @@ footer a{color:var(--text-muted)}
   </p>
   <div class="pill-row">
     <span class="pill"><strong>107</strong>MCP tools (<code>--profile full</code>; 106 callable + <code>memory_capabilities</code>)</span>
-    <span class="pill"><strong>118</strong>HTTP routes (104 unique paths; Native A2A 1.0 SSE + JCS+JWS Card)</span>
+    <span class="pill"><strong>124</strong>HTTP routes (109 unique paths; Native A2A 1.0 SSE + JCS+JWS Card)</span>
     <span class="pill"><strong>104</strong>CLI subcommands w/ <code>--features sal</code> (102 default; 29 doctor sections)</span>
     <span class="pill"><strong>4</strong>operational modes</span>
     <span class="pill"><strong>5/5</strong>GA Standards PASS &middot; AI NHI Certified YES</span>
@@ -652,9 +652,9 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">118 HTTP Routes (104 Unique Paths)</span>
     <h2>REST surface for services + federation peers.</h2>
-    <p class="lede">Axum-served. mTLS &amp; PQC TLS (<code>[tls].profile = "cnsa2"</code>) aware. CORS layer. Prometheus metrics at <code>/metrics</code>. Body limit 2 MiB. Trace spans on every request. The same operations as MCP, plus federation-private peer endpoints. <strong>118 production <code>.route(...)</code> registrations / 104 unique URL paths</strong> (including v1.1.0 Native A2A 1.0 <code>GET /api/v1/a2a/stream</code> SSE push plane, <code>GET /.well-known/agent-card.json</code> JCS+JWS signed AgentCard, and atomic resolve routes).</p>
+    <p class="lede">Axum-served. mTLS &amp; PQC TLS (<code>[tls].profile = "cnsa2"</code>) aware. CORS layer. Prometheus metrics at <code>/metrics</code>. Body limit 2 MiB. Trace spans on every request. The same operations as MCP, plus federation-private peer endpoints. <strong>124 production <code>.route(...)</code> registrations / 109 unique URL paths</strong> (including v1.1.0 Native A2A 1.0 <code>GET /api/v1/a2a/stream</code> SSE push plane, <code>GET /.well-known/agent-card.json</code> JCS+JWS signed AgentCard, and atomic resolve routes).</p>
 
-    <p class="lede" style="border-left:3px solid var(--gold);padding-left:1rem"><strong>Backend scope — read before integrating.</strong> This table describes the <strong>SQLite</strong> surface. The two backends are <strong>not</strong> one identical API: <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 supports all registered HTTP methods on 95 of the 103 unique production paths (109 of 118 route registrations; zero partial-method splits); exactly 8 paths (9 registrations) fail closed with HTTP <code>501 NOT IMPLEMENTED</code></strong> — never a silent read/write against a scratch database. The exact 8 fail-closed paths are the eight Agent Skills paths (<code>/api/v1/skill/*</code>, 9 registrations). Core CRUD, recall, search, links, KG, archive, share, governance rules/checks, subscription DLQ/replay, federation sync, A2A 1.0, quarantine, swarm rewind, coordination (including actions frontier &amp; leases), and governance writes are all PostgreSQL-supported. The allowlist is <code>postgres_endpoint_supported()</code> in <code>src/handlers/postgres_gate.rs</code>, pinned by <code>tests/pg_supported_route_inventory_gate_2799.rs</code>. MCP stdio is structurally SQLite-only — PostgreSQL deployments serve agents through this HTTPS daemon.</p>
+    <p class="lede" style="border-left:3px solid var(--gold);padding-left:1rem"><strong>Backend scope — read before integrating.</strong> This table describes the <strong>SQLite</strong> surface. The two backends are <strong>not</strong> one identical API: <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 supports all registered HTTP methods on 95 of the 103 unique production paths (109 of 124 route registrations; zero partial-method splits); exactly 8 paths (9 registrations) fail closed with HTTP <code>501 NOT IMPLEMENTED</code></strong> — never a silent read/write against a scratch database. The exact 8 fail-closed paths are the eight Agent Skills paths (<code>/api/v1/skill/*</code>, 9 registrations). Core CRUD, recall, search, links, KG, archive, share, governance rules/checks, subscription DLQ/replay, federation sync, A2A 1.0, quarantine, swarm rewind, coordination (including actions frontier &amp; leases), and governance writes are all PostgreSQL-supported. The allowlist is <code>postgres_endpoint_supported()</code> in <code>src/handlers/postgres_gate.rs</code>, pinned by <code>tests/pg_supported_route_inventory_gate_2799.rs</code>. MCP stdio is structurally SQLite-only — PostgreSQL deployments serve agents through this HTTPS daemon.</p>
 
     <div style="overflow-x:auto;">
       <table class="http-table">

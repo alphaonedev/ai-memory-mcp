@@ -3,12 +3,12 @@
   SPDX-License-Identifier: Apache-2.0
 
   What's New in v1.1.0 — Flagship release overview correlated against the
-  v1.1.0 consolidated codebase (schema v112 lockstep SQLite + PostgreSQL 19.0,
+  v1.1.0 consolidated codebase (schema v113 lockstep SQLite + PostgreSQL 19.0,
   107 advertised MCP entries at --profile full / 8 at --profile core,
-  118 HTTP route registrations / 104 unique URL paths,
-  104 sal / 102 default CLI subcommands, 29 doctor sections,
-  25 Enterprise Federation posture checks, 41 asi-hard pinned knobs,
-  197 config.toml leaves, 32 Memory struct fields, 9 link relations,
+  124 HTTP route registrations / 109 unique URL paths (109/109 PG-supported, 0 501s),
+  105 sal / 103 default CLI subcommands, 29 doctor sections,
+  25 Enterprise Federation posture checks, 18 cert-removal controls, 41 asi-hard pinned knobs,
+  199 config.toml leaves, 32 Memory struct fields, 9 link relations,
   22 HookEvent variants, >=90.0% global coverage floor,
   PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0).
 -->
@@ -20,7 +20,7 @@
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#0c0b08">
 <title>What's New in v1.1.0 &middot; ai-memory</title>
-<meta name="description" content="ai-memory v1.1.0 release overview: PQC Phases 1-4 (ML-KEM-1024, ML-DSA-87, CNSA 2.0 TLS, CBOM), Native A2A 1.0 (SSE push plane, JCS+JWS AgentCard, gRPC), Continuity Core (#10835-#10843, #10816, #10817), BLOB/Arrow/Evolution &amp; M-13 anti-echo quorum (#10765/#10806), schema v112, 107 MCP tools, 118 HTTP routes / 104 paths, 104/102 CLI subcommands, 29 doctor sections, 41 asi-hard knobs, 197 config leaves, and 32 Memory fields.">
+<meta name="description" content="ai-memory v1.1.0 release overview: PQC Phases 1-4 (ML-KEM-1024, ML-DSA-87, CNSA 2.0 TLS, CBOM), Native A2A 1.0 (SSE push plane, JCS+JWS AgentCard, gRPC), Continuity Core (#10835-#10843, #10816, #10817), BLOB/Arrow/Evolution &amp; M-13 anti-echo quorum (#10765/#10806), schema v113, 107 MCP tools, 124 HTTP routes / 109 paths, 105/103 CLI subcommands, 29 doctor sections, 41 asi-hard knobs, 199 config leaves, and 32 Memory fields.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/whats-new-v11.html">
 <link rel="stylesheet" href="assets/site-theme.css">
 <style>
@@ -100,19 +100,19 @@ footer{padding:2.4rem 1.5rem;text-align:center;color:var(--ink-soft);font-size:.
 
 <header class="hero">
   <div class="container">
-    <span class="eyebrow">Release Overview &middot; ai-memory v1.1.0 &middot; Schema v112</span>
+    <span class="eyebrow">Release Overview &middot; ai-memory v1.1.0 &middot; Schema v113</span>
     <h1>What's New in <span class="a">ai-memory v1.1.0</span></h1>
-    <p class="tagline"><strong>v1.1.0 (Epic <code>#10846</code>)</strong> advances the substrate from schema <code>v109</code> to lockstep <strong>schema <code>v112</code></strong> across SQLite and PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0 — delivering <strong>Post-Quantum Cryptography Phases 1&ndash;4</strong> (<code>#10521</code>), <strong>Native A2A 1.0 push-plane &amp; JCS+JWS AgentCard</strong> (<code>#10813</code>), <strong>Day-1 Continuity Core</strong> (<code>#10835</code>&ndash;<code>#10843</code>, <code>#10816</code>, <code>#10817</code>), and <strong>BLOB/Arrow/Evolution with M-13 anti-echo quorum</strong> (<code>#10765</code>, <code>#10806</code>).</p>
+    <p class="tagline"><strong>v1.1.0 (Epic <code>#10846</code>)</strong> advances the substrate from schema <code>v109</code> to lockstep <strong>schema <code>v113</code></strong> across SQLite and PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0 — delivering <strong>Post-Quantum Cryptography Phases 1&ndash;4</strong> (<code>#10521</code>), <strong>Native A2A 1.0 push-plane &amp; JCS+JWS AgentCard</strong> (<code>#10813</code>), <strong>Day-1 Continuity Core</strong> (<code>#10835</code>&ndash;<code>#10843</code>, <code>#10816</code>, <code>#10817</code>), and <strong>BLOB/Arrow/Evolution with M-13 anti-echo quorum</strong> (<code>#10765</code>, <code>#10806</code>).</p>
     <div class="pills">
       <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
-      <span class="pill hi">Schema v112 (SQLite + PG 19.0 Lockstep)</span>
+      <span class="pill hi">Schema v113 (SQLite + PG 19.0 Lockstep)</span>
       <span class="pill hi">PQC Phases 1&ndash;4: ML-KEM-1024 &middot; ML-DSA-87 &middot; CNSA 2.0</span>
       <span class="pill hi">Native A2A 1.0: SSE Push &middot; JCS+JWS Card &middot; gRPC</span>
       <span class="pill">107 MCP Tools (--profile full) / 8 (--profile core)</span>
-      <span class="pill">118 HTTP Routes / 104 Unique Paths</span>
-      <span class="pill">104 sal / 102 default CLI Subcommands</span>
-      <span class="pill">29 Doctor Sections &middot; 25 Enterprise-Fed Checks</span>
-      <span class="pill">41 asi-hard Knobs &middot; 197 config.toml Leaves &middot; 32 Memory Fields</span>
+      <span class="pill">124 HTTP Routes / 109 Unique Paths (109/109 PG)</span>
+      <span class="pill">105 sal / 103 default CLI Subcommands</span>
+      <span class="pill">29 Doctor Sections &middot; 25 Enterprise-Fed Checks &middot; 18 Cert Controls</span>
+      <span class="pill">41 asi-hard Knobs &middot; 199 config.toml Leaves &middot; 32 Memory Fields</span>
     </div>
   </div>
 </header>
@@ -123,13 +123,13 @@ footer{padding:2.4rem 1.5rem;text-align:center;color:var(--ink-soft);font-size:.
     <h2>v1.1.0 Verified Single Source of Truth</h2>
     <p class="lede">Every surface count below is mechanically pinned by CI ratchets on <code>ai-memory v1.1.0</code>. Global line coverage is held at the <strong>&ge;90.0% floor</strong> in <code>coverage/thresholds.toml</code>.</p>
     <div class="stats">
-      <div class="stat"><span class="n">v112</span><span class="l">Lockstep Schema (SQLite + PG)</span></div>
+      <div class="stat"><span class="n">v113</span><span class="l">Lockstep Schema (SQLite + PG)</span></div>
       <div class="stat"><span class="n">107</span><span class="l">MCP Tools (--profile full)</span></div>
-      <div class="stat"><span class="n">118 / 104</span><span class="l">HTTP Routes / Unique Paths</span></div>
-      <div class="stat"><span class="n">104 / 102</span><span class="l">CLI Subcommands (sal / def)</span></div>
+      <div class="stat"><span class="n">124 / 109</span><span class="l">HTTP Routes / Unique Paths</span></div>
+      <div class="stat"><span class="n">105 / 103</span><span class="l">CLI Subcommands (sal / def)</span></div>
       <div class="stat"><span class="n">29 / 25</span><span class="l">Doctor Sections / EF Checks</span></div>
       <div class="stat"><span class="n">41</span><span class="l">asi-hard Pinned Knobs</span></div>
-      <div class="stat"><span class="n">197</span><span class="l">config.toml Leaf Keys</span></div>
+      <div class="stat"><span class="n">199</span><span class="l">config.toml Leaf Keys</span></div>
       <div class="stat"><span class="n">32</span><span class="l">Memory Struct Fields</span></div>
     </div>
   </div>
@@ -173,10 +173,10 @@ footer{padding:2.4rem 1.5rem;text-align:center;color:var(--ink-soft);font-size:.
       <div class="card accent">
         <span class="tag">Wave 2B-2 &amp; Wave 3C &middot; #10765, #10806, #2514, #8259, #9299</span>
         <h3>BLOB / Arrow / Evolution &amp; M-13 Anti-Echo Quorum</h3>
-        <p>Outer-loop verification and anti-Sybil governance built into the storage and security core (schema <code>v112</code>):</p>
+        <p>Outer-loop verification and anti-Sybil governance built into the storage and security core (schema <code>v113</code>):</p>
         <ul>
           <li><strong>M-13 Anti-Echo / Sybil Quorum:</strong> Closed <code>VerifierKind</code> (<code>0x01..=0x04</code>), global <code>verifier_pubkey</code> deduplication across kinds, unconditional same-<code>canonical_model_family</code> collapse to <code>1</code>, zero weight for blank families, and hard enforcement under <code>asi-hard</code> / federated profiles.</li>
-          <li><strong>Outer-Loop Storage &amp; Sovereign Gates:</strong> Schema <code>v112</code> BLOB/Arrow/evolution persistence (<code>CV-B2</code>/<code>B5</code>/<code>B6</code>) and outcome-gated skill promotion/rollback.</li>
+          <li><strong>Outer-Loop Storage &amp; Sovereign Gates:</strong> Schema <code>v113</code> BLOB/Arrow/evolution persistence (<code>CV-B2</code>/<code>B5</code>/<code>B6</code>) and outcome-gated skill promotion/rollback.</li>
           <li><strong>PG Hardening:</strong> Federation <code>GREATEST</code> expiry invariants (<code>#2514</code>), corpus embedding dimension doctor proofs (<code>#8259</code>), and global promote lock ordering (<code>#9299</code>).</li>
         </ul>
       </div>
@@ -194,7 +194,7 @@ footer{padding:2.4rem 1.5rem;text-align:center;color:var(--ink-soft);font-size:.
         <tbody>
           <tr><td><code>v109 &rarr; v110</code></td><td><code>0066_v110_continuity_core.sql</code></td><td>Adds <code>falsifiers</code>, <code>authority_origin</code>, <code>review_due_at</code>, and continuity indexes in lockstep across SQLite &amp; PostgreSQL 19.0.</td></tr>
           <tr><td><code>v110 &rarr; v111</code></td><td><code>0094 / 0067_v111_a2a_delivery_events.sql</code></td><td>Adds <code>a2a_delivery_events</code> and <code>a2a_delivery_meta</code> bounded-retention watermark for <code>GET /api/v1/a2a/stream</code>.</td></tr>
-          <tr><td><code>v111 &rarr; v112</code></td><td><code>0095 / 0068_v112_cv_b2_b5_b6_storage.sql</code></td><td>Adds Wave 2B-2 BLOB, Arrow, and outer-loop evolution storage tables (<code>#10765</code>, <code>#10806</code>).</td></tr>
+          <tr><td><code>v111 &rarr; v113</code></td><td><code>0095 / 0068_v113_cv_b2_b5_b6_storage.sql</code></td><td>Adds Wave 2B-2 BLOB, Arrow, and outer-loop evolution storage tables (<code>#10765</code>, <code>#10806</code>).</td></tr>
         </tbody>
       </table>
     </div>

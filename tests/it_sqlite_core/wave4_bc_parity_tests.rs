@@ -289,7 +289,11 @@ async fn sqlite_migrate_copies_archived_memory_links_idempotently_10639() {
 
     // Idempotent second pass skips the existing link.
     let report2 = migrate::migrate(&src, &dst, 100, None, false).await;
-    assert!(report2.errors.is_empty());
+    assert!(
+        report2.errors.is_empty(),
+        "idempotent second migrate pass errors: {:?}",
+        report2.errors
+    );
     assert_eq!(report2.archived_links_read, 1);
     assert_eq!(report2.archived_links_written, 0);
     assert_eq!(report2.archived_links_skipped, 1);

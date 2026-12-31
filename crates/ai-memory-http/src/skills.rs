@@ -705,18 +705,20 @@ pub async fn skill_compose_route(
     // multi-row read across the caller and other agents' reflection
     // memories. Cross-tenant compose = exfiltrate the skill author's
     // private reflection chain bundled with the executable body.
-    if let Err(resp) = crate::handlers::admin_role::require_admin(&app, &headers, "skill_compose") {
-        return resp;
-    }
+    let caller = match crate::handlers::admin_role::require_admin(&app, &headers, "skill_compose") {
+        Ok(caller) => caller,
+        Err(resp) => return resp,
+    };
     let Json(body) = body.unwrap_or(Json(SkillComposeBody::default()));
     #[cfg(all(feature = "sal", feature = "sal-postgres"))]
     if let Some(pg) = pg_skills_store(&app) {
-        let ctx = crate::store::CallerContext::for_admin("admin:skill_compose");
+        let ctx = crate::store::CallerContext::for_admin(caller);
         return match pg.pg_skill_compose(&ctx, &id, body.budget_tokens).await {
             Ok(v) => (StatusCode::OK, Json(v)).into_response(),
             Err(e) => pg_skill_err_to_response(e),
         };
     }
+    let _ = caller;
     let mut params = json!({"skill_id": id});
     if let Some(b) = body.budget_tokens {
         params[field_names::BUDGET_TOKENS] = json!(b);

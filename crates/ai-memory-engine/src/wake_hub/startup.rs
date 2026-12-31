@@ -165,11 +165,11 @@ pub fn read_peer_cred(fd: RawFd) -> io::Result<PeerCred> {
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }
-        return Ok(PeerCred {
+        Ok(PeerCred {
             uid,
             gid,
             pid: Some(pid),
-        });
+        })
     }
 
     #[cfg(not(any(

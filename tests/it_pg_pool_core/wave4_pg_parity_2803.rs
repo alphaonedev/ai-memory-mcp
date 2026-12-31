@@ -150,7 +150,6 @@ async fn call_pg(
 /// live against PostgreSQL 19 AND verify `/api/v1/capabilities` advertises
 /// `skills.implemented == true` + `embedding` dimension posture.
 #[tokio::test]
-#[ignore = "requires live PostgreSQL via AI_MEMORY_TEST_POSTGRES_URL"]
 async fn pg_all_8_skill_routes_e2e_and_capabilities_2804_8259() {
     let Some(base_url) = pg_url() else { return };
     let scratch = ScratchDb::create(&base_url, "w4_skills_2804")
@@ -312,6 +311,53 @@ async fn pg_all_8_skill_routes_e2e_and_capabilities_2804_8259() {
         .expect("promoted id")
         .to_string();
 
+    // 9b. H-8 live PG parity: failing `skill_outcomes` must block re-promotion
+    //     of the same `(namespace, name)`, and active rollback quarantine must
+    //     also refuse promotion fail-closed.
+    let failing_sample = ai_memory_sal::sal_v110::SkillOutcomeSample {
+        verifier_kind: ai_memory::models::verifier_kind::VerifierKind::DeterministicTool,
+        model_family: None,
+        verifier_pubkey: b"pg-verifier-pk-h8".to_vec(),
+        family_attested: false,
+        pass: false,
+        score_delta_fixed: -500,
+    };
+    store
+        .record_skill_outcome(
+            "out-pg-h8-fail-1",
+            &promoted_id,
+            1,
+            &failing_sample,
+            "bench-pg-h8",
+            "gen-1",
+            1,
+            None,
+        )
+        .await
+        .expect("record failing PG skill_outcome");
+    let (status_blocked, blocked_body) = call_pg(
+        &router,
+        "POST",
+        &format!("/api/v1/skill/{refl_id}/promote"),
+        Some(json!({
+            "name": "pgbouncer-preflight",
+            "description": "Re-promotion blocked by failing skill_outcomes"
+        })),
+    )
+    .await;
+    assert_eq!(
+        status_blocked,
+        StatusCode::BAD_REQUEST,
+        "H-8: failing skill_outcomes must refuse PG promote: {blocked_body}"
+    );
+    assert!(
+        blocked_body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("skill_outcomes"),
+        "H-8: expected skill_outcomes refusal detail, got: {blocked_body}"
+    );
+
     // 10. DELETE /api/v1/skill/{id}
     let (status, del) = call_pg(
         &router,
@@ -341,7 +387,6 @@ async fn pg_all_8_skill_routes_e2e_and_capabilities_2804_8259() {
 /// `#2807`: SQLite-to-PostgreSQL `migrate::migrate` transfers signed
 /// `governance_rules` verbatim and is idempotent on re-run.
 #[tokio::test]
-#[ignore = "requires live PostgreSQL via AI_MEMORY_TEST_POSTGRES_URL"]
 async fn pg_migrate_copies_signed_governance_rules_2807() {
     let Some(base_url) = pg_url() else { return };
     let scratch = ScratchDb::create(&base_url, "w4_gov_2807")
@@ -420,7 +465,6 @@ async fn pg_migrate_copies_signed_governance_rules_2807() {
 /// health pass against PG even when no local SQLite file exists (no false
 /// `Critical` Storage error).
 #[tokio::test]
-#[ignore = "requires live PostgreSQL via AI_MEMORY_TEST_POSTGRES_URL"]
 async fn pg_doctor_store_url_regular_health_pass_2810() {
     let Some(base_url) = pg_url() else { return };
     let scratch = ScratchDb::create(&base_url, "w4_doc_2810")

@@ -24,7 +24,7 @@ exercising this repo's binary.
 
 - 107 MCP tools at `--profile full`; 7 at `--profile core` + always-on
   `memory_capabilities`.
-- 118 production HTTP routes (104 unique URL paths) registered.
+- 124 production HTTP routes (109 unique URL paths) registered.
 - Schema v109 (single logical version across sqlite + postgres; see
   `src/storage/migrations.rs::CURRENT_SCHEMA_VERSION`
   and `src/store/postgres.rs::CURRENT_SCHEMA_VERSION`).

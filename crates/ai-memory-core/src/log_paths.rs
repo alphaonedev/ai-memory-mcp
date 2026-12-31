@@ -356,6 +356,23 @@ pub(crate) fn open_dir_readonly(dir: &Path) -> std::io::Result<std::fs::File> {
         .open(dir)
 }
 
+/// Open `path` for write+create+truncate, refusing to follow a symlink on Unix
+/// via `O_NOFOLLOW | O_CLOEXEC` (M-3 export symlink containment).
+///
+/// # Errors
+/// Propagates any `std::fs::OpenOptions::open` I/O error (including `ELOOP`
+/// when `path` is a symlink on Unix).
+pub fn open_write_truncate_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    opts.open(path)
+}
+
 /// Test-seam errno constants shared with unit-test modules (#10355).
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub const ERRNO_EIO: i32 = libc::EIO;
@@ -503,9 +520,20 @@ mod tests_8906 {
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
 
+    fn scratch_root(prefix: &str) -> tempfile::TempDir {
+        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs")
+            .join("log-paths-8906");
+        let _ = std::fs::create_dir_all(&base);
+        tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(&base)
+            .expect("scratch tempdir")
+    }
+
     #[test]
     fn ensure_dir_secure_preserves_existing_dir_mode_and_refuses_symlink_8906() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = scratch_root("log-paths-");
         let existing = root.path().join("existing-750");
         std::fs::create_dir(&existing).expect("mkdir");
         std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o750))
@@ -533,7 +561,7 @@ mod tests_8906 {
 
     #[test]
     fn enforce_not_world_writable_refuses_group_writable_and_symlink_8906() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = scratch_root("log-paths-");
         let gw = root.path().join("group-writable");
         std::fs::create_dir(&gw).expect("mkdir");
         std::fs::set_permissions(&gw, std::fs::Permissions::from_mode(0o770)).expect("chmod 0770");

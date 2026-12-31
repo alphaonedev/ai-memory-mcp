@@ -61,6 +61,42 @@ use ai_memory_security::sovereign_export::{
     ExportChannel, ExportRefusal, ExportTarget, sovereign_export_allowed,
 };
 
+static ENV_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+struct ScopedEnv {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl ScopedEnv {
+    fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
+        let mut saved = Vec::with_capacity(pairs.len());
+        for &(k, v) in pairs {
+            saved.push((k, std::env::var_os(k)));
+            unsafe {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for ScopedEnv {
+    fn drop(&mut self) {
+        for (k, prev) in self.saved.drain(..).rev() {
+            unsafe {
+                match prev {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+}
+
 fn scratch_dir(prefix: &str) -> tempfile::TempDir {
     let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
     std::fs::create_dir_all(&base).expect("create .local-runs");
@@ -285,11 +321,12 @@ fn m15_operator_signed_skill_refuses_automatic_rollback() {
 
 #[tokio::test]
 async fn p0_6_mounted_http_routes_and_tensor_payload_roundtrip() {
+    let _env_lock = ENV_LOCK.lock().await;
     // Enable header-auth fallback for non-enrolled test keys.
-    unsafe {
-        std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0");
-        std::env::set_var("AI_MEMORY_API_KEY", "test-v110-api-key");
-    }
+    let _env = ScopedEnv::set(&[
+        ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
+        ("AI_MEMORY_API_KEY", Some("test-v110-api-key")),
+    ]);
     let dir = scratch_dir("p06-http-tensor-");
     let db_path = dir.path().join("m.db");
     let (_app, router) = build_sqlite_app_and_router(&db_path);
@@ -468,9 +505,7 @@ async fn p0_6_mounted_http_routes_and_tensor_payload_roundtrip() {
 
     // 6. Verify MCP v110_surfaces dispatch works over JSON-RPC tools/call without inflating tools/list.
     let conn = db::open(&db_path).expect("open sqlite for mcp");
-    unsafe {
-        std::env::set_var("AI_MEMORY_AGENT_ID", "ai:alice");
-    }
+    let _agent_env = ScopedEnv::set(&[("AI_MEMORY_AGENT_ID", Some("ai:alice"))]);
     let put_rpc = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -496,9 +531,6 @@ async fn p0_6_mounted_http_routes_and_tensor_payload_roundtrip() {
         json!(true),
         "MCP memory_payload_put tool error: {resp}"
     );
-    unsafe {
-        std::env::remove_var("AI_MEMORY_AGENT_ID");
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -629,9 +661,8 @@ fn p0_6_skill_promote_from_reflection_gated_on_skill_outcomes() {
     db::insert(&conn, &refl).expect("insert reflection");
 
     // 1. Brand-new skill (0 outcomes) promotes cleanly via MCP JSON-RPC.
-    unsafe {
-        std::env::set_var("AI_MEMORY_AGENT_ID", "ai:promoter");
-    }
+    let _env_lock = ENV_LOCK.blocking_lock();
+    let _agent_env = ScopedEnv::set(&[("AI_MEMORY_AGENT_ID", Some("ai:promoter"))]);
     let promote_rpc = |desc: &str| {
         json!({
             "jsonrpc": "2.0",
@@ -692,9 +723,6 @@ fn p0_6_skill_promote_from_reflection_gated_on_skill_outcomes() {
         &db_path,
         &promote_rpc("Attempted re-promote despite failing outcomes"),
     );
-    unsafe {
-        std::env::remove_var("AI_MEMORY_AGENT_ID");
-    }
     assert_eq!(
         blocked_resp["result"]["isError"],
         json!(true),
@@ -765,10 +793,11 @@ fn p0_6_sync_since_e1_filter_blocks_local_only_restricted_row() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn p0_7_sqlite_v113_review_due_end_to_end_http_mcp_webhook_a2a_doctor() {
-    unsafe {
-        std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0");
-        std::env::set_var("AI_MEMORY_API_KEY", "test-v110-api-key");
-    }
+    let _env_lock = ENV_LOCK.lock().await;
+    let _env = ScopedEnv::set(&[
+        ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
+        ("AI_MEMORY_API_KEY", Some("test-v110-api-key")),
+    ]);
     assert_eq!(CURRENT_SCHEMA_VERSION, 113, "v113 schema version pin");
 
     let dir = scratch_dir("p07-sqlite-review-");
@@ -870,9 +899,7 @@ async fn p0_7_sqlite_v113_review_due_end_to_end_http_mcp_webhook_a2a_doctor() {
     // 5. Verify MCP memory_list with review_due_before returns ONLY the overdue row.
     {
         let conn = db::open(&db_path).expect("open sqlite");
-        unsafe {
-            std::env::set_var("AI_MEMORY_AGENT_ID", "ai:alice");
-        }
+        let _agent_env = ScopedEnv::set(&[("AI_MEMORY_AGENT_ID", Some("ai:alice"))]);
         let list_rpc = json!({
             "jsonrpc": "2.0",
             "id": 2,
@@ -894,17 +921,12 @@ async fn p0_7_sqlite_v113_review_due_end_to_end_http_mcp_webhook_a2a_doctor() {
         let mcp_list: Value = serde_json::from_str(text).expect("mcp list json");
         assert_eq!(mcp_list["count"], json!(1));
         assert_eq!(mcp_list["memories"][0]["id"], json!(due_id));
-        unsafe {
-            std::env::remove_var("AI_MEMORY_AGENT_ID");
-        }
     }
 
     // 6. Register an authenticated `memory_review_due` HTTPS webhook subscription.
     {
         let conn = db::open(&db_path).expect("open sqlite");
-        unsafe {
-            std::env::set_var("AI_MEMORY_AGENT_ID", "ai:alice");
-        }
+        let _agent_env = ScopedEnv::set(&[("AI_MEMORY_AGENT_ID", Some("ai:alice"))]);
         let reg_rpc = json!({
             "jsonrpc": "2.0",
             "id": 29,
@@ -933,7 +955,7 @@ async fn p0_7_sqlite_v113_review_due_end_to_end_http_mcp_webhook_a2a_doctor() {
                 "name": "memory_subscribe",
                 "arguments": {
                     "namespace": "ops",
-                    "events": ["memory_review_due"],
+                    "event_types": ["memory_review_due"],
                     "url": "https://hooks.example.com/review-due",
                     "secret": "test-hmac-secret-1234567890",
                     "agent_id": "ai:alice"
@@ -947,9 +969,6 @@ async fn p0_7_sqlite_v113_review_due_end_to_end_http_mcp_webhook_a2a_doctor() {
             json!(true),
             "subscribe failed: {sub_resp}"
         );
-        unsafe {
-            std::env::remove_var("AI_MEMORY_AGENT_ID");
-        }
     }
 
     // 7. Run `execute_review_due_sweep_sqlite`: must emit 1 event, append 1 #10813
@@ -1051,14 +1070,19 @@ async fn p0_7_sqlite_v113_review_due_end_to_end_http_mcp_webhook_a2a_doctor() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn p0_7_live_postgres_v113_review_due_session_start_and_sweep() {
-    let Ok(pg_url) = std::env::var("AI_MEMORY_TEST_PG_URL") else {
-        eprintln!("AI_MEMORY_TEST_PG_URL not set; skipping live PG 19 test");
+    let Ok(pg_url) = std::env::var("AI_MEMORY_TEST_PG_URL")
+        .or_else(|_| std::env::var("AI_MEMORY_TEST_POSTGRES_URL"))
+    else {
+        eprintln!(
+            "AI_MEMORY_TEST_PG_URL / AI_MEMORY_TEST_POSTGRES_URL not set; skipping live PG 19 test"
+        );
         return;
     };
-    unsafe {
-        std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0");
-        std::env::set_var("AI_MEMORY_API_KEY", "test-v110-api-key");
-    }
+    let _env_lock = ENV_LOCK.lock().await;
+    let _env = ScopedEnv::set(&[
+        ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
+        ("AI_MEMORY_API_KEY", Some("test-v110-api-key")),
+    ]);
 
     let pg = ai_memory::store::postgres::PostgresStore::connect(&pg_url)
         .await

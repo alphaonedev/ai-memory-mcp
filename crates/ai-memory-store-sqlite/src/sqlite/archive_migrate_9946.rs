@@ -277,7 +277,7 @@ pub(super) fn import_archived_links_sqlite(
     conn: &Connection,
     rows: &[crate::store::ArchivedMemoryLinkRow],
 ) -> StoreResult<ArchiveImportOutcome> {
-    crate::storage::record_stop::gate_storage_conn(conn).map_err(|e| super::errors::box_err(e))?;
+    crate::storage::record_stop::gate_storage_conn(conn).map_err(super::errors::box_err)?;
     if rows.is_empty() {
         return Ok(ArchiveImportOutcome::default());
     }

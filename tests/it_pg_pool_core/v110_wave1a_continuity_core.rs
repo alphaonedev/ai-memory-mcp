@@ -2395,7 +2395,7 @@ async fn assert_p0_http_resolve_and_recall_pg(
         ai_memory::models::ACTIVE_SOURCE_REFS_ENV,
         Some("git:9999999"),
     )]);
-    let (rec_st, rec_body) = send_http_json(
+    let (recall_status, recall_body) = send_http_json(
         &router,
         axum::http::Method::POST,
         "/api/v1/recall",
@@ -2409,22 +2409,22 @@ async fn assert_p0_http_resolve_and_recall_pg(
     )
     .await;
     assert_eq!(
-        rec_st,
+        recall_status,
         axum::http::StatusCode::OK,
-        "PG recall ok: {rec_body}"
+        "PG recall ok: {recall_body}"
     );
-    let rec_mems = rec_body["memories"].as_array().expect("PG memories");
+    let rec_mems = recall_body["memories"].as_array().expect("PG memories");
     assert!(
         rec_mems
             .iter()
             .any(|m| m["id"].as_str() == Some(new_id) && m["needs_recheck"] == json!(true)),
-        "P0-4: PG non-verbose HTTP recall must surface needs_recheck on stale source_ref: {rec_body}"
+        "P0-4: PG non-verbose HTTP recall must surface needs_recheck on stale source_ref: {recall_body}"
     );
     assert!(
         rec_mems
             .iter()
             .any(|m| m["id"].as_str() == Some(signed_id) && m["falsifiers_triggered"] == json!(1)),
-        "P0-4: PG non-verbose HTTP recall must surface falsifiers_triggered: {rec_body}"
+        "P0-4: PG non-verbose HTTP recall must surface falsifiers_triggered: {recall_body}"
     );
 
     // Budget truncation (`budget_tokens = 1`) must actually drop rows and report

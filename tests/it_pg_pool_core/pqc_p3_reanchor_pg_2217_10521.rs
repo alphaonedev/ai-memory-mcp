@@ -332,6 +332,7 @@ fn pg_2217_cli_audit_reanchor_store_url_dispatches_to_postgres_mldsa87() {
 
 #[tokio::test]
 async fn pg_2217_post_reanchor_append_verifies_across_boundary_and_concurrent_tx_safe() {
+    use sha2::{Digest as _, Sha256};
     let scratch_root =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs/pg-reanchor-p0-10");
     std::fs::create_dir_all(&scratch_root).expect("create scratch root");
@@ -426,7 +427,6 @@ async fn pg_2217_post_reanchor_append_verifies_across_boundary_and_concurrent_tx
     );
 
     // 2. Append row 2 AFTER the ML-DSA-87 re-anchor checkpoint, chaining on ev1's hash.
-    use sha2::{Digest as _, Sha256};
     let mut h = Sha256::new();
     h.update(ai_memory::signed_events::canonical_chain_bytes_v2(&ev1));
     let prev2 = h.finalize().to_vec();
@@ -934,7 +934,12 @@ fn v110_h7_pg_reseal_record_stop_and_row_attest_roundtrip() {
     ]);
 
     rt.block_on(async {
-        let store = PostgresStore::connect(&pg_url).await.expect("connect pg");
+        let scratch_db = crate::pg_barrier::ScratchDb::create(&pg_url, "h7_reseal_ra")
+            .await
+            .expect("create isolated scratch db for H-7 PG row_attest test");
+        let store = PostgresStore::connect(&scratch_db.url())
+            .await
+            .expect("connect pg");
         store
             .arm_row_attestations(agent_id, &signing, anchor)
             .await
@@ -1017,5 +1022,8 @@ fn v110_h7_pg_reseal_record_stop_and_row_attest_roundtrip() {
             Outcome::Clean,
             "H-7: PG row_attestations MUST verify Clean after re-seal: {post_verify:?}"
         );
+        store.pool().close().await;
+        drop(store);
+        drop(scratch_db);
     });
 }
