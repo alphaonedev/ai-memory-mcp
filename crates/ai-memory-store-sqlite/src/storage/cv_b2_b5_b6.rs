@@ -130,7 +130,7 @@ pub(super) fn migrate_v113(conn: &Connection) -> Result<()> {
     if !mem_cols.contains(COL_REVIEW_DUE_AT) {
         conn.execute("ALTER TABLE memories ADD COLUMN review_due_at TEXT", [])?;
     }
-    let arch_cols = existing_columns(conn, "archived_memories")?;
+    let arch_cols = existing_columns(conn, ai_memory_sal::row_attest::TABLE_ARCHIVED_MEMORIES)?;
     if !arch_cols.is_empty() && !arch_cols.contains(COL_REVIEW_DUE_AT) {
         conn.execute(
             "ALTER TABLE archived_memories ADD COLUMN review_due_at TEXT",

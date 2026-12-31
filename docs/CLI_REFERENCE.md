@@ -2769,7 +2769,7 @@ Upgrade existing per-content sealed envelopes on SQLite or PostgreSQL to the
 post-quantum ML-KEM-1024 envelope format (`v3`).
 
 ```bash
-ai-memory re-seal [--agent <agent_id>] [--dry-run] [--limit <n>] [--store-url <url>] [--json]
+ai-memory re-seal [--target-version <v3>] [--agent-id <agent_id>] [--key-dir <dir>] [--store-url <url>] [--dry-run] [--json]
 ```
 
 - Fails closed if `record_stop` is active on either backend.

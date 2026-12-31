@@ -42,6 +42,8 @@ pub const MIGRATION_V113_POSTGRES: &str = include_str!(concat!(
 pub(super) const SQL_SELECT_MEMORY_OWNER_AGENT_ID: &str =
     "SELECT metadata->>'agent_id' FROM memories WHERE id = $1";
 
+const ERR_READ_VERIFIER_KIND: &str = "read verifier_kind";
+
 /// Apply schema migration `v112` on PostgreSQL (additive, idempotent).
 ///
 /// # Errors
@@ -80,7 +82,7 @@ pub(super) async fn migrate_v112(pool: &sqlx::PgPool) -> StoreResult<()> {
 pub(super) async fn migrate_v113(pool: &sqlx::PgPool) -> StoreResult<()> {
     debug_assert!(MIGRATION_V113_POSTGRES.contains("review_due_at"));
     debug_assert!(MIGRATION_V113_POSTGRES.contains("idx_memories_review_due_at"));
-    debug_assert!(MIGRATION_V113_POSTGRES.contains("raw_f32_le"));
+    debug_assert!(MIGRATION_V113_POSTGRES.contains(PayloadEncoding::RawF32Le.as_str()));
 
     let mut tx = pool
         .begin()
@@ -417,7 +419,7 @@ impl super::PostgresStore {
         for row in outcome_rows {
             let vk_i16: i16 = row
                 .try_get(0)
-                .map_err(|e| super::to_store_err("read verifier_kind", e))?;
+                .map_err(|e| super::to_store_err(ERR_READ_VERIFIER_KIND, e))?;
             let vk_byte = u8::try_from(vk_i16).map_err(|_| StoreError::IntegrityFailed {
                 detail: format!("skill_outcomes.verifier_kind out of range: {vk_i16}"),
             })?;
@@ -673,7 +675,7 @@ pub async fn load_memory_payload(
         .map_err(|e| super::to_store_err("read sovereign_class", e))?;
     let vk_opt: Option<i16> = r
         .try_get(4)
-        .map_err(|e| super::to_store_err("read verifier_kind", e))?;
+        .map_err(|e| super::to_store_err(ERR_READ_VERIFIER_KIND, e))?;
     let family_opt: Option<String> = r
         .try_get(5)
         .map_err(|e| super::to_store_err("read verifier_model_family", e))?;

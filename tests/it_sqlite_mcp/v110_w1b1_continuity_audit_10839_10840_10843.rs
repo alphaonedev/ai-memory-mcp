@@ -81,6 +81,7 @@ fn scratch_dir(prefix: &str) -> tempfile::TempDir {
 
 #[test]
 fn issue_10839_corrections_win_at_recall_and_coverage_envelope() {
+    let _env_guard = crate::common::MultiEnvVarGuard::apply(&[]);
     let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("recall_10839.db");
     let conn = db::open(&db_path).expect("open db");
@@ -274,6 +275,7 @@ fn issue_10839_corrections_win_at_recall_and_coverage_envelope() {
 
 #[test]
 fn issue_10839_auto_close_superseded_and_retracted_only_recall() {
+    let _env_guard = crate::common::MultiEnvVarGuard::apply(&[]);
     let _agent_unset = ai_memory::identity::agent_id_env_unset_guard();
     let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("auto_close_10839.db");
@@ -416,6 +418,7 @@ fn issue_10839_heuristic_contradiction_precision() {
 
 #[test]
 fn issue_10840_corroboration_source_uri_dedup_sqlite() {
+    let _env_guard = crate::common::MultiEnvVarGuard::apply(&[]);
     let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("corrob_10840.db");
     let conn = db::open(&db_path).expect("open db");
@@ -538,6 +541,8 @@ fn issue_10840_corroboration_source_uri_dedup_sqlite() {
 fn issue_10840_sqlite_0600_and_doctor_housekeeping_readonly() {
     use std::os::unix::fs::PermissionsExt as _;
 
+    let _env_guard =
+        crate::common::MultiEnvVarGuard::apply(&[("AI_MEMORY_CONFIDENCE_DECAY", None)]);
     let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("mode_10840.db");
     {
@@ -642,12 +647,19 @@ fn issue_10840_sqlite_0600_and_doctor_housekeeping_readonly() {
 
     // Enabling AI_MEMORY_CONFIDENCE_DECAY=1 with no decay run recorded must raise a Warning.
     {
-        let _decay_guard =
-            crate::common::MultiEnvVarGuard::apply(&[("AI_MEMORY_CONFIDENCE_DECAY", Some("1"))]);
+        // SAFETY: top-level MultiEnvVarGuard holds `common::ENV_LOCK` for this test fn
+        // and already snapshotted `AI_MEMORY_CONFIDENCE_DECAY` for restoration on drop.
+        unsafe {
+            std::env::set_var("AI_MEMORY_CONFIDENCE_DECAY", "1");
+        }
         let mut decay_buf = Vec::new();
         let mut decay_err = Vec::new();
         let mut decay_out = CliOutput::from_std(&mut decay_buf, &mut decay_err);
         let _ = doctor::run(&db_path, &args, &mut decay_out).expect("doctor decay warn run");
+        // SAFETY: top-level MultiEnvVarGuard still holds `common::ENV_LOCK`.
+        unsafe {
+            std::env::remove_var("AI_MEMORY_CONFIDENCE_DECAY");
+        }
         let decay_report: Value = serde_json::from_slice(&decay_buf).expect("decay json");
         let decay_hk = decay_report["sections"]
             .as_array()
@@ -676,6 +688,7 @@ fn issue_10840_sqlite_0600_and_doctor_housekeeping_readonly() {
 
 #[test]
 fn issue_10843_stdio_fold_schema_enums_backend_and_input_validations() {
+    let _env_guard = crate::common::MultiEnvVarGuard::apply(&[]);
     let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("audit_10843.db");
     let conn = db::open(&db_path).expect("open db");
@@ -897,11 +910,17 @@ fn issue_10843_stdio_fold_schema_enums_backend_and_input_validations() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
     use ai_memory::cli::{recall as cli_recall, store as cli_store, update as cli_update};
     use ai_memory::config::AppConfig;
     use ai_memory::mcp::{handle_detect_contradiction, handle_verify};
     use ai_memory::models::{AuthorityOrigin, Falsifier, FalsifierStatus};
+
+    let _src_ref_guard = crate::common::MultiEnvVarGuard::apply(&[(
+        ai_memory::models::ACTIVE_SOURCE_REFS_ENV,
+        None,
+    )]);
 
     let dir = scratch_dir("continuity-");
     let db_path = dir.path().join("p0_4_5_13.db");
@@ -1055,10 +1074,11 @@ fn v110_p0_4_p0_5_p0_13_live_source_ref_verify_contradiction_and_cli_parity() {
     // P0-4: Set AI_MEMORY_ACTIVE_SOURCE_REFS to a diverged git SHA so live
     // `source_ref` resolution automatically flags `needs_recheck: true` on
     // MCP recall, memory_verify, memory_detect_contradiction, and CLI recall!
-    let _src_ref_guard = crate::common::MultiEnvVarGuard::apply(&[(
-        ai_memory::models::ACTIVE_SOURCE_REFS_ENV,
-        Some("git:bbb2222"),
-    )]);
+    // SAFETY: top-level MultiEnvVarGuard holds `common::ENV_LOCK` for this test fn
+    // and already snapshotted `ACTIVE_SOURCE_REFS_ENV` for restoration on drop.
+    unsafe {
+        std::env::set_var(ai_memory::models::ACTIVE_SOURCE_REFS_ENV, "git:bbb2222");
+    }
 
     // 1. MCP memory_detect_contradiction (before auto-close supersedes mem_a)
     //    surfaces falsifiers_triggered + needs_recheck on endpoints & top-level.

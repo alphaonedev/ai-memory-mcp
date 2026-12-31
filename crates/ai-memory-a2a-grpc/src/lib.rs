@@ -105,7 +105,7 @@ mod tests {
             version: "1.0.2".to_string(),
             documentation_url: None,
             capabilities: None,
-            security_schemes: Default::default(),
+            security_schemes: std::collections::HashMap::default(),
             security_requirements: Vec::new(),
             default_input_modes: vec!["text/plain".to_string()],
             default_output_modes: vec!["text/plain".to_string()],

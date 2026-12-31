@@ -19,9 +19,9 @@ use ai_memory_federation::erasure_receipt_d12::{
 };
 use ai_memory_sal::sal_v110::{
     ERR_INVALID_MAX_CLASS, ERR_INVALID_SIGNATURE_HEX, ERR_MISSING_EXPECTED_ROOT,
-    ERR_UNENROLLED_PEER, KEY_AUDIT_EVENT_TYPE, KEY_PENDING_UNRESOLVED, MAX_KEY_OR_SIG_BYTES,
-    MSG_INVALID_MAX_CLASS, MSG_MISSING_EXPECTED_ROOT, MSG_UNENROLLED_PEER, ServerV110TrustContext,
-    decode_hex_capped, server_now_epoch_secs,
+    ERR_UNENROLLED_PEER, KEY_AUDIT_EVENT_TYPE, KEY_PENDING_UNRESOLVED, KEY_REASON_TAG,
+    KEY_RECEIPT_ID, MAX_KEY_OR_SIG_BYTES, MSG_INVALID_MAX_CLASS, MSG_MISSING_EXPECTED_ROOT,
+    MSG_UNENROLLED_PEER, ServerV110TrustContext, decode_hex_capped, server_now_epoch_secs,
 };
 use ai_memory_security::envelopes::d11_cross_org::{
     CrossOrgAgreementV1, EnrolledOperator, OperatorSignature, verify_cross_org_agreement_v1,
@@ -182,7 +182,7 @@ pub fn verify_d12_receipt_json(
             json!({
                 "status": "verified",
                 (KEY_AUDIT_EVENT_TYPE): audit_event_type,
-                "receipt_id": receipt_id,
+                (KEY_RECEIPT_ID): receipt_id,
                 "outbox_id": outbox_id,
                 "peer_id": peer_id,
             }),
@@ -194,7 +194,7 @@ pub fn verify_d12_receipt_json(
             StatusCode::CONFLICT,
             json!({
                 "status": KEY_PENDING_UNRESOLVED,
-                "reason_tag": reason_tag,
+                (KEY_REASON_TAG): reason_tag,
                 "outbox_id": outbox_id,
             }),
         )),

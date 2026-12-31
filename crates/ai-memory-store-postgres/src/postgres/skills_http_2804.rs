@@ -27,6 +27,13 @@ const MAX_SKILL_VERSION_HOPS: usize = 10_000;
 const ZSTD_LEVEL: i32 = 3;
 const MAX_DECOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
 const SKILL_EXPORT_ROOT_ENV: &str = "AI_MEMORY_SKILLS_EXPORT_ROOT";
+const COL_CONTENT_BLOB: &str = "content_blob";
+const COL_RESOURCE_KIND: &str = "resource_kind";
+const META_COMPOSES_WITH_REFLECTIONS: &str = "composes_with_reflections";
+const PARAM_INLINE_SKILL: &str = "inline_skill";
+const FIELD_REFLECTIONS: &str = "reflections";
+const FIELD_SUPERSEDES: &str = "supersedes";
+const ERR_READ_VERIFIER_KIND: &str = "read verifier_kind";
 
 #[derive(Debug, Clone)]
 struct PgSkillRow {
@@ -130,16 +137,16 @@ fn row_from_pg(r: &sqlx::postgres::PgRow) -> StoreResult<PgSkillRow> {
             .try_get("name")
             .map_err(|e| super::to_store_err("skill name", e))?,
         description: r
-            .try_get("description")
+            .try_get(field_names::DESCRIPTION)
             .map_err(|e| super::to_store_err("skill description", e))?,
         license: r
             .try_get("license")
             .map_err(|e| super::to_store_err("skill license", e))?,
         compatibility: r
-            .try_get("compatibility")
+            .try_get(field_names::COMPATIBILITY)
             .map_err(|e| super::to_store_err("skill compatibility", e))?,
         allowed_tools: r
-            .try_get("allowed_tools")
+            .try_get(field_names::ALLOWED_TOOLS)
             .map_err(|e| super::to_store_err("skill allowed_tools", e))?,
         metadata_str: r
             .try_get("metadata")
@@ -154,22 +161,22 @@ fn row_from_pg(r: &sqlx::postgres::PgRow) -> StoreResult<PgSkillRow> {
             .try_get("signature")
             .map_err(|e| super::to_store_err("skill signature", e))?,
         signing_agent: r
-            .try_get("signing_agent")
+            .try_get(field_names::SIGNING_AGENT)
             .map_err(|e| super::to_store_err("skill signing_agent", e))?,
         created_at: r
-            .try_get("created_at")
+            .try_get(field_names::CREATED_AT)
             .map_err(|e| super::to_store_err("skill created_at", e))?,
         superseded_by: r
-            .try_get("superseded_by")
+            .try_get(field_names::SUPERSEDED_BY)
             .map_err(|e| super::to_store_err("skill superseded_by", e))?,
         retired_at: r
-            .try_get("retired_at")
+            .try_get(field_names::RETIRED_AT)
             .map_err(|e| super::to_store_err("skill retired_at", e))?,
         retired_by: r
-            .try_get("retired_by")
+            .try_get(field_names::RETIRED_BY)
             .map_err(|e| super::to_store_err("skill retired_by", e))?,
         retire_reason: r
-            .try_get("retire_reason")
+            .try_get(field_names::RETIRE_REASON)
             .map_err(|e| super::to_store_err("skill retire_reason", e))?,
     })
 }
@@ -258,7 +265,7 @@ fn parse_inline_skill_doc(raw: &str) -> StoreResult<(String, String, Option<Stri
             let val = v.trim().trim_matches('"').trim_matches('\'');
             match key {
                 "name" => name = val.to_string(),
-                "description" => description = val.to_string(),
+                field_names::DESCRIPTION => description = val.to_string(),
                 "namespace" if !val.is_empty() => namespace = Some(val.to_string()),
                 _ => {}
             }
@@ -451,20 +458,20 @@ impl super::PostgresStore {
                 "skill_id": row.id,
                 "namespace": row.namespace,
                 "name": row.name,
-                "description": row.description,
+                (field_names::DESCRIPTION): row.description,
                 "version": version,
                 "license": row.license,
-                "compatibility": row.compatibility,
-                "allowed_tools": row.allowed_tools,
+                (field_names::COMPATIBILITY): row.compatibility,
+                (field_names::ALLOWED_TOOLS): row.allowed_tools,
                 "metadata": meta,
                 "digest": hex::encode(&row.digest),
-                "signing_agent": row.signing_agent,
+                (field_names::SIGNING_AGENT): row.signing_agent,
                 "signed": row.signature.is_some(),
-                "created_at": row.created_at,
+                (field_names::CREATED_AT): row.created_at,
                 "retired": row.retired_at.is_some(),
-                "retired_at": row.retired_at,
-                "retired_by": row.retired_by,
-                "retire_reason": row.retire_reason,
+                (field_names::RETIRED_AT): row.retired_at,
+                (field_names::RETIRED_BY): row.retired_by,
+                (field_names::RETIRE_REASON): row.retire_reason,
             }));
         }
         Ok(json!({
@@ -493,11 +500,11 @@ impl super::PostgresStore {
         let mut resources = Vec::with_capacity(res_rows.len());
         for rr in res_rows {
             let rp: String = rr
-                .try_get("resource_path")
-                .map_err(|e| super::to_store_err("resource_path", e))?;
+                .try_get(field_names::RESOURCE_PATH)
+                .map_err(|e| super::to_store_err(field_names::RESOURCE_PATH, e))?;
             let rk: String = rr
-                .try_get("resource_kind")
-                .map_err(|e| super::to_store_err("resource_kind", e))?;
+                .try_get(COL_RESOURCE_KIND)
+                .map_err(|e| super::to_store_err(COL_RESOURCE_KIND, e))?;
             let rd: Option<Vec<u8>> = rr
                 .try_get("digest")
                 .map_err(|e| super::to_store_err("resource digest", e))?;
@@ -513,22 +520,22 @@ impl super::PostgresStore {
             "skill_id": row.id,
             "namespace": row.namespace,
             "name": row.name,
-            "description": row.description,
+            (field_names::DESCRIPTION): row.description,
             "version": version,
             "body": body,
             "license": row.license,
-            "compatibility": row.compatibility,
-            "allowed_tools": row.allowed_tools,
+            (field_names::COMPATIBILITY): row.compatibility,
+            (field_names::ALLOWED_TOOLS): row.allowed_tools,
             "metadata": meta,
             "digest": hex::encode(&row.digest),
-            "signing_agent": row.signing_agent,
+            (field_names::SIGNING_AGENT): row.signing_agent,
             "signed": row.signature.is_some(),
-            "created_at": row.created_at,
-            "superseded_by": row.superseded_by,
+            (field_names::CREATED_AT): row.created_at,
+            (field_names::SUPERSEDED_BY): row.superseded_by,
             "retired": row.retired_at.is_some(),
-            "retired_at": row.retired_at,
-            "retired_by": row.retired_by,
-            "retire_reason": row.retire_reason,
+            (field_names::RETIRED_AT): row.retired_at,
+            (field_names::RETIRED_BY): row.retired_by,
+            (field_names::RETIRE_REASON): row.retire_reason,
             "resources": resources,
         }))
     }
@@ -558,11 +565,11 @@ impl super::PostgresStore {
             id: format!("{skill_id}:{resource_path}"),
         })?;
         let kind: String = rr
-            .try_get("resource_kind")
-            .map_err(|e| super::to_store_err("resource_kind", e))?;
+            .try_get(COL_RESOURCE_KIND)
+            .map_err(|e| super::to_store_err(COL_RESOURCE_KIND, e))?;
         let blob: Option<Vec<u8>> = rr
-            .try_get("content_blob")
-            .map_err(|e| super::to_store_err("content_blob", e))?;
+            .try_get(COL_CONTENT_BLOB)
+            .map_err(|e| super::to_store_err(COL_CONTENT_BLOB, e))?;
         let stored_digest: Option<Vec<u8>> = rr
             .try_get("digest")
             .map_err(|e| super::to_store_err("resource digest", e))?;
@@ -589,8 +596,8 @@ impl super::PostgresStore {
         };
         Ok(json!({
             "skill_id": row.id,
-            "resource_path": resource_path,
-            "resource_kind": kind,
+            (field_names::RESOURCE_PATH): resource_path,
+            (COL_RESOURCE_KIND): kind,
             "encoding": encoding,
             "content": content,
             "bytes": raw.len(),
@@ -625,12 +632,12 @@ impl super::PostgresStore {
         let mut written_files = vec!["SKILL.md".to_string()];
         for rr in res_rows {
             let rp: String = rr
-                .try_get("resource_path")
-                .map_err(|e| super::to_store_err("resource_path", e))?;
+                .try_get(field_names::RESOURCE_PATH)
+                .map_err(|e| super::to_store_err(field_names::RESOURCE_PATH, e))?;
             validate_rel_resource_path(&rp)?;
             let blob: Option<Vec<u8>> = rr
-                .try_get("content_blob")
-                .map_err(|e| super::to_store_err("content_blob", e))?;
+                .try_get(COL_CONTENT_BLOB)
+                .map_err(|e| super::to_store_err(COL_CONTENT_BLOB, e))?;
             let exp: Option<Vec<u8>> = rr
                 .try_get("digest")
                 .map_err(|e| super::to_store_err("digest", e))?;
@@ -685,7 +692,7 @@ impl super::PostgresStore {
         let mem = self.get(ctx, reflection_id).await?;
         let mut meta = json!({
             "promoted_from_reflection_id": mem.id,
-            "reflection_depth": mem.reflection_depth,
+            (field_names::REFLECTION_DEPTH): mem.reflection_depth,
             "promoted_by": caller,
         });
         if let Some(ps) = parameters_schema {
@@ -697,7 +704,7 @@ impl super::PostgresStore {
         );
         let reg_params = json!({
             "name": name,
-            "description": description,
+            (field_names::DESCRIPTION): description,
             "namespace": mem.namespace,
             "body": body,
             "metadata": meta,
@@ -735,7 +742,7 @@ impl super::PostgresStore {
         let body = verify_body_digest(&row)?;
         let meta: Value = serde_json::from_str(&row.metadata_str).unwrap_or_else(|_| json!({}));
         let mut namespaces: Vec<String> = meta
-            .get("composes_with_reflections")
+            .get(META_COMPOSES_WITH_REFLECTIONS)
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
@@ -769,7 +776,7 @@ impl super::PostgresStore {
                     "namespace": m.namespace,
                     "title": m.title,
                     "content": m.content,
-                    "reflection_depth": m.reflection_depth,
+                    (field_names::REFLECTION_DEPTH): m.reflection_depth,
                     "access_count": m.access_count,
                 }));
             }
@@ -779,7 +786,7 @@ impl super::PostgresStore {
             "name": row.name,
             "namespace": row.namespace,
             "body": body,
-            "reflections": reflections,
+            (FIELD_REFLECTIONS): reflections,
             "reflection_count": reflections.len(),
             "estimated_tokens": used_tokens,
             "budget_tokens": budget,
@@ -837,7 +844,7 @@ impl super::PostgresStore {
             "action": if unretire { "unretired" } else { "retired" },
             "retired": !unretire,
             "affected": affected,
-            "retired_by": if unretire { Value::Null } else { json!(caller) },
+            (field_names::RETIRED_BY): if unretire { Value::Null } else { json!(caller) },
             "reason": reason,
         }))
     }
@@ -925,7 +932,7 @@ async fn pg_skill_register_in_tx(
     caller: &str,
 ) -> StoreResult<(String, Value)> {
     let (name_owned, description, inline_ns, body_owned) =
-        if let Some(inline) = params.get("inline_skill").and_then(Value::as_str) {
+        if let Some(inline) = params.get(PARAM_INLINE_SKILL).and_then(Value::as_str) {
             parse_inline_skill_doc(inline)?
         } else {
             let name = params
@@ -934,7 +941,7 @@ async fn pg_skill_register_in_tx(
                 .ok_or_else(|| invalid_input("name is required"))?
                 .to_string();
             let description = params
-                .get("description")
+                .get(field_names::DESCRIPTION)
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
@@ -964,10 +971,10 @@ async fn pg_skill_register_in_tx(
         .and_then(Value::as_str)
         .map(str::to_string);
     let compatibility = params
-        .get("compatibility")
+        .get(field_names::COMPATIBILITY)
         .and_then(Value::as_str)
         .map(str::to_string);
-    let allowed_tools = params.get("allowed_tools").map(|v| match v {
+    let allowed_tools = params.get(field_names::ALLOWED_TOOLS).map(|v| match v {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     });
@@ -1000,7 +1007,7 @@ async fn pg_skill_register_in_tx(
             validate_rel_resource_path(path)?;
             let kind = item
                 .get("kind")
-                .or_else(|| item.get("resource_kind"))
+                .or_else(|| item.get(COL_RESOURCE_KIND))
                 .and_then(Value::as_str)
                 .unwrap_or("asset")
                 .to_string();
@@ -1087,13 +1094,13 @@ async fn pg_skill_register_in_tx(
         "skill_id": id,
         "namespace": namespace,
         "name": name,
-        "description": description,
+        (field_names::DESCRIPTION): description,
         "digest": hex::encode(&digest),
-        "signing_agent": signing_agent,
+        (field_names::SIGNING_AGENT): signing_agent,
         "signed": signature.is_some(),
-        "supersedes": prior_head,
+        (FIELD_SUPERSEDES): prior_head,
         "resource_count": resources.len(),
-        "created_at": now_secs,
+        (field_names::CREATED_AT): now_secs,
     });
     Ok((id, resp))
 }
@@ -1160,7 +1167,7 @@ async fn enforce_pg_skill_outcomes_promotion_gate_in_tx(
     for row in outcome_rows {
         let vk_i16: i16 = row
             .try_get(0)
-            .map_err(|e| super::to_store_err("read verifier_kind", e))?;
+            .map_err(|e| super::to_store_err(ERR_READ_VERIFIER_KIND, e))?;
         let vk_byte = u8::try_from(vk_i16).map_err(|_| StoreError::IntegrityFailed {
             detail: format!("skill_outcomes.verifier_kind out of range: {vk_i16}"),
         })?;

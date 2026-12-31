@@ -539,6 +539,7 @@ async fn p0_6_mounted_http_routes_and_tensor_payload_roundtrip() {
 
 #[test]
 fn p0_6_erasure_outbox_d12_receipt_verifies_and_refuses_forged() {
+    let _env_lock = ENV_LOCK.blocking_lock();
     let dir = scratch_dir("p06-d12-outbox-");
     let db_path = dir.path().join("m.db");
     let conn = db::open(&db_path).expect("open db");
@@ -640,6 +641,7 @@ fn p0_6_erasure_outbox_d12_receipt_verifies_and_refuses_forged() {
 
 #[test]
 fn p0_6_skill_promote_from_reflection_gated_on_skill_outcomes() {
+    let _env_lock = ENV_LOCK.blocking_lock();
     let dir = scratch_dir("p06-skill-gate-");
     let db_path = dir.path().join("m.db");
     let conn = db::open(&db_path).expect("open db");
@@ -661,7 +663,6 @@ fn p0_6_skill_promote_from_reflection_gated_on_skill_outcomes() {
     db::insert(&conn, &refl).expect("insert reflection");
 
     // 1. Brand-new skill (0 outcomes) promotes cleanly via MCP JSON-RPC.
-    let _env_lock = ENV_LOCK.blocking_lock();
     let _agent_env = ScopedEnv::set(&[("AI_MEMORY_AGENT_ID", Some("ai:promoter"))]);
     let promote_rpc = |desc: &str| {
         json!({
@@ -1070,15 +1071,17 @@ async fn p0_7_sqlite_v113_review_due_end_to_end_http_mcp_webhook_a2a_doctor() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn p0_7_live_postgres_v113_review_due_session_start_and_sweep() {
-    let Ok(pg_url) = std::env::var("AI_MEMORY_TEST_PG_URL")
-        .or_else(|_| std::env::var("AI_MEMORY_TEST_POSTGRES_URL"))
-    else {
+    let _env_lock = ENV_LOCK.lock().await;
+    let pg_url = if let Ok(u) = std::env::var("AI_MEMORY_TEST_PG_URL") {
+        u
+    } else if let Ok(u) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") {
+        u
+    } else {
         eprintln!(
             "AI_MEMORY_TEST_PG_URL / AI_MEMORY_TEST_POSTGRES_URL not set; skipping live PG 19 test"
         );
         return;
     };
-    let _env_lock = ENV_LOCK.lock().await;
     let _env = ScopedEnv::set(&[
         ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
         ("AI_MEMORY_API_KEY", Some("test-v110-api-key")),

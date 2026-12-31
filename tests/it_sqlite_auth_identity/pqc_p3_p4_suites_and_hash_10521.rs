@@ -53,6 +53,16 @@ fn sqlite_reanchor_upgrades_ed25519_to_hybrid_to_mldsa87_and_blocks_downgrade() 
             .expect("chmod");
     }
 
+    let ed_kp = generate_ed(WITNESS_KEY_LABEL).expect("gen ed");
+    save_ed(&ed_kp, tmp.path()).expect("save ed");
+    let dir_str = tmp.path().to_str().expect("utf8 path");
+    let ed_pub_b64 = ed_kp.public_base64();
+    let _env_guard = common::MultiEnvVarGuard::apply(&[
+        (WITNESS_KEY_DIR_ENV, Some(dir_str)),
+        (WITNESS_PUBKEY_ENV, Some(ed_pub_b64.as_str())),
+        (WITNESS_MLDSA87_PUBKEY_ENV, None),
+    ]);
+
     let db_path = tmp.path().join("reanchor.db");
     let conn = ai_memory::db::open(&db_path).expect("open sqlite db");
     for i in 0..3 {
@@ -69,19 +79,9 @@ fn sqlite_reanchor_upgrades_ed25519_to_hybrid_to_mldsa87_and_blocks_downgrade() 
         append_signed_event(&conn, &ev).expect("append");
     }
 
-    let ed_kp = generate_ed(WITNESS_KEY_LABEL).expect("gen ed");
-    save_ed(&ed_kp, tmp.path()).expect("save ed");
-    let dir_str = tmp.path().to_str().expect("utf8 path");
-    let ed_pub_b64 = ed_kp.public_base64();
-
     // Requesting MlDsa87 without ML-DSA-87 custody MUST fail closed (KeyUnloadable,
     // zero silent fallback to Ed25519).
     {
-        let _guard = common::MultiEnvVarGuard::apply(&[
-            (WITNESS_KEY_DIR_ENV, Some(dir_str)),
-            (WITNESS_PUBKEY_ENV, Some(ed_pub_b64.as_str())),
-            (WITNESS_MLDSA87_PUBKEY_ENV, None),
-        ]);
         let missing_pq = emit_reanchor_ceremony_for_suite(&conn, Some(SuiteId::MlDsa87))
             .expect("emit missing pq");
         assert!(
@@ -94,11 +94,11 @@ fn sqlite_reanchor_upgrades_ed25519_to_hybrid_to_mldsa87_and_blocks_downgrade() 
     let pq_kp = MlDsa87Keypair::from_seed(WITNESS_KEY_LABEL, &[0xB1u8; 32]).expect("gen pq");
     save_mldsa87(&pq_kp, tmp.path()).expect("save pq");
     let pq_pub_b64 = pq_kp.public_base64();
-    let _guard = common::MultiEnvVarGuard::apply(&[
-        (WITNESS_KEY_DIR_ENV, Some(dir_str)),
-        (WITNESS_PUBKEY_ENV, Some(ed_pub_b64.as_str())),
-        (WITNESS_MLDSA87_PUBKEY_ENV, Some(pq_pub_b64.as_str())),
-    ]);
+    // SAFETY: top-level MultiEnvVarGuard holds `common::ENV_LOCK` for this test fn
+    // and already snapshotted `WITNESS_MLDSA87_PUBKEY_ENV` for restoration on drop.
+    unsafe {
+        std::env::set_var(WITNESS_MLDSA87_PUBKEY_ENV, pq_pub_b64.as_str());
+    }
 
     // Step 1: Ed25519 re-anchor.
     let cp_ed = match emit_reanchor_ceremony_for_suite(&conn, Some(SuiteId::Ed25519Sha256))
@@ -351,6 +351,11 @@ fn v110_p0_9_sqlite_envelope_v3_and_cli_reseal_roundtrip() {
     }
     let db_path = dir.path().join("reseal.db");
     let key_dir_str = key_dir.to_str().expect("utf8 key dir");
+    let _env_guard = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+        (ENV_ENCRYPT_AT_REST, Some("1")),
+        (ENV_ENVELOPE_VERSION, None),
+    ]);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -370,11 +375,6 @@ fn v110_p0_9_sqlite_envelope_v3_and_cli_reseal_roundtrip() {
     };
     let id_v2 = mem_v2.id.clone();
     {
-        let _guard = common::MultiEnvVarGuard::apply(&[
-            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
-            (ENV_ENCRYPT_AT_REST, Some("1")),
-            (ENV_ENVELOPE_VERSION, None),
-        ]);
         let conn = ai_memory::db::open(&db_path).expect("open db");
         ai_memory::db::insert(&conn, &mem_v2).expect("insert classical encrypted row");
         let raw_ver: u8 = conn
@@ -392,10 +392,6 @@ fn v110_p0_9_sqlite_envelope_v3_and_cli_reseal_roundtrip() {
 
     // Step 2: `re-seal --dry-run` reports 1 eligible row and leaves DB at 0x03.
     {
-        let _guard = common::MultiEnvVarGuard::apply(&[
-            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
-            (ENV_ENCRYPT_AT_REST, Some("1")),
-        ]);
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
@@ -420,10 +416,6 @@ fn v110_p0_9_sqlite_envelope_v3_and_cli_reseal_roundtrip() {
     // Step 3: Live `re-seal` upgrades 0x03 -> 0x06 (ML-KEM-1024 + AES-256-GCM)
     // via `FileKemKeyStore`, and `db::get` recovers exact plaintext via `open_content_bound`.
     {
-        let _guard = common::MultiEnvVarGuard::apply(&[
-            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
-            (ENV_ENCRYPT_AT_REST, Some("1")),
-        ]);
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
@@ -475,11 +467,11 @@ fn v110_p0_9_sqlite_envelope_v3_and_cli_reseal_roundtrip() {
     };
     let id_v3 = mem_v3.id.clone();
     {
-        let _guard = common::MultiEnvVarGuard::apply(&[
-            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
-            (ENV_ENCRYPT_AT_REST, Some("1")),
-            (ENV_ENVELOPE_VERSION, Some("v3")),
-        ]);
+        // SAFETY: top-level MultiEnvVarGuard holds `common::ENV_LOCK` for this test fn
+        // and already snapshotted `ENV_ENVELOPE_VERSION` for restoration on drop.
+        unsafe {
+            std::env::set_var(ENV_ENVELOPE_VERSION, "v3");
+        }
         let conn = ai_memory::db::open(&db_path).expect("open db for v3 insert");
         ai_memory::db::insert(&conn, &mem_v3).expect("insert v3 encrypted row");
         let env_blob: Vec<u8> = conn
@@ -769,6 +761,13 @@ fn v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip() {
         .expect("saved .priv key file");
     let priv_str = priv_file.to_str().expect("priv utf8");
 
+    let _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_KEY_DIR", Some(kd_str)),
+        (MCP_SIGNING_KEY_FILE_ENV, Some(priv_str)),
+        (ENV_ENCRYPT_AT_REST, Some("1")),
+        (ENV_ENVELOPE_VERSION, None),
+    ]);
+
     {
         let conn = ai_memory::db::open(&db_path).expect("open db");
         ai_memory::db::register_agent(&conn, signer_agent, "test", &[]).expect("register agent");
@@ -790,13 +789,6 @@ fn v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip() {
         ai_memory::db::bind_agent_pubkey(&conn, signer_agent, &pub_b64, proof)
             .expect("bind pubkey");
     }
-
-    let _env = common::MultiEnvVarGuard::apply(&[
-        ("AI_MEMORY_KEY_DIR", Some(kd_str)),
-        (MCP_SIGNING_KEY_FILE_ENV, Some(priv_str)),
-        (ENV_ENCRYPT_AT_REST, Some("1")),
-        (ENV_ENVELOPE_VERSION, None),
-    ]);
 
     let now = chrono::Utc::now().to_rfc3339();
     let mem = Memory {

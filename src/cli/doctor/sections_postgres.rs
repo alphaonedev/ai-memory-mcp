@@ -4,7 +4,8 @@
 //! PostgreSQL probe runner and extension/transition-identity verdict formatters.
 
 use super::probe::{
-    FACT_ACTION_TRANSITION_NONCES, FACT_AGE_VERSION_VERDICT, KG_BACKEND_NOTE_KEY,
+    FACT_ACTION_TRANSITION_NONCES, FACT_AGE_VERSION_VERDICT, FACT_EMBEDDING_DIMENSION_MISMATCH,
+    FACT_EMBEDDING_DIMENSION_STORED, FACT_EMBEDDINGS_AT_RISK, KG_BACKEND_NOTE_KEY,
     MSG_AGE_CATALOG_USAGE_MISSING, MSG_AGE_NOT_INSTALLED, MSG_PG_PROBE_PANIC, MSG_PG_PROBE_RUNTIME,
     PG_EXT_NOT_INSTALLED, ReportSection, SECTION_POSTGRES_EMBEDDING_DIM,
     SECTION_POSTGRES_EXTENSIONS, SECTION_TRANSITION_IDENTITIES, Severity,
@@ -384,8 +385,14 @@ pub fn assemble_postgres_embedding_dim_section_8259(
     let (stored_dim, at_risk) = match probed {
         Ok(pair) => pair,
         Err(e) => {
-            facts.push(("embedding_dimension_stored".into(), "unknown".to_string()));
-            facts.push(("embedding_dimension_mismatch".into(), "unknown".to_string()));
+            facts.push((
+                FACT_EMBEDDING_DIMENSION_STORED.into(),
+                "unknown".to_string(),
+            ));
+            facts.push((
+                FACT_EMBEDDING_DIMENSION_MISMATCH.into(),
+                "unknown".to_string(),
+            ));
             facts.push(("error".into(), format!("{e:#}")));
             return ReportSection {
                 name: SECTION_POSTGRES_EMBEDDING_DIM.into(),
@@ -401,14 +408,17 @@ pub fn assemble_postgres_embedding_dim_section_8259(
     };
 
     let stored_label = stored_dim.map_or_else(|| "none".to_string(), |d| d.to_string());
-    facts.push(("embedding_dimension_stored".into(), stored_label));
-    facts.push(("embeddings_at_risk".into(), at_risk.to_string()));
+    facts.push((FACT_EMBEDDING_DIMENSION_STORED.into(), stored_label));
+    facts.push((FACT_EMBEDDINGS_AT_RISK.into(), at_risk.to_string()));
 
     let mismatch = match (stored_dim, configured_dim) {
         (Some(live), Some(cfg)) => i64::from(live) != i64::from(cfg),
         _ => false,
     };
-    facts.push(("embedding_dimension_mismatch".into(), mismatch.to_string()));
+    facts.push((
+        FACT_EMBEDDING_DIMENSION_MISMATCH.into(),
+        mismatch.to_string(),
+    ));
 
     let (severity, note) = match (stored_dim, configured_dim, mismatch) {
         (Some(live), Some(cfg), true) if at_risk > 0 => (

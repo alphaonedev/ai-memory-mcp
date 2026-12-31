@@ -37,6 +37,8 @@ use crate::models::review_due::{
 };
 use crate::models::{Memory, MemoryScope};
 
+const SQL_UPDATE_MEMORY_METADATA: &str = "UPDATE memories SET metadata = ?1 WHERE id = ?2";
+
 /// Configuration bounding one deterministic [`run_review_due_sweep`] cycle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewDueSweepConfig {
@@ -375,7 +377,7 @@ pub fn execute_review_due_sweep_sqlite(
             if mutated_ids.contains(mem.id.as_str()) {
                 let meta_json = serde_json::to_string(&mem.metadata)?;
                 conn.execute(
-                    "UPDATE memories SET metadata = ?1 WHERE id = ?2",
+                    SQL_UPDATE_MEMORY_METADATA,
                     rusqlite::params![meta_json, mem.id],
                 )?;
             }

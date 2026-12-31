@@ -194,11 +194,7 @@ pub fn age_graph_name_for_schema(schema: &str) -> String {
     }
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(trimmed.as_bytes());
-    let mut hash_hex = String::with_capacity(12);
-    for byte in &digest[..6] {
-        use std::fmt::Write as _;
-        let _ = write!(hash_hex, "{byte:02x}");
-    }
+    let hash_hex = hex::encode(&digest[..6]);
     let sanitized: String = trimmed
         .chars()
         .map(|c| {

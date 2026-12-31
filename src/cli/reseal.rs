@@ -23,6 +23,8 @@ use crate::encryption::{
     reseal_agent_envelope_to_v3_with_store,
 };
 
+const TABLE_ARCHIVED_MEMORIES: &str = "archived_memories";
+
 /// Arguments for `ai-memory re-seal`.
 #[derive(Args, Debug, Clone)]
 pub struct ReSealArgs {
@@ -162,7 +164,7 @@ pub fn reseal_sqlite(
     };
 
     let run_pass = |conn: &rusqlite::Connection, report: &mut ReSealReport| -> Result<()> {
-        for table in ["memories", "archived_memories"] {
+        for table in ["memories", TABLE_ARCHIVED_MEMORIES] {
             let sql = format!(
                 "SELECT id, json_extract(metadata, '$.agent_id'), encrypted_envelope \
                  FROM {table} WHERE encrypted_envelope IS NOT NULL ORDER BY id"

@@ -150,7 +150,10 @@ async fn call_pg(
 /// live against PostgreSQL 19 AND verify `/api/v1/capabilities` advertises
 /// `skills.implemented == true` + `embedding` dimension posture.
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn pg_all_8_skill_routes_e2e_and_capabilities_2804_8259() {
+    let _export_root_guard =
+        crate::common::MultiEnvVarGuard::apply(&[("AI_MEMORY_SKILLS_EXPORT_ROOT", None)]);
     let Some(base_url) = pg_url() else { return };
     let scratch = ScratchDb::create(&base_url, "w4_skills_2804")
         .await
@@ -233,10 +236,14 @@ async fn pg_all_8_skill_routes_e2e_and_capabilities_2804_8259() {
 
     // 6. POST /api/v1/skill/{id}/export (jailed inside scratch dir via AI_MEMORY_SKILLS_EXPORT_ROOT)
     let export_dir = scratch_dir("pg-skill-export-");
-    let _export_root_guard = crate::common::MultiEnvVarGuard::apply(&[(
-        "AI_MEMORY_SKILLS_EXPORT_ROOT",
-        Some(export_dir.path().to_str().unwrap()),
-    )]);
+    // SAFETY: top-level MultiEnvVarGuard holds `common::ENV_LOCK` for this test fn
+    // and already snapshotted `AI_MEMORY_SKILLS_EXPORT_ROOT` for restoration on drop.
+    unsafe {
+        std::env::set_var(
+            "AI_MEMORY_SKILLS_EXPORT_ROOT",
+            export_dir.path().to_str().unwrap(),
+        );
+    }
     let export_target = export_dir.path().join("exported-skill");
     let (status, exp) = call_pg(
         &router,
@@ -387,7 +394,9 @@ async fn pg_all_8_skill_routes_e2e_and_capabilities_2804_8259() {
 /// `#2807`: SQLite-to-PostgreSQL `migrate::migrate` transfers signed
 /// `governance_rules` verbatim and is idempotent on re-run.
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn pg_migrate_copies_signed_governance_rules_2807() {
+    let _env_guard = crate::common::MultiEnvVarGuard::apply(&[]);
     let Some(base_url) = pg_url() else { return };
     let scratch = ScratchDb::create(&base_url, "w4_gov_2807")
         .await
@@ -465,7 +474,9 @@ async fn pg_migrate_copies_signed_governance_rules_2807() {
 /// health pass against PG even when no local SQLite file exists (no false
 /// `Critical` Storage error).
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn pg_doctor_store_url_regular_health_pass_2810() {
+    let _env_guard = crate::common::MultiEnvVarGuard::apply(&[]);
     let Some(base_url) = pg_url() else { return };
     let scratch = ScratchDb::create(&base_url, "w4_doc_2810")
         .await

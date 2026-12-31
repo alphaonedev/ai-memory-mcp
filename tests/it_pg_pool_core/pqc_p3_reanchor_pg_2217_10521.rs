@@ -492,6 +492,12 @@ fn v110_p0_9_pg_envelope_v3_and_cli_reseal_roundtrip() {
     }
     let key_dir_str = key_dir.to_str().expect("utf8 key dir");
 
+    let _env_guard = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+        (ENV_ENCRYPT_AT_REST, Some("1")),
+        (ENV_ENVELOPE_VERSION, None),
+    ]);
+
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -516,11 +522,6 @@ fn v110_p0_9_pg_envelope_v3_and_cli_reseal_roundtrip() {
     };
     let id_v2 = mem_v2.id.clone();
     {
-        let _guard = common::MultiEnvVarGuard::apply(&[
-            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
-            (ENV_ENCRYPT_AT_REST, Some("1")),
-            (ENV_ENVELOPE_VERSION, None),
-        ]);
         rt.block_on(async {
             let store = PostgresStore::connect(&pg_url).await.expect("connect pg");
             let ctx = CallerContext::for_agent("ai:pg-reseal-alice");
@@ -538,10 +539,6 @@ fn v110_p0_9_pg_envelope_v3_and_cli_reseal_roundtrip() {
     // 2. Run `ai-memory re-seal --store-url postgres://...` to migrate 0x03 -> 0x06.
     let unused_sqlite = dir.path().join("must-never-open.db");
     {
-        let _guard = common::MultiEnvVarGuard::apply(&[
-            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
-            (ENV_ENCRYPT_AT_REST, Some("1")),
-        ]);
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
@@ -569,11 +566,11 @@ fn v110_p0_9_pg_envelope_v3_and_cli_reseal_roundtrip() {
     // 3. Verify PG blob is now `0x06`, `PostgresStore::get` recovers plaintext,
     // and direct `AI_MEMORY_ENVELOPE_VERSION=v3` insert writes `0x06` directly.
     {
-        let _guard = common::MultiEnvVarGuard::apply(&[
-            ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
-            (ENV_ENCRYPT_AT_REST, Some("1")),
-            (ENV_ENVELOPE_VERSION, Some("v3")),
-        ]);
+        // SAFETY: top-level MultiEnvVarGuard holds `common::ENV_LOCK` for this test fn
+        // and already snapshotted `ENV_ENVELOPE_VERSION` for restoration on drop.
+        unsafe {
+            std::env::set_var(ENV_ENVELOPE_VERSION, "v3");
+        }
         rt.block_on(async {
             let store = PostgresStore::connect(&pg_url).await.expect("reconnect pg");
             let ctx = CallerContext::for_agent("ai:pg-reseal-alice");
@@ -620,6 +617,7 @@ fn v110_p0_9_pg_envelope_v3_and_cli_reseal_roundtrip() {
 /// and `POST /api/v1/signals(to_agent=BOB)` all route to Bob's PG `_inbox/bob`,
 /// append PG `a2a_delivery_events`, and push live SSE frames on `GET /api/v1/a2a/stream`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
 async fn v110_p0_8_pg_a2a_cross_agent_send_notify_and_signal_stream() {
     use ai_memory::a2a::{A2A_PROTOCOL_VERSION, A2A_RPC_PATH, HEADER_A2A_VERSION};
     use ai_memory::config::{FeatureTier, HttpIdentityMode, ResolvedScoring};
@@ -633,6 +631,8 @@ async fn v110_p0_8_pg_a2a_cross_agent_send_notify_and_signal_stream() {
     use std::sync::Arc;
     use tokio::sync::{Mutex, RwLock};
     use tower::ServiceExt as _;
+
+    let _env_guard = common::MultiEnvVarGuard::apply(&[]);
 
     let Some(env) = common::postgres_env::PostgresTestEnv::new("pg_a2a_p0_8").await else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
@@ -888,14 +888,6 @@ fn v110_h7_pg_reseal_record_stop_and_row_attest_roundtrip() {
     use ai_memory::store::{CallerContext, MemoryStoreCore as _, MemoryStoreIdentity as _};
     use ed25519_dalek::SigningKey;
 
-    let Some(pg_url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
-        .ok()
-        .filter(|s| !s.is_empty())
-    else {
-        eprintln!("skipping H-7 PG reseal test: AI_MEMORY_TEST_POSTGRES_URL not set");
-        return;
-    };
-
     let scratch =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs/v110-h7-pg-reseal");
     std::fs::create_dir_all(&scratch).expect("scratch");
@@ -909,6 +901,20 @@ fn v110_h7_pg_reseal_record_stop_and_row_attest_roundtrip() {
             .expect("chmod 0700");
     }
     let key_dir_str = key_dir.to_str().expect("utf8 key dir");
+
+    let _guard = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
+        (ENV_ENCRYPT_AT_REST, Some("1")),
+        (ENV_ENVELOPE_VERSION, None),
+    ]);
+
+    let Some(pg_url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
+        eprintln!("skipping H-7 PG reseal test: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
 
     let agent_id = "ai:pg-h7-attester";
     let signing = SigningKey::from_bytes(&[0x71u8; 32]);
@@ -926,12 +932,6 @@ fn v110_h7_pg_reseal_record_stop_and_row_attest_roundtrip() {
         .enable_all()
         .build()
         .expect("rt");
-
-    let _guard = common::MultiEnvVarGuard::apply(&[
-        ("AI_MEMORY_KEY_DIR", Some(key_dir_str)),
-        (ENV_ENCRYPT_AT_REST, Some("1")),
-        (ENV_ENVELOPE_VERSION, None),
-    ]);
 
     rt.block_on(async {
         let scratch_db = crate::pg_barrier::ScratchDb::create(&pg_url, "h7_reseal_ra")

@@ -22,6 +22,10 @@ pub(super) const FACT_DB_SCHEMA: &str = "db_schema";
 pub(super) const FACT_BINARY_SUPPORTS_SCHEMA: &str = "binary_supports_schema";
 pub(super) const FACT_SCHEMA_STAMP: &str = "schema_stamp";
 pub(super) const FACT_DIM_VIOLATIONS: &str = "dim_violations";
+/// #8259 — corpus embedding-dimension parity probe facts (SQLite + PostgreSQL).
+pub(super) const FACT_EMBEDDING_DIMENSION_STORED: &str = "embedding_dimension_stored";
+pub(super) const FACT_EMBEDDING_DIMENSION_MISMATCH: &str = "embedding_dimension_mismatch";
+pub(super) const FACT_EMBEDDINGS_AT_RISK: &str = "embeddings_at_risk";
 /// #4024 — `action_transition_nonces` row count (Storage fact / pg section).
 pub(super) const FACT_ACTION_TRANSITION_NONCES: &str = "action_transition_nonces";
 
@@ -406,6 +410,11 @@ pub(super) fn run_probes(probes: &[&dyn DiagnosticProbe], out: &mut Vec<ReportSe
 /// pm-v3.1 hardcoded-literal gate).
 pub(super) fn unresolved_fact(e: &anyhow::Error) -> String {
     format!("unresolved: {e:#}")
+}
+
+/// Canonical `"unavailable ({e})"` fact value when a storage probe query fails.
+pub(super) fn unavailable_fact(e: impl std::fmt::Display) -> String {
+    format!("unavailable ({e})")
 }
 
 /// v1.0.0 #2579 — COMPOSE a section note instead of replacing it.

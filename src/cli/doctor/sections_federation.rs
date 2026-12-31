@@ -10,9 +10,11 @@ use super::probe::{
     PEER_FACT_CLOCK_LEAD, PEER_FACT_CONTACT_AGE, PEER_FACT_DATA_AGE, PEER_FACT_INVALID,
     PEER_FACT_PREFIX, PEER_FACT_PUSHED_AGE, PEER_FACT_REACHABILITY, PEER_NEVER_PULLED,
     PEER_NEVER_PUSHED, REACHABLE, ReportSection, SYNC_STATE_UNREADABLE, Severity, append_note,
-    severity_max,
+    severity_max, unavailable_fact,
 };
 use crate::db;
+
+const FACT_FAILED_TOTAL: &str = "failed_total";
 
 pub(super) fn section_peer_allowlist_3582(
     report: &crate::federation::peer_posture::Report,
@@ -417,7 +419,7 @@ pub(super) fn section_webhook(conn: &rusqlite::Connection) -> ReportSection {
         }
         Err(e) => {
             severity = Severity::Critical;
-            facts.push(("subscription_count".into(), format!("unavailable ({e})")));
+            facts.push(("subscription_count".into(), unavailable_fact(&e)));
             push_note(format!(
                 "#4781: webhook subscription count query failed ({e})"
             ));
@@ -427,7 +429,7 @@ pub(super) fn section_webhook(conn: &rusqlite::Connection) -> ReportSection {
     match db::doctor_webhook_delivery_totals(conn) {
         Ok((dispatched, failed)) => {
             facts.push(("dispatched_total".into(), dispatched.to_string()));
-            facts.push(("failed_total".into(), failed.to_string()));
+            facts.push((FACT_FAILED_TOTAL.into(), failed.to_string()));
 
             if dispatched > 0 {
                 let success_rate =
@@ -445,8 +447,8 @@ pub(super) fn section_webhook(conn: &rusqlite::Connection) -> ReportSection {
         }
         Err(e) => {
             severity = Severity::Critical;
-            facts.push(("dispatched_total".into(), format!("unavailable ({e})")));
-            facts.push(("failed_total".into(), format!("unavailable ({e})")));
+            facts.push(("dispatched_total".into(), unavailable_fact(&e)));
+            facts.push((FACT_FAILED_TOTAL.into(), unavailable_fact(&e)));
             push_note(format!(
                 "#4781: webhook delivery totals query failed ({e}) — delivery health is unknown"
             ));
@@ -471,7 +473,7 @@ pub(super) fn section_webhook(conn: &rusqlite::Connection) -> ReportSection {
         }
         Err(e) => {
             severity = Severity::Critical;
-            facts.push(("audit_rows_pending".into(), format!("unavailable ({e})")));
+            facts.push(("audit_rows_pending".into(), unavailable_fact(&e)));
             push_note(format!("#4781: webhook audit pending query failed ({e})"));
         }
     }

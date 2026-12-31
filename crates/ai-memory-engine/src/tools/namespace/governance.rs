@@ -75,7 +75,7 @@ pub(super) fn get_standard_inner(
                         (field_names::STANDARD_ID): null,
                         "severed": true,
                         (field_names::GOVERNANCE): severed_governance_response(),
-                        "warning": "namespace standard was severed (standard memory deleted); writes are owner-floored until re-bound or cleared",
+                        "warning": crate::errors::msg::NAMESPACE_STANDARD_SEVERED_WARNING,
                     }));
                 }
                 db::NamespaceStandardRow::Bound(_) => {
@@ -164,7 +164,7 @@ pub(super) fn get_standard_inner(
             (field_names::STANDARD_ID): null,
             "severed": true,
             (field_names::GOVERNANCE): severed_governance_response(),
-            "warning": "namespace standard was severed (standard memory deleted); writes are owner-floored until re-bound or cleared",
+            "warning": crate::errors::msg::NAMESPACE_STANDARD_SEVERED_WARNING,
         })),
         db::NamespaceStandardRow::Unbound => {
             Ok(json!({"namespace": namespace, (field_names::STANDARD_ID): null}))

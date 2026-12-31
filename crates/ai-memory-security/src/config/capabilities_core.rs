@@ -413,7 +413,7 @@ impl CapabilityCryptoPosture {
         let hash_algorithm_enforced_surfaces = vec![
             "webhooks".to_string(),
             "approvals".to_string(),
-            "capabilities".to_string(),
+            crate::models::field_names::CAPABILITIES.to_string(),
             "backup_manifests".to_string(),
         ];
         Self {

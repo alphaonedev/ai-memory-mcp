@@ -34,14 +34,25 @@ use super::registry_wire::tool_definitions_for_profile;
 use super::server_identity;
 use crate::v110_surfaces;
 
+const TOOL_MEMORY_PAYLOAD_PUT: &str = "memory_payload_put";
+const TOOL_MEMORY_PAYLOAD_GET: &str = "memory_payload_get";
+const TOOL_SKILL_RECORD_OUTCOME: &str = "skill_record_outcome";
+const TOOL_SKILL_ROLLBACK_V3: &str = "skill_rollback_v3";
+const TOOL_SOVEREIGN_D11_VERIFY: &str = "sovereign_d11_verify";
+const TOOL_SOVEREIGN_D12_VERIFY: &str = "sovereign_d12_verify";
+
 /// v1.1.0 (#10765, #10806) — profile gate for `v110_surfaces` MCP tools,
 /// wired directly through the `#3549` authority + record-stop + panic-isolation
 /// chokepoint without inflating `tools/list` past the 8,450-token ceiling.
 fn v110_surface_profile_allows(profile: &crate::profile::Profile, tool_name: &str) -> bool {
     match tool_name {
-        "memory_payload_put" | "memory_payload_get" => profile.loads("memory_store"),
-        "skill_record_outcome" | "skill_rollback_v3" => profile.loads("memory_skill_register"),
-        "sovereign_d11_verify" | "sovereign_d12_verify" => profile.loads("memory_capabilities"),
+        TOOL_MEMORY_PAYLOAD_PUT | TOOL_MEMORY_PAYLOAD_GET => profile.loads("memory_store"),
+        TOOL_SKILL_RECORD_OUTCOME | TOOL_SKILL_ROLLBACK_V3 => {
+            profile.loads("memory_skill_register")
+        }
+        TOOL_SOVEREIGN_D11_VERIFY | TOOL_SOVEREIGN_D12_VERIFY => {
+            profile.loads("memory_capabilities")
+        }
         _ => false,
     }
 }
@@ -51,7 +62,7 @@ fn v110_surface_profile_allows(profile: &crate::profile::Profile, tool_name: &st
 fn v110_surface_is_read_only(tool_name: &str) -> bool {
     matches!(
         tool_name,
-        "memory_payload_get" | "sovereign_d11_verify" | "sovereign_d12_verify"
+        TOOL_MEMORY_PAYLOAD_GET | TOOL_SOVEREIGN_D11_VERIFY | TOOL_SOVEREIGN_D12_VERIFY
     )
 }
 
@@ -156,7 +167,7 @@ fn dispatch_v110_sovereign_d12_verify(ctx: &ToolDispatchCtx<'_>) -> Result<Value
     if val["ok"].as_bool() == Some(true) {
         Ok(val)
     } else {
-        Err(val["reason_tag"]
+        Err(val[ai_memory_sal::sal_v110::KEY_REASON_TAG]
             .as_str()
             .or_else(|| val["error"].as_str())
             .unwrap_or("sovereign_d12_verify refused")
@@ -166,12 +177,12 @@ fn dispatch_v110_sovereign_d12_verify(ctx: &ToolDispatchCtx<'_>) -> Result<Value
 
 fn lookup_v110_surface_dispatch(tool_name: &str) -> Option<DispatchFn> {
     match tool_name {
-        "memory_payload_put" => Some(dispatch_v110_memory_payload_put),
-        "memory_payload_get" => Some(dispatch_v110_memory_payload_get),
-        "skill_record_outcome" => Some(dispatch_v110_skill_record_outcome),
-        "skill_rollback_v3" => Some(dispatch_v110_skill_rollback_v3),
-        "sovereign_d11_verify" => Some(dispatch_v110_sovereign_d11_verify),
-        "sovereign_d12_verify" => Some(dispatch_v110_sovereign_d12_verify),
+        TOOL_MEMORY_PAYLOAD_PUT => Some(dispatch_v110_memory_payload_put),
+        TOOL_MEMORY_PAYLOAD_GET => Some(dispatch_v110_memory_payload_get),
+        TOOL_SKILL_RECORD_OUTCOME => Some(dispatch_v110_skill_record_outcome),
+        TOOL_SKILL_ROLLBACK_V3 => Some(dispatch_v110_skill_rollback_v3),
+        TOOL_SOVEREIGN_D11_VERIFY => Some(dispatch_v110_sovereign_d11_verify),
+        TOOL_SOVEREIGN_D12_VERIFY => Some(dispatch_v110_sovereign_d12_verify),
         _ => None,
     }
 }

@@ -2279,6 +2279,7 @@ async fn v110_p0_1_2_3_5_pg_supersede_attest_resolve_and_budget_parity() {
     drop(pg);
 }
 
+#[cfg(feature = "sal-postgres")]
 async fn assert_p0_http_resolve_and_recall_pg(
     pg: &std::sync::Arc<ai_memory::store::postgres::PostgresStore>,
     owner_ctx: &ai_memory::store::CallerContext,

@@ -12,6 +12,9 @@
 //! `default` composition) is reported when compiled in. Zero-cost when
 //! a feature is off — the `cfg` strips the token from the table.
 
+/// Compile-time crate version (`CARGO_PKG_VERSION`) shared across `ai-memory-core`.
+pub const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Stable, sorted list of cargo features compiled into this binary.
 ///
 /// Order is alphabetical so stdout/JSON is byte-stable across rebuilds
@@ -53,7 +56,7 @@ pub fn compiled_features() -> &'static [&'static str] {
 /// default builds that always include `sqlite-bundled`).
 #[must_use]
 pub fn features_report(json: bool) -> String {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = PKG_VERSION;
     let feats = compiled_features();
     if json {
         let list = feats

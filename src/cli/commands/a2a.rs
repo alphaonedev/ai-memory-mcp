@@ -177,6 +177,8 @@ const MAX_CARD_BYTES: usize = 1024 * 1024;
 const MAX_SSE_LINE_BYTES: u64 = 64 * 1024;
 const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 const HTTP_SEND_TIMEOUT_SECS: u64 = 30;
+const FIELD_MIN_RETAINED_SEQ: &str = "min_retained_seq";
+const META_RECIPIENT_HINT: &str = "recipient_hint";
 
 fn is_loopback_host(authority: &str) -> bool {
     let host = if let Some(rest) = authority.strip_prefix('[') {
@@ -352,7 +354,7 @@ fn cmd_send(args: &A2aSendArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     if let Some(to) = &args.to {
         message["metadata"] = json!({
             "recipient": to,
-            "recipient_hint": to,
+            (META_RECIPIENT_HINT): to,
         });
     }
     let payload = json!({
@@ -417,7 +419,7 @@ fn cmd_inbox(
     if args.json {
         let body = json!({
             "events": events,
-            "min_retained_seq": page.min_retained_seq,
+            (FIELD_MIN_RETAINED_SEQ): page.min_retained_seq,
             "lagged": page.lagged,
         });
         writeln!(out.stdout, "{}", serde_json::to_string_pretty(&body)?)?;
@@ -494,7 +496,7 @@ fn handle_sse_frame(
     let payload = data_lines.join("\n");
     if event_name == Some("lagged") {
         if let Ok(v) = serde_json::from_str::<Value>(&payload)
-            && let Some(floor) = v.get("min_retained_seq").and_then(Value::as_i64)
+            && let Some(floor) = v.get(FIELD_MIN_RETAINED_SEQ).and_then(Value::as_i64)
             && floor > *cursor
         {
             *cursor = floor;
@@ -531,7 +533,7 @@ fn cmd_watch(args: &A2aWatchArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     let base = match resolve_base_url(args.url.as_deref()) {
         Ok(b) => b,
         Err(e) => {
-            writeln!(out.stderr, "error: {e}")?;
+            writeln!(out.stderr, "{}", crate::errors::msg::error_line(&e))?;
             return Ok(2);
         }
     };
@@ -545,7 +547,7 @@ fn cmd_watch(args: &A2aWatchArgs, out: &mut CliOutput<'_>) -> Result<i32> {
             return Ok(2);
         }
         Err(e) => {
-            writeln!(out.stderr, "error: {e}")?;
+            writeln!(out.stderr, "{}", crate::errors::msg::error_line(&e))?;
             return Ok(2);
         }
     };

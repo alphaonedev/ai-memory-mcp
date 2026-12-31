@@ -476,7 +476,7 @@ pub(super) async fn get_namespace_standard_pg(
                         "severed": true,
                         (field_names::GOVERNANCE):
                             crate::mcp::severed_governance_response(),
-                        "warning": "namespace standard was severed (standard memory deleted); writes are owner-floored until re-bound or cleared",
+                        "warning": crate::errors::msg::NAMESPACE_STANDARD_SEVERED_WARNING,
                     }));
                 }
                 Ok(NamespaceStandardState::Bound {
@@ -540,52 +540,50 @@ pub(super) async fn get_namespace_standard_pg(
     // Non-inherit form — single exact-match 3-state lookup (#3030).
     use crate::store::traits::NamespaceStandardState;
     match app.store.get_namespace_standard_state(bind_ctx, ns).await {
-        Ok(NamespaceStandardState::Bound { standard_id, .. }) => match app
-            .store
-            .get(bind_ctx, &standard_id)
-            .await
-        {
-            Ok(m) => {
-                if !crate::visibility::is_readable_on_query(
-                    &m,
-                    Some(visibility_caller),
-                    Some(m.namespace.as_str()),
-                ) {
-                    return (
+        Ok(NamespaceStandardState::Bound { standard_id, .. }) => {
+            match app.store.get(bind_ctx, &standard_id).await {
+                Ok(m) => {
+                    if !crate::visibility::is_readable_on_query(
+                        &m,
+                        Some(visibility_caller),
+                        Some(m.namespace.as_str()),
+                    ) {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "namespace": ns,
+                                (field_names::STANDARD_ID): serde_json::Value::Null,
+                                (field_names::STANDARDS_WITHHELD): 1,
+                            })),
+                        )
+                            .into_response();
+                    }
+                    (
                         StatusCode::OK,
                         Json(json!({
                             "namespace": ns,
-                            (field_names::STANDARD_ID): serde_json::Value::Null,
-                            (field_names::STANDARDS_WITHHELD): 1,
+                            (field_names::STANDARD_ID): standard_id,
+                            "title": m.title,
+                            "content": m.content,
+                            "priority": m.priority,
+                            (field_names::GOVERNANCE):
+                                crate::mcp::merge_governance_for_response(&m.metadata),
                         })),
                     )
-                        .into_response();
+                        .into_response()
                 }
-                (
+                Err(crate::store::StoreError::NotFound { .. }) => (
                     StatusCode::OK,
                     Json(json!({
                         "namespace": ns,
                         (field_names::STANDARD_ID): standard_id,
-                        "title": m.title,
-                        "content": m.content,
-                        "priority": m.priority,
-                        (field_names::GOVERNANCE):
-                            crate::mcp::merge_governance_for_response(&m.metadata),
+                        "warning": "standard memory not found — may have been deleted",
                     })),
                 )
-                    .into_response()
+                    .into_response(),
+                Err(e) => store_err_to_response(e),
             }
-            Err(crate::store::StoreError::NotFound { .. }) => (
-                StatusCode::OK,
-                Json(json!({
-                    "namespace": ns,
-                    (field_names::STANDARD_ID): standard_id,
-                    "warning": "standard memory not found — may have been deleted",
-                })),
-            )
-                .into_response(),
-            Err(e) => store_err_to_response(e),
-        },
+        }
         Ok(NamespaceStandardState::Severed { .. }) => (
             StatusCode::OK,
             Json(json!({
@@ -594,7 +592,7 @@ pub(super) async fn get_namespace_standard_pg(
                 "severed": true,
                 (field_names::GOVERNANCE):
                     crate::mcp::severed_governance_response(),
-                "warning": "namespace standard was severed (standard memory deleted); writes are owner-floored until re-bound or cleared",
+                "warning": crate::errors::msg::NAMESPACE_STANDARD_SEVERED_WARNING,
             })),
         )
             .into_response(),

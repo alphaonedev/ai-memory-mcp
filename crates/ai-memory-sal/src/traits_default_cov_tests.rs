@@ -776,7 +776,6 @@ fn sal_traits_default_methods_all_11_supertraits_cov() {
         true,
         &Default::default(),
     ));
-    let _ = poll_ready(s.dequarantine("a"));
     let _ = poll_ready(s.dequarantine_verified("a", &mem));
     let _ = poll_ready(s.operator_dequarantine(&ctx, "a"));
     let _ = poll_ready(s.operator_dequarantine_with_key(&ctx, "a", None));

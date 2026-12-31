@@ -6,7 +6,8 @@
 
 use super::probe::{
     DiagnosticProbe, FACT_ACTION_TRANSITION_NONCES, FACT_CORE_RELATIONS, FACT_DIM_VIOLATIONS,
-    FACT_DURABILITY_CLASS, FACT_RPO_ON_POWER_LOSS, FACT_SYNCHRONOUS, FACT_SYNCHRONOUS_RESOLVED,
+    FACT_DURABILITY_CLASS, FACT_EMBEDDING_DIMENSION_MISMATCH, FACT_EMBEDDING_DIMENSION_STORED,
+    FACT_EMBEDDINGS_AT_RISK, FACT_RPO_ON_POWER_LOSS, FACT_SYNCHRONOUS, FACT_SYNCHRONOUS_RESOLVED,
     FTS_INTEGRITY_READ_ONLY, ReportSection, Severity, append_note,
 };
 use crate::db;
@@ -91,20 +92,20 @@ pub(super) fn append_sqlite_embedding_dim_facts_8259(
         .optional();
     match stored_dim {
         Err(e) => {
-            facts.push(("embedding_dimension_stored".into(), "unknown".into()));
-            facts.push(("embeddings_at_risk".into(), "unknown".into()));
-            facts.push(("embedding_dimension_mismatch".into(), "unknown".into()));
+            facts.push((FACT_EMBEDDING_DIMENSION_STORED.into(), "unknown".into()));
+            facts.push((FACT_EMBEDDINGS_AT_RISK.into(), "unknown".into()));
+            facts.push((FACT_EMBEDDING_DIMENSION_MISMATCH.into(), "unknown".into()));
             *severity = Severity::Critical;
             let msg = format!("embedding_dimension_mismatch probe failed on SQLite: {e}");
             append_note(note, &msg);
         }
         Ok(None) => {
-            facts.push(("embedding_dimension_stored".into(), "none".into()));
-            facts.push(("embeddings_at_risk".into(), "0".into()));
-            facts.push(("embedding_dimension_mismatch".into(), "false".into()));
+            facts.push((FACT_EMBEDDING_DIMENSION_STORED.into(), "none".into()));
+            facts.push((FACT_EMBEDDINGS_AT_RISK.into(), "0".into()));
+            facts.push((FACT_EMBEDDING_DIMENSION_MISMATCH.into(), "false".into()));
         }
         Ok(Some(stored)) => {
-            facts.push(("embedding_dimension_stored".into(), stored.to_string()));
+            facts.push((FACT_EMBEDDING_DIMENSION_STORED.into(), stored.to_string()));
             let mismatch = configured_dim.is_some_and(|c| i64::from(c) != stored);
             let at_risk: i64 = match configured_dim {
                 Some(cfg_u32) if mismatch => conn
@@ -118,9 +119,9 @@ pub(super) fn append_sqlite_embedding_dim_facts_8259(
                     .unwrap_or(0),
                 _ => 0,
             };
-            facts.push(("embeddings_at_risk".into(), at_risk.to_string()));
+            facts.push((FACT_EMBEDDINGS_AT_RISK.into(), at_risk.to_string()));
             facts.push((
-                "embedding_dimension_mismatch".into(),
+                FACT_EMBEDDING_DIMENSION_MISMATCH.into(),
                 if mismatch { "true" } else { "false" }.into(),
             ));
             if mismatch {
@@ -829,7 +830,7 @@ pub(super) fn section_supersession_drift_10816(conn: &rusqlite::Connection) -> R
             severity = Severity::Warning;
             facts.push((
                 FACT_UNDEMOTED_SUPERSEDES_TARGETS.into(),
-                format!("error: {e}"),
+                crate::errors::msg::error_line(&e),
             ));
         }
     }
@@ -870,8 +871,8 @@ mod tests_8259 {
             ..Default::default()
         };
         let id = crate::db::insert(&conn, &mem).expect("insert");
-        let vec384 = vec![0.1_f32; 384];
-        let blob: Vec<u8> = vec384.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let sample_vec = vec![0.1_f32; 384];
+        let blob: Vec<u8> = sample_vec.iter().flat_map(|f| f.to_le_bytes()).collect();
         conn.execute(
             "UPDATE memories SET embedding = ?1, embedding_dim = 384 WHERE id = ?2",
             rusqlite::params![blob, id],

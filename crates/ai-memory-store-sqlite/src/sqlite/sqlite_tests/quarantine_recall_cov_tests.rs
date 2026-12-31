@@ -53,8 +53,13 @@ async fn quarantine_and_decontaminate_lifecycle_covers_all_sqlite_impls() {
         .expect("get_content_for_quarantine_release");
     assert_eq!(content.as_deref(), Some("quarantined payload one"));
 
-    // Route-OUT dequarantine variants.
-    assert!(store.dequarantine_impl(&q1_id).await.expect("dequarantine"));
+    // Route-OUT dequarantine variants (#7068 retired unauthenticated dequarantine_impl).
+    assert!(
+        store
+            .operator_dequarantine_impl(&admin, &q1_id)
+            .await
+            .expect("operator_dequarantine q1")
+    );
     let mut verified_q2 = q2.clone();
     verified_q2.id = q2_id.clone();
     let _ = store

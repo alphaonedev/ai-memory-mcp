@@ -371,16 +371,16 @@ pub(super) async fn export_archived_links_page_pg(
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
         let created_at: DateTime<Utc> = row
-            .try_get("created_at")
+            .try_get(field_names::CREATED_AT)
             .map_err(|e| to_store_err("export_archived_links created_at", e))?;
         let valid_from: Option<DateTime<Utc>> = row
-            .try_get("valid_from")
+            .try_get(field_names::VALID_FROM)
             .map_err(|e| to_store_err("export_archived_links valid_from", e))?;
         let valid_until: Option<DateTime<Utc>> = row
-            .try_get("valid_until")
+            .try_get(field_names::VALID_UNTIL)
             .map_err(|e| to_store_err("export_archived_links valid_until", e))?;
         let archived_at: DateTime<Utc> = row
-            .try_get("archived_at")
+            .try_get(field_names::ARCHIVED_AT)
             .map_err(|e| to_store_err("export_archived_links archived_at", e))?;
         out.push(ai_memory_sal::ArchivedMemoryLinkRow {
             source_id: row
@@ -396,20 +396,20 @@ pub(super) async fn export_archived_links_page_pg(
             valid_from: valid_from.map(|dt| dt.to_rfc3339()),
             valid_until: valid_until.map(|dt| dt.to_rfc3339()),
             observed_by: row
-                .try_get("observed_by")
+                .try_get(field_names::OBSERVED_BY)
                 .map_err(|e| to_store_err("export_archived_links observed_by", e))?,
             signature: row
                 .try_get("signature")
                 .map_err(|e| to_store_err("export_archived_links signature", e))?,
             attest_level: row
-                .try_get("attest_level")
+                .try_get(field_names::ATTEST_LEVEL)
                 .map_err(|e| to_store_err("export_archived_links attest_level", e))?,
             archived_at: ai_memory_core::validate::render_canonical_utc(archived_at),
             source_cid: row
-                .try_get("source_cid")
+                .try_get(field_names::SOURCE_CID)
                 .map_err(|e| to_store_err("export_archived_links source_cid", e))?,
             target_cid: row
-                .try_get("target_cid")
+                .try_get(field_names::TARGET_CID)
                 .map_err(|e| to_store_err("export_archived_links target_cid", e))?,
         });
     }
@@ -439,11 +439,18 @@ pub(super) async fn import_archived_links_pg(
     let mut skipped = 0usize;
     for row in rows {
         let key_desc = format!("{}->{}:{}", row.source_id, row.target_id, row.relation);
-        let created_at = parse_rfc3339_utc("created_at", &key_desc, &row.created_at)?;
-        let valid_from = parse_opt_rfc3339_utc("valid_from", &key_desc, row.valid_from.as_deref())?;
-        let valid_until =
-            parse_opt_rfc3339_utc("valid_until", &key_desc, row.valid_until.as_deref())?;
-        let archived_at = parse_rfc3339_utc("archived_at", &key_desc, &row.archived_at)?;
+        let created_at = parse_rfc3339_utc(field_names::CREATED_AT, &key_desc, &row.created_at)?;
+        let valid_from = parse_opt_rfc3339_utc(
+            field_names::VALID_FROM,
+            &key_desc,
+            row.valid_from.as_deref(),
+        )?;
+        let valid_until = parse_opt_rfc3339_utc(
+            field_names::VALID_UNTIL,
+            &key_desc,
+            row.valid_until.as_deref(),
+        )?;
+        let archived_at = parse_rfc3339_utc(field_names::ARCHIVED_AT, &key_desc, &row.archived_at)?;
         let res = sqlx::query(
             "INSERT INTO archived_memory_links ( \
                 source_id, target_id, relation, created_at, \

@@ -6,7 +6,7 @@
 
 use super::probe::{
     DiagnosticProbe, FACT_ARCHIVE_ON_GC_SOURCE, FACT_CONFIG_PATH, NOT_OBSERVED_PRE_P3,
-    ReportSection, SECTION_DEPLOYMENT_SHAPE_DETECTOR, Severity, severity_max,
+    ReportSection, SECTION_DEPLOYMENT_SHAPE_DETECTOR, Severity, severity_max, unavailable_fact,
 };
 use crate::db;
 use crate::models::field_names;
@@ -419,7 +419,7 @@ pub(super) fn section_reflection_health(conn: &rusqlite::Connection) -> ReportSe
         }
         Err(e) => {
             severity = Severity::Critical;
-            facts.push(("reflections_observed".into(), format!("unavailable ({e})")));
+            facts.push(("reflections_observed".into(), unavailable_fact(&e)));
             notes.push(format!(
                 "#4780: reflection depth distribution query failed ({e}) — reflection health is unknown"
             ));
@@ -438,7 +438,7 @@ pub(super) fn section_reflection_health(conn: &rusqlite::Connection) -> ReportSe
         }
         Err(e) => {
             severity = Severity::Critical;
-            facts.push(("reflection_totals".into(), format!("unavailable ({e})")));
+            facts.push(("reflection_totals".into(), unavailable_fact(&e)));
             notes.push(format!(
                 "#4780: reflection totals query failed ({e}) — reflection counts are unknown"
             ));
@@ -460,10 +460,7 @@ pub(super) fn section_reflection_health(conn: &rusqlite::Connection) -> ReportSe
         }
         Err(e) => {
             severity = Severity::Critical;
-            facts.push((
-                "depth_limit_refusals_24h".into(),
-                format!("unavailable ({e})"),
-            ));
+            facts.push(("depth_limit_refusals_24h".into(), unavailable_fact(&e)));
             notes.push(format!(
                 "#4780: reflection depth_exceeded 24h query failed ({e})"
             ));
@@ -480,10 +477,7 @@ pub(super) fn section_reflection_health(conn: &rusqlite::Connection) -> ReportSe
         }
         Err(e) => {
             severity = Severity::Critical;
-            facts.push((
-                "depth_limit_refusals_all_time".into(),
-                format!("unavailable ({e})"),
-            ));
+            facts.push(("depth_limit_refusals_all_time".into(), unavailable_fact(&e)));
             notes.push(format!(
                 "#4780: reflection depth_exceeded all-time query failed ({e})"
             ));

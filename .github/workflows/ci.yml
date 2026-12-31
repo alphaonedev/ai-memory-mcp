@@ -2037,7 +2037,7 @@ jobs:
             cargo build --locked --quiet --release \
               --manifest-path tools/post-ship-converge/Cargo.toml \
               --target-dir .local-runs/ci-prebuilt-post-ship-converge
-            BIN="$PWD/.local-runs/ci-prebuilt-post-ship-converge/release/ai-memory-post-ship-converge"
+            BIN="${GITHUB_WORKSPACE}/.local-runs/ci-prebuilt-post-ship-converge/release/ai-memory-post-ship-converge"
             test -x "$BIN"
             echo "AI_MEMORY_POST_SHIP_CONVERGE_BIN=$BIN" >> "$GITHUB_ENV"
             echo "::notice::[#2500] post-ship-converge prebuilt and exported via AI_MEMORY_POST_SHIP_CONVERGE_BIN"

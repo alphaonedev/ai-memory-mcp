@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 scripts/harness/pre_compact_anchor.py"
+            "command": "ai-memory boot --quiet --limit 10 --budget-tokens 4096"
           }
         ]
       }

@@ -115,10 +115,10 @@ crates/ai-memory-http/src/links/mutate.rs:caller
 # did not detect this call site; #3623 restored that coverage, which is what
 # this entry records.
 crates/ai-memory-store-postgres/src/postgres/governance_policy.rs:GOVERNANCE_INTERNAL
-# #6043 consolidation benchmark (PR 8469, round 2) — reviewed test-only
-# exception. crates/ai-memory-engine/src/curator/bench_6043_tests.rs is compiled only under
-# all(test, feature = "sal") (crates/ai-memory-engine/src/curator/mod.rs). The benchmark must read the
-# consolidator-owned summary rows and the `_curator/rollback` rows it measures;
-# a for_agent principal cannot see them (tried first: rows_after 20 instead of
-# 26 at the rows_after pin in assert_result). Every row it seeds lives in a throwaway namespace.
-crates/ai-memory-engine/src/curator/bench_6043_tests.rs:BENCH_AGENT
+# #10817 (v1.1.0 P0-7) — daemon-internal `review_due_at` background sweep
+# iterates across namespaces to enqueue due-review notifications/signals using
+# the daemon principal (never a tenant handler).
+crates/ai-memory-engine/src/curator/review_due.rs:DAEMON_PRINCIPAL
+# #2804 (v1.1.0 W4-A, M-3) — `skill_compose_route` runs behind `require_admin`
+# and threads the authenticated admin `caller` principal into SAL composition.
+crates/ai-memory-http/src/skills.rs:caller

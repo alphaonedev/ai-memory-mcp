@@ -222,7 +222,7 @@ pub fn resolve_live_source_refs(falsifiers: &[Falsifier]) -> BTreeMap<String, St
     let mut refs = BTreeMap::new();
     refs.insert(
         "binary".to_string(),
-        format!("binary:v{}", env!("CARGO_PKG_VERSION")),
+        format!("binary:v{}", crate::build_features::PKG_VERSION),
     );
 
     if let Ok(raw) = std::env::var(ACTIVE_SOURCE_REFS_ENV) {
