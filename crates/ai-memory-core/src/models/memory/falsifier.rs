@@ -297,20 +297,30 @@ fn read_cwd_git_head_sha() -> Option<String> {
             let trimmed = head.trim();
             if let Some(ref_name) = trimmed.strip_prefix("ref:") {
                 let ref_rel = ref_name.trim();
-                if let Ok(sha) = std::fs::read_to_string(gd.join(ref_rel)) {
-                    let s = sha.trim();
-                    if s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
-                        return Some(s.to_ascii_lowercase());
+                let mut search_dirs = vec![gd.clone()];
+                if let Ok(cd) = std::fs::read_to_string(gd.join("commondir")) {
+                    let cd_trimmed = cd.trim();
+                    if !cd_trimmed.is_empty() {
+                        let pb = std::path::PathBuf::from(cd_trimmed);
+                        search_dirs.push(if pb.is_absolute() { pb } else { gd.join(pb) });
                     }
                 }
-                if let Ok(packed) = std::fs::read_to_string(gd.join("packed-refs")) {
-                    for line in packed.lines() {
-                        if let Some((sha, name)) = line.split_once(' ')
-                            && name.trim() == ref_rel
-                            && sha.len() >= 7
-                            && sha.bytes().all(|b| b.is_ascii_hexdigit())
-                        {
-                            return Some(sha.to_ascii_lowercase());
+                for base in &search_dirs {
+                    if let Ok(sha) = std::fs::read_to_string(base.join(ref_rel)) {
+                        let s = sha.trim();
+                        if s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Some(s.to_ascii_lowercase());
+                        }
+                    }
+                    if let Ok(packed) = std::fs::read_to_string(base.join("packed-refs")) {
+                        for line in packed.lines() {
+                            if let Some((sha, name)) = line.split_once(' ')
+                                && name.trim() == ref_rel
+                                && sha.len() >= 7
+                                && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                            {
+                                return Some(sha.to_ascii_lowercase());
+                            }
                         }
                     }
                 }
@@ -515,5 +525,192 @@ mod tests {
         f_git_mod.source_ref = Some("git:def5678".to_string());
         let h2 = canonical_falsifiers_sha256(&[f_git_mod]);
         assert_ne!(h1, h2);
+    }
+
+    #[test]
+    fn effective_status_wildcard_retired_and_attach_signals() {
+        let f_none = Falsifier {
+            condition: "No ref bound".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: None,
+        };
+        let f_wild_ok = Falsifier {
+            condition: "Wildcard match".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some("custom-token".to_string()),
+        };
+        let f_wild_stale = Falsifier {
+            condition: "Wildcard stale".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some("other-token".to_string()),
+        };
+        let f_retired = Falsifier {
+            condition: "Old".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Retired,
+            source_ref: Some("git:1111111".to_string()),
+        };
+        let f_file_stale = Falsifier {
+            condition: "File drifted".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some("file:src/a.rs@sha256:aaaa".to_string()),
+        };
+        let f_scheme_match = Falsifier {
+            condition: "Binary matches".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some("binary:v1.0.5".to_string()),
+        };
+        let f_unmatched = Falsifier {
+            condition: "Unmatched scheme".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some("docker:sha256abc".to_string()),
+        };
+
+        let mut refs = BTreeMap::new();
+        refs.insert("*".to_string(), "custom-token".to_string());
+        refs.insert(
+            "file:src/a.rs".to_string(),
+            "file:src/a.rs@sha256:bbbb".to_string(),
+        );
+        refs.insert("binary".to_string(), "binary:v1.0.5".to_string());
+
+        assert_eq!(f_none.effective_status(&refs), FalsifierStatus::Active);
+        assert_eq!(f_wild_ok.effective_status(&refs), FalsifierStatus::Active);
+        assert_eq!(
+            f_wild_stale.effective_status(&refs),
+            FalsifierStatus::NeedsRecheck
+        );
+        assert_eq!(f_retired.effective_status(&refs), FalsifierStatus::Retired);
+        assert_eq!(
+            f_file_stale.effective_status(&refs),
+            FalsifierStatus::NeedsRecheck
+        );
+        assert_eq!(
+            f_scheme_match.effective_status(&refs),
+            FalsifierStatus::Active
+        );
+        assert_eq!(
+            f_unmatched.effective_status(&BTreeMap::new()),
+            FalsifierStatus::Active
+        );
+
+        let mut empty_obj = serde_json::Map::new();
+        let empty_sum = attach_falsifier_signals(&mut empty_obj, &[], &refs);
+        assert_eq!(empty_sum.total, 0);
+        assert!(empty_obj.is_empty());
+
+        let mut clean_obj = serde_json::Map::new();
+        let clean_sum = attach_falsifier_signals(&mut clean_obj, &[f_none, f_retired], &refs);
+        assert_eq!(clean_sum.active, 1);
+        assert_eq!(clean_sum.retired, 1);
+        assert!(clean_obj.is_empty());
+
+        let f_trig = Falsifier {
+            condition: "Fired".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Triggered,
+            source_ref: None,
+        };
+        let mut sig_obj = serde_json::Map::new();
+        let sig_sum =
+            attach_falsifier_signals(&mut sig_obj, &[f_trig, f_wild_stale, f_file_stale], &refs);
+        assert_eq!(sig_sum.triggered, 1);
+        assert_eq!(sig_sum.needs_recheck, 2);
+        assert_eq!(sig_obj["falsifiers_triggered"], serde_json::json!(1));
+        assert_eq!(
+            sig_obj[crate::models::field_names::NEEDS_RECHECK],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn resolve_live_source_refs_git_and_safe_file_paths() {
+        let falsifiers = vec![
+            Falsifier {
+                condition: "git head".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some("git:000000000000".to_string()),
+            },
+            Falsifier {
+                condition: "existing cargo toml".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some("file:Cargo.toml@sha256:00000000".to_string()),
+            },
+            Falsifier {
+                condition: "missing file".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some(
+                    "file:nonexistent-falsifier-probe-99999.txt@sha256:abcd".to_string(),
+                ),
+            },
+            Falsifier {
+                condition: "traversal refused".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some("file:../escape.txt@sha256:abcd".to_string()),
+            },
+            Falsifier {
+                condition: "retired skipped".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Retired,
+                source_ref: Some("file:Cargo.toml@sha256:1234".to_string()),
+            },
+            Falsifier {
+                condition: "no source_ref skipped".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: None,
+            },
+        ];
+
+        let refs = resolve_live_source_refs(&falsifiers);
+        assert!(refs.contains_key("binary"));
+        assert!(refs.get("git").is_some_and(|v| v.starts_with("git:")));
+        assert_eq!(
+            refs.get("file:nonexistent-falsifier-probe-99999.txt")
+                .map(String::as_str),
+            Some("file:nonexistent-falsifier-probe-99999.txt@missing")
+        );
+        assert!(!refs.contains_key("file:../escape.txt"));
+
+        // Direct hash_safe_relative_file edge cases.
+        assert!(hash_safe_relative_file("", 8).is_none());
+        assert!(hash_safe_relative_file("/etc/hosts", 8).is_none());
+        assert!(hash_safe_relative_file("../Cargo.toml", 8).is_none());
+        assert_eq!(
+            hash_safe_relative_file("does-not-exist-88888.rs", 8).as_deref(),
+            Some("missing")
+        );
+        if let Some(full) = hash_safe_relative_file("Cargo.toml", 0) {
+            assert!(full.starts_with("sha256:"));
+            assert_eq!(full.len(), 7 + 64);
+        }
+        if let Some(short) = hash_safe_relative_file("Cargo.toml", 12) {
+            assert!(short.starts_with("sha256:"));
+            assert_eq!(short.len(), 7 + 12);
+        }
     }
 }

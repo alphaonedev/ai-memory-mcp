@@ -120,3 +120,69 @@ fn put_overwrites_previous_bundle() {
     assert_eq!(got.payload, p2);
     assert_eq!(got.manifest.meta["v"], 2);
 }
+
+#[test]
+fn inventory_purge_journal_and_quarantine_roundtrip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = store(tmp.path());
+    let p = payload_of(640);
+    s.put("row-inv-a", &p, serde_json::json!({})).unwrap();
+    s.put("row-inv-b", &p, serde_json::json!({})).unwrap();
+
+    // Create a stale temp dir so reconcile_inventory reaps it on cold scan.
+    let stale_tmp = tmp.path().join(format!("{TEMP_DIR_PREFIX}orphan"));
+    std::fs::create_dir_all(&stale_tmp).unwrap();
+    let (ids, reaped) = s.reconcile_inventory(3600, 0);
+    assert_eq!(ids, vec!["row-inv-a".to_string(), "row-inv-b".to_string()]);
+    assert_eq!(reaped, 1);
+
+    // Second call hits fresh inventory cache (0 reaped).
+    let (cached_ids, reaped_cached) = s.reconcile_inventory(3600, 0);
+    assert_eq!(cached_ids, ids);
+    assert_eq!(reaped_cached, 0);
+
+    // Manifest age present for existing bundle, absent for missing/invalid.
+    assert!(s.manifest_age_secs("row-inv-a").is_some());
+    assert!(s.manifest_age_secs("row-missing").is_none());
+    assert!(s.manifest_age_secs("../bad").is_none());
+
+    // Empty journal_purge_intent is a no-op; valid ids create markers.
+    s.journal_purge_intent(&[]).unwrap();
+    s.journal_purge_intent(&["row-inv-a".to_string(), "row-gone".to_string()])
+        .unwrap();
+    assert!(s.is_purge_intended("row-inv-a"));
+    assert!(!s.is_purge_intended("../bad"));
+    assert!(s.purge_intent_age_secs("row-inv-a").is_some());
+    assert!(s.purge_intent_age_secs("../bad").is_none());
+    let mut listed = s.list_purge_intent_ids();
+    listed.sort();
+    assert_eq!(
+        listed,
+        vec!["row-gone".to_string(), "row-inv-a".to_string()]
+    );
+
+    // Compact removes only markers whose bundle AND DB row are gone.
+    assert_eq!(s.compact_purge_journal(|id| id == "row-gone"), 1);
+    assert!(!s.is_purge_intended("row-gone"));
+    assert!(s.is_purge_intended("row-inv-a"));
+    s.clear_purge_intent("row-inv-a");
+    assert!(!s.is_purge_intended("row-inv-a"));
+
+    // Quarantine + DR recovery roundtrip (including no-clobber guard).
+    assert!(!s.quarantine("row-missing").unwrap());
+    assert!(s.quarantine("row-inv-b").unwrap());
+    assert!(!s.contains("row-inv-b"));
+    assert_eq!(s.list_quarantined_ids(), vec!["row-inv-b".to_string()]);
+    assert!(!s.recover_quarantined("row-missing").unwrap());
+    assert!(s.recover_quarantined("row-inv-b").unwrap());
+    assert!(s.contains("row-inv-b"));
+    assert!(s.list_quarantined_ids().is_empty());
+
+    // Re-quarantining over an existing quarantined dir replaces cleanly;
+    // recovering when active bundle already exists returns false without clobbering.
+    assert!(s.quarantine("row-inv-b").unwrap());
+    s.put("row-inv-b", &payload_of(128), serde_json::json!({}))
+        .unwrap();
+    assert!(!s.recover_quarantined("row-inv-b").unwrap());
+    assert!(s.quarantine("row-inv-b").unwrap());
+}

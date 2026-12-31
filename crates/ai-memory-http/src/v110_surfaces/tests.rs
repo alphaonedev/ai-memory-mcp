@@ -640,3 +640,422 @@ async fn w3_r2_async_http_handlers_reuse_memory_app_state_and_gate_rollback_admi
     let v: serde_json::Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(v["code"], ERR_ADMIN_REQUIRED);
 }
+
+#[test]
+fn payload_and_skills_validation_edges_cover_all_encodings_and_errors() {
+    let (_dir, conn) = open_migrated_sqlite();
+    seed_memory(&conn, "m-edge", "alice", "seed");
+
+    // Invalid memory IDs on put and get.
+    let bad_put = store_payload_sqlite(
+        &conn,
+        "bad id with space",
+        "alice",
+        false,
+        &MemoryPayloadPutRequest {
+            encoding: "utf8_text".into(),
+            text: Some("x".into()),
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(bad_put.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        load_payload_sqlite(&conn, "bad id with space", "alice", false)
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        load_payload_sqlite(&conn, "m-does-not-exist", "alice", false)
+            .unwrap_err()
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Invalid encoding, missing fields, invalid sovereign_class, invalid verifier_kind.
+    let bad_cases = [
+        MemoryPayloadPutRequest {
+            encoding: "unknown_enc".into(),
+            text: Some("x".into()),
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+        MemoryPayloadPutRequest {
+            encoding: "utf8_text".into(),
+            text: None,
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+        MemoryPayloadPutRequest {
+            encoding: "typed_json".into(),
+            text: None,
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+        MemoryPayloadPutRequest {
+            encoding: "structured_cbor".into(),
+            text: None,
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+        MemoryPayloadPutRequest {
+            encoding: "binary_blob".into(),
+            text: None,
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+        MemoryPayloadPutRequest {
+            encoding: "raw_f32_le".into(),
+            text: None,
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+        MemoryPayloadPutRequest {
+            encoding: "raw_f32_le".into(),
+            text: None,
+            json: None,
+            bytes_hex: Some("zz".into()),
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+        MemoryPayloadPutRequest {
+            encoding: "raw_f32_le".into(),
+            text: None,
+            json: None,
+            bytes_hex: Some("0102".into()), // misaligned f32 (not multiple of 4 bytes)
+            sovereign_class: "internal".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+        MemoryPayloadPutRequest {
+            encoding: "utf8_text".into(),
+            text: Some("ok".into()),
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "not_a_class".into(),
+            verifier_kind: None,
+            verifier_model_family: None,
+        },
+        MemoryPayloadPutRequest {
+            encoding: "utf8_text".into(),
+            text: Some("ok".into()),
+            json: None,
+            bytes_hex: None,
+            sovereign_class: "internal".into(),
+            verifier_kind: Some(250),
+            verifier_model_family: None,
+        },
+    ];
+    for req in &bad_cases {
+        let e = store_payload_sqlite(&conn, "m-edge", "alice", false, req).unwrap_err();
+        assert_eq!(e.0, StatusCode::BAD_REQUEST, "encoding={}", req.encoding);
+    }
+
+    // Oversized utf8_text, structured_cbor, raw_f32_le all return 413.
+    let big_str = "a".repeat(MAX_V110_PAYLOAD_BYTES + 1);
+    assert_eq!(
+        store_payload_sqlite(
+            &conn,
+            "m-edge",
+            "alice",
+            false,
+            &MemoryPayloadPutRequest {
+                encoding: "utf8_text".into(),
+                text: Some(big_str),
+                json: None,
+                bytes_hex: None,
+                sovereign_class: "internal".into(),
+                verifier_kind: None,
+                verifier_model_family: None,
+            },
+        )
+        .unwrap_err()
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    for enc in ["structured_cbor", "raw_f32_le"] {
+        assert_eq!(
+            store_payload_sqlite(
+                &conn,
+                "m-edge",
+                "alice",
+                false,
+                &MemoryPayloadPutRequest {
+                    encoding: enc.into(),
+                    text: None,
+                    json: None,
+                    bytes_hex: Some("aa".repeat(MAX_V110_PAYLOAD_BYTES + 1)),
+                    sovereign_class: "internal".into(),
+                    verifier_kind: None,
+                    verifier_model_family: None,
+                },
+            )
+            .unwrap_err()
+            .0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    // Happy-path tensor (raw_f32_le, raw_i8_quant), binary_blob, structured_cbor roundtrips.
+    for (mid, enc, hex_val) in [
+        ("m-f32", "raw_f32_le", "0000803f00000040"),
+        ("m-i8", "raw_i8_quant", "01020304"),
+        ("m-bin", "binary_blob", "deadbeef"),
+        ("m-cbor", "structured_cbor", "a1616101"),
+    ] {
+        seed_memory(&conn, mid, "alice", "seed");
+        let r = store_payload_sqlite(
+            &conn,
+            mid,
+            "alice",
+            false,
+            &MemoryPayloadPutRequest {
+                encoding: enc.into(),
+                text: None,
+                json: None,
+                bytes_hex: Some(hex_val.into()),
+                sovereign_class: "internal".into(),
+                verifier_kind: None,
+                verifier_model_family: None,
+            },
+        )
+        .expect("store ok");
+        assert_eq!(r.payload_encoding, enc);
+        let g = load_payload_sqlite(&conn, mid, "alice", false).expect("load ok");
+        assert_eq!(g.payload_blake3_digest_hex, r.payload_blake3_digest_hex);
+    }
+
+    // Skill outcome & rollback input validation branches.
+    let sk = SigningKey::from_bytes(&[0x44; 32]);
+    let trust = ServerV110TrustContext {
+        enrolled_verifiers: vec![sk.verifying_key().to_bytes().to_vec()],
+        ..ServerV110TrustContext::default()
+    };
+    let valid_out = signed_outcome("out-valid", "sk-v", &sk, "claude");
+    assert_eq!(
+        record_outcome_sqlite(&conn, "bad skill id", &valid_out, &trust)
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut bad_out = valid_out.clone();
+    bad_out.skill_version = 0;
+    assert_eq!(
+        record_outcome_sqlite(&conn, "sk-v", &bad_out, &trust)
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut bad_vk = valid_out.clone();
+    bad_vk.verifier_kind = 99;
+    assert_eq!(
+        record_outcome_sqlite(&conn, "sk-v", &bad_vk, &trust)
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut no_sig = valid_out.clone();
+    no_sig.signature_hex.clear();
+    assert_eq!(
+        record_outcome_sqlite(&conn, "sk-v", &no_sig, &trust)
+            .unwrap_err()
+            .1,
+        ERR_MISSING_SIGNATURE
+    );
+    let mut bad_pk = valid_out.clone();
+    bad_pk.verifier_pubkey_hex = "not-hex".into();
+    assert_eq!(
+        record_outcome_sqlite(&conn, "sk-v", &bad_pk, &trust)
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut empty_pk = valid_out.clone();
+    empty_pk.verifier_pubkey_hex.clear();
+    assert_eq!(
+        record_outcome_sqlite(&conn, "sk-v", &empty_pk, &trust)
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut bad_sig_hex = valid_out.clone();
+    bad_sig_hex.signature_hex = "zz".into();
+    assert_eq!(
+        record_outcome_sqlite(&conn, "sk-v", &bad_sig_hex, &trust)
+            .unwrap_err()
+            .1,
+        ERR_INVALID_SIGNATURE
+    );
+    let mut forged_sig = valid_out;
+    forged_sig.signature_hex = "00".repeat(64);
+    assert_eq!(
+        record_outcome_sqlite(&conn, "sk-v", &forged_sig, &trust)
+            .unwrap_err()
+            .1,
+        ERR_INVALID_SIGNATURE
+    );
+
+    // Rollback invalid ID & empty namespace/name.
+    assert_eq!(
+        rollback_skill_sqlite(
+            &conn,
+            "bad id",
+            &SkillRollbackHttpRequest {
+                namespace: "default".into(),
+                name: "s".into(),
+            },
+            &trust,
+        )
+        .unwrap_err()
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        rollback_skill_sqlite(
+            &conn,
+            "sk-v",
+            &SkillRollbackHttpRequest {
+                namespace: " ".into(),
+                name: "s".into(),
+            },
+            &trust,
+        )
+        .unwrap_err()
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn async_http_skill_outcome_and_sovereign_verify_handlers() {
+    use axum::extract::{Path, State};
+    use axum::http::HeaderMap;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    let db = crate::test_harness::test_state();
+    {
+        let lock = db.lock().await;
+        seed_skill(&lock.0, "sk-async-2", "s-async", None, false);
+        seed_skill(&lock.0, "sk-async-1", "s-async", Some("sk-async-2"), false);
+        seed_model_attestation(&lock.0, "claude");
+    }
+
+    let sk = SigningKey::from_bytes(&[0x55; 32]);
+    let mut key_map = HashMap::new();
+    key_map.insert(
+        crate::handlers::identity_binding::api_key_sha256_hex("tok-admin"),
+        "admin".to_string(),
+    );
+    let mut app = crate::handlers::tests::test_app_state(db);
+    app.admin_agent_ids = Arc::new(vec!["admin".to_string()]);
+    app.enrolled_agent_keys =
+        Arc::new(crate::handlers::identity_binding::EnrolledAgentKeys::from_map(key_map));
+
+    let mut hm = HeaderMap::new();
+    hm.insert("x-api-key", "tok-admin".parse().unwrap());
+    hm.insert("x-agent-id", "admin".parse().unwrap());
+    let headers = crate::handlers::identity_binding::IdentityHeaders::from(hm);
+
+    // Unauthenticated call returns 401.
+    let no_auth = crate::handlers::identity_binding::IdentityHeaders::from(HeaderMap::new());
+    let unauth = super::record_skill_outcome_http(
+        State(app.clone()),
+        no_auth,
+        Path("sk-async-2".into()),
+        crate::handlers::JsonOrBadRequest(signed_outcome("o-unauth", "sk-async-2", &sk, "claude")),
+    )
+    .await;
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Authenticated call with empty default verifier registry fails closed (403).
+    let unenrolled = super::record_skill_outcome_http(
+        State(app.clone()),
+        headers.clone(),
+        Path("sk-async-2".into()),
+        crate::handlers::JsonOrBadRequest(signed_outcome("o-ok", "sk-async-2", &sk, "claude")),
+    )
+    .await;
+    assert_eq!(unenrolled.status(), StatusCode::FORBIDDEN);
+
+    // Admin rollback on non-quorum head exercises the async SQLite path (200 or 409).
+    let rb = super::rollback_skill_v3_http(
+        State(app.clone()),
+        headers.clone(),
+        Path("sk-async-2".into()),
+        crate::handlers::JsonOrBadRequest(SkillRollbackHttpRequest {
+            namespace: "default".into(),
+            name: "s-async".into(),
+        }),
+    )
+    .await;
+    assert!(matches!(rb.status(), StatusCode::OK | StatusCode::CONFLICT));
+
+    // Sovereign D11 & D12 async HTTP handlers refuse unenrolled signers cleanly.
+    let d11 = super::verify_d11_agreement_http(
+        State(app.clone()),
+        headers.clone(),
+        crate::handlers::JsonOrBadRequest(D11VerifyHttpRequest {
+            agreement_id: "ag-http".into(),
+            origin_domain: "org:alpha".into(),
+            recipient_domain: "org:beta".into(),
+            max_data_class: "internal".into(),
+            expires_at_epoch_secs: server_now_epoch_secs() + 86_400,
+            suite_tag: SuiteId::Ed25519Sha256.tag(),
+            op1: OperatorSignatureDto {
+                suite_tag: SuiteId::Ed25519Sha256.tag(),
+                pubkey_hex: "11".repeat(32),
+                signature_hex: "22".repeat(64),
+            },
+            op2: OperatorSignatureDto {
+                suite_tag: SuiteId::Ed25519Sha256.tag(),
+                pubkey_hex: "33".repeat(32),
+                signature_hex: "44".repeat(64),
+            },
+        }),
+    )
+    .await;
+    assert_eq!(d11.status(), StatusCode::FORBIDDEN);
+
+    let d12 = super::verify_d12_receipt_http(
+        State(app),
+        headers,
+        crate::handlers::JsonOrBadRequest(D12VerifyHttpRequest {
+            receipt_id: "rc-http".into(),
+            outbox_id: "ob-http".into(),
+            peer_id: "peer-http".into(),
+            erased_count: 2,
+            cold_merkle_root_hex: "42".repeat(32),
+            key_destroyed: true,
+            suite_tag: SuiteId::Ed25519Sha256.tag(),
+            recorded_at: "2026-12-22T00:00:00Z".into(),
+            signature_hex: "22".repeat(64),
+        }),
+    )
+    .await;
+    assert_eq!(d12.status(), StatusCode::FORBIDDEN);
+}

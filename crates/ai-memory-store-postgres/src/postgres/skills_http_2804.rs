@@ -1309,3 +1309,158 @@ async fn enforce_pg_skill_outcomes_promotion_gate_in_tx(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_skill_row(body: &[u8], digest: Vec<u8>) -> PgSkillRow {
+        PgSkillRow {
+            id: "sk-unit-1".to_string(),
+            namespace: "default".to_string(),
+            name: "unit-skill".to_string(),
+            description: "desc".to_string(),
+            license: None,
+            compatibility: None,
+            allowed_tools: None,
+            metadata_str: "{}".to_string(),
+            body_blob: zstd_compress(body).expect("compress"),
+            digest,
+            signature: None,
+            signing_agent: None,
+            created_at: 100,
+            superseded_by: None,
+            retired_at: None,
+            retired_by: None,
+            retire_reason: None,
+        }
+    }
+
+    #[test]
+    fn zstd_digest_and_validators_cover_happy_and_error_paths() {
+        let raw = b"skill markdown payload";
+        let comp = zstd_compress(raw).expect("compress");
+        assert_eq!(zstd_decompress_bounded(&comp).expect("decompress"), raw);
+        assert!(zstd_decompress_bounded(b"not-valid-zstd").is_err());
+
+        // Oversize decompression bomb rejected at MAX_DECOMPRESSED_BYTES.
+        let huge = vec![b'a'; MAX_DECOMPRESSED_BYTES + 16];
+        let huge_comp = zstd_compress(&huge).expect("compress huge");
+        assert!(zstd_decompress_bounded(&huge_comp).is_err());
+
+        let ok_row = sample_skill_row(raw, sha256_bytes(raw));
+        assert_eq!(
+            verify_body_digest(&ok_row).expect("verify ok"),
+            "skill markdown payload"
+        );
+
+        let bad_digest_row = sample_skill_row(raw, vec![0u8; 32]);
+        assert!(matches!(
+            verify_body_digest(&bad_digest_row),
+            Err(StoreError::IntegrityFailed { .. })
+        ));
+
+        let bad_utf8 = &[0xffu8, 0xfeu8, 0xfdu8];
+        let bad_utf8_row = sample_skill_row(bad_utf8, sha256_bytes(bad_utf8));
+        assert!(matches!(
+            verify_body_digest(&bad_utf8_row),
+            Err(StoreError::InvalidInput { .. })
+        ));
+
+        // Resource path validator.
+        assert!(validate_rel_resource_path("scripts/run.py").is_ok());
+        assert!(validate_rel_resource_path("").is_err());
+        assert!(validate_rel_resource_path("   ").is_err());
+        assert!(validate_rel_resource_path("/etc/passwd").is_err());
+        assert!(validate_rel_resource_path("../escape.txt").is_err());
+        assert!(validate_rel_resource_path("./dot.txt").is_err());
+
+        // Skill name validator.
+        assert!(validate_skill_name("valid_skill-1.0").is_ok());
+        assert!(validate_skill_name("").is_err());
+        assert!(validate_skill_name(&"a".repeat(129)).is_err());
+        assert!(validate_skill_name("bad name/slash").is_err());
+    }
+
+    #[test]
+    fn parse_inline_skill_doc_covers_lf_crlf_and_errors() {
+        let lf =
+            "---\nname: \"my-skill\"\ndescription: 'A desc'\nnamespace: team-a\n---\n# Body\nHello";
+        let (n, d, ns, body) = parse_inline_skill_doc(lf).expect("lf parse");
+        assert_eq!(n, "my-skill");
+        assert_eq!(d, "A desc");
+        assert_eq!(ns.as_deref(), Some("team-a"));
+        assert_eq!(body, "# Body\nHello");
+
+        let crlf = "---\r\nname: crlf-skill\r\nnamespace: \r\n---\r\nBody text\r\n";
+        let (n2, d2, ns2, body2) = parse_inline_skill_doc(crlf).expect("crlf parse");
+        assert_eq!(n2, "crlf-skill");
+        assert_eq!(d2, "");
+        assert!(ns2.is_none());
+        assert_eq!(body2, "Body text");
+
+        assert!(parse_inline_skill_doc("no frontmatter").is_err());
+        assert!(parse_inline_skill_doc("---\nname: unclosed\n").is_err());
+        assert!(parse_inline_skill_doc("---\ndescription: noname\n---\nbody").is_err());
+        assert!(parse_inline_skill_doc("---\nname: emptybody\n---\n   ").is_err());
+    }
+
+    #[test]
+    fn export_jail_and_write_no_symlink_enforce_containment() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("skills-export");
+
+        // Relative nested creation + CurDir + idempotent reuse.
+        let out = resolve_export_jail("./nested/sub", &root).expect("resolve relative");
+        assert!(out.is_dir());
+        let out_again = resolve_export_jail("nested/sub", &root).expect("reuse existing");
+        assert_eq!(out, out_again);
+
+        // Absolute path inside canon_root and via jail_root accepted.
+        let abs_ok = out.join("deep");
+        let abs_res =
+            resolve_export_jail(abs_ok.to_str().expect("utf8"), &root).expect("abs inside jail");
+        assert!(abs_res.starts_with(std::fs::canonicalize(&root).expect("canon")));
+
+        // Traversal and outside-root absolute escapes refused.
+        assert!(resolve_export_jail("../outside", &root).is_err());
+        assert!(resolve_export_jail("/etc/ai-memory-nope", &root).is_err());
+
+        // File-not-dir collision refused.
+        let blocker = out.join("not-a-dir");
+        std::fs::write(&blocker, b"x").expect("write file");
+        assert!(resolve_export_jail("nested/sub/not-a-dir/child", &root).is_err());
+
+        // Symlink component inside jail refused on Unix.
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().expect("outside");
+            let sym = out.join("sym-escape");
+            std::os::unix::fs::symlink(outside.path(), &sym).expect("symlink");
+            assert!(resolve_export_jail("nested/sub/sym-escape/pwn", &root).is_err());
+
+            // Absolute path through a symlinked parent resolving inside canon_root works.
+            let root_alias = tmp.path().join("root-link");
+            std::os::unix::fs::symlink(&root, &root_alias).expect("alias symlink");
+            let via_alias = root_alias.join("via-alias-sub");
+            let aliased = resolve_export_jail(via_alias.to_str().expect("utf8"), &root)
+                .expect("aliased abs inside canon_root");
+            assert!(aliased.ends_with("via-alias-sub"));
+
+            // write_export_file_no_symlink refuses symlink parent and symlink leaf.
+            let sym_leaf = out.join("SKILL.md");
+            std::os::unix::fs::symlink(outside.path().join("target.md"), &sym_leaf)
+                .expect("leaf symlink");
+            assert!(write_export_file_no_symlink(&out, &sym_leaf, b"nope").is_err());
+            assert!(
+                write_export_file_no_symlink(&out, &sym.join("inner/SKILL.md"), b"nope").is_err()
+            );
+        }
+
+        // Happy-path nested resource write + escape refusal.
+        let ok_file = out.join("resources/sub/helper.txt");
+        write_export_file_no_symlink(&out, &ok_file, b"hello resource").expect("write ok");
+        assert_eq!(std::fs::read(&ok_file).expect("read"), b"hello resource");
+        assert!(write_export_file_no_symlink(&out, &tmp.path().join("escape.txt"), b"x").is_err());
+    }
+}
