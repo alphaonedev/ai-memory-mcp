@@ -130,7 +130,7 @@ impl Falsifier {
         if let Some((prefix, _rest)) = bound.split_once('@')
             && let Some(active) = current_refs.get(prefix)
         {
-            return if active == bound {
+            return if source_ref_matches(active, bound) {
                 FalsifierStatus::Active
             } else {
                 FalsifierStatus::NeedsRecheck
@@ -139,14 +139,14 @@ impl Falsifier {
         if let Some((scheme, _val)) = bound.split_once(':')
             && let Some(active) = current_refs.get(scheme)
         {
-            return if active == bound {
+            return if source_ref_matches(active, bound) {
                 FalsifierStatus::Active
             } else {
                 FalsifierStatus::NeedsRecheck
             };
         }
         if let Some(active) = current_refs.get("*") {
-            return if active == bound {
+            return if source_ref_matches(active, bound) {
                 FalsifierStatus::Active
             } else {
                 FalsifierStatus::NeedsRecheck
@@ -154,6 +154,33 @@ impl Falsifier {
         }
         self.status
     }
+}
+
+fn is_nonempty_ascii_hex(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn source_ref_matches(active: &str, bound: &str) -> bool {
+    if active == bound {
+        return true;
+    }
+    if let (Some(active_hex), Some(bound_hex)) =
+        (active.strip_prefix("git:"), bound.strip_prefix("git:"))
+        && is_nonempty_ascii_hex(active_hex)
+        && is_nonempty_ascii_hex(bound_hex)
+    {
+        return active_hex.starts_with(bound_hex);
+    }
+    if let (Some((a_prefix, a_hex)), Some((b_prefix, b_hex))) =
+        (active.split_once("@sha256:"), bound.split_once("@sha256:"))
+        && a_prefix == b_prefix
+        && a_prefix.starts_with("file:")
+        && is_nonempty_ascii_hex(a_hex)
+        && is_nonempty_ascii_hex(b_hex)
+    {
+        return a_hex.starts_with(b_hex);
+    }
+    false
 }
 
 /// Summary of falsifier states for a single memory (for recall/verify surfaces).
@@ -245,9 +272,7 @@ pub fn resolve_live_source_refs_batch<'a>(
     }
 
     let mut need_git_len: Option<usize> = None;
-    let mut seen_file_prefixes: std::collections::HashSet<&'a str> =
-        std::collections::HashSet::new();
-    let mut cached_cwd: Option<Option<std::path::PathBuf>> = None;
+    let mut file_max_hex_len: BTreeMap<&'a str, (&'a str, usize)> = BTreeMap::new();
 
     for f in falsifiers {
         if f.status != FalsifierStatus::Active {
@@ -265,18 +290,26 @@ pub fn resolve_live_source_refs_batch<'a>(
             && let Some(rel_path) = prefix.strip_prefix("file:")
             && let Some(bound_hex) = rest.strip_prefix("sha256:")
             && !refs.contains_key(prefix)
-            && seen_file_prefixes.insert(prefix)
         {
-            let cwd_opt = cached_cwd
-                .get_or_insert_with(|| {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|d| std::fs::canonicalize(d).ok())
-                })
-                .as_deref();
-            if let Some(cwd) = cwd_opt
-                && let Some(resolved) = hash_safe_relative_file_in(cwd, rel_path, bound_hex.len())
-            {
+            let target_len = if bound_hex.is_empty() {
+                64
+            } else {
+                bound_hex.len()
+            };
+            file_max_hex_len
+                .entry(prefix)
+                .and_modify(|(_, len)| *len = (*len).max(target_len))
+                .or_insert((rel_path, target_len));
+        }
+    }
+
+    if !file_max_hex_len.is_empty()
+        && let Some(cwd) = std::env::current_dir()
+            .ok()
+            .and_then(|d| std::fs::canonicalize(d).ok())
+    {
+        for (prefix, (rel_path, hex_len)) in file_max_hex_len {
+            if let Some(resolved) = hash_safe_relative_file_in(&cwd, rel_path, hex_len) {
                 refs.insert(prefix.to_string(), format!("{prefix}@{resolved}"));
             }
         }
@@ -834,5 +867,82 @@ mod tests {
         let empty_refs = resolve_live_source_refs_batch(std::iter::empty());
         assert!(empty_refs.contains_key("binary"));
         assert!(!empty_refs.contains_key("git"));
+    }
+
+    #[test]
+    fn resolve_live_source_refs_batch_handles_mixed_hex_lengths_without_false_recheck() {
+        let head = read_cwd_git_head_sha().expect("test runs inside git worktree");
+        let cwd = std::fs::canonicalize(std::env::current_dir().expect("cwd")).expect("canon");
+        let full_file_ref =
+            hash_safe_relative_file_in(&cwd, "Cargo.toml", 64).expect("hash Cargo.toml");
+        let full_file_hex = full_file_ref
+            .strip_prefix("sha256:")
+            .expect("sha256 prefix");
+
+        let git_short = Falsifier {
+            condition: "short git".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some(format!("git:{}", &head[..7])),
+        };
+        let git_full = Falsifier {
+            condition: "full git".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some(format!("git:{head}")),
+        };
+        let git_stale = Falsifier {
+            condition: "stale git".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some("git:0000000".to_string()),
+        };
+        let file_short = Falsifier {
+            condition: "short file".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some(format!("file:Cargo.toml@sha256:{}", &full_file_hex[..8])),
+        };
+        let file_full = Falsifier {
+            condition: "full file".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some(format!("file:Cargo.toml@sha256:{full_file_hex}")),
+        };
+        let file_stale = Falsifier {
+            condition: "stale file".to_string(),
+            evidence_kind: None,
+            check_uri: None,
+            status: FalsifierStatus::Active,
+            source_ref: Some("file:Cargo.toml@sha256:ffffffff".to_string()),
+        };
+
+        let all = [
+            &git_short,
+            &git_full,
+            &git_stale,
+            &file_short,
+            &file_full,
+            &file_stale,
+        ];
+        let refs = resolve_live_source_refs_batch(all.into_iter());
+
+        assert_eq!(git_short.effective_status(&refs), FalsifierStatus::Active);
+        assert_eq!(git_full.effective_status(&refs), FalsifierStatus::Active);
+        assert_eq!(
+            git_stale.effective_status(&refs),
+            FalsifierStatus::NeedsRecheck
+        );
+        assert_eq!(file_short.effective_status(&refs), FalsifierStatus::Active);
+        assert_eq!(file_full.effective_status(&refs), FalsifierStatus::Active);
+        assert_eq!(
+            file_stale.effective_status(&refs),
+            FalsifierStatus::NeedsRecheck
+        );
     }
 }

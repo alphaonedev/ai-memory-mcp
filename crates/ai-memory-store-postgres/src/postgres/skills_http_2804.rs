@@ -595,7 +595,7 @@ impl super::PostgresStore {
         let needle = filter
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase);
+            .map(str::to_lowercase);
         let rows = sqlx::query(SQL_PG_SKILL_LIST)
             .bind(namespace)
             .bind(include_retired)
