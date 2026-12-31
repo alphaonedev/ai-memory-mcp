@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import pathlib
@@ -11,8 +12,18 @@ import sys
 import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "pre_compact_anchor.py"
-sys.path.insert(0, str(SCRIPT.parent))
-import pre_compact_anchor  # noqa: E402
+
+
+def _load_pre_compact_anchor():
+    spec = importlib.util.spec_from_file_location("pre_compact_anchor", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+pre_compact_anchor = _load_pre_compact_anchor()
 
 
 class PreCompactAnchorTests(unittest.TestCase):

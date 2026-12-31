@@ -44,22 +44,8 @@ use crate::handlers::{AppState, StorageBackend};
 #[cfg(feature = "sal")]
 #[must_use]
 pub fn postgres_not_implemented(endpoint: &'static str) -> Response {
-    // #934 (Track C, 2026-05-20; comment corrected #3070/#3073, v1.0.0;
-    // corrected again #3064 lane L-PGP family F1, 2026-09-05) — for
-    // `/api/v1/find_paths` callers who hit this fallback, point at the
-    // canonical `/api/v1/kg/find_paths` so the remediation hint is actually
-    // actionable.
-    //
-    // NOTE (#3064 F1): the bare `/find_paths` path NO LONGER reaches this
-    // gate on a postgres-backed daemon — `postgres_endpoint_supported` now
-    // allow-lists it alongside `KG_FIND_PATHS`, because `src/lib.rs` wires
-    // BOTH paths to the same `handlers::kg_find_paths`. The prior revision of
-    // this comment said the opposite and was correct at the time; leaving it
-    // would now be the exact prose-rot class the repo's doc gates block. The
-    // branch is RETAINED rather than deleted: `postgres_not_implemented` is a
-    // general fallback that a future narrowing of the allow-list (or a caller
-    // reaching it by another route) can still hit, and when it does, handing
-    // back the canonical path beats a bare "feature missing" message.
+    // #934 / #3064 F1 — bare `/find_paths` is allow-listed alongside `KG_FIND_PATHS`,
+    // and this fallback still points at the canonical path if ever narrowed.
     let remediation = if endpoint == crate::handlers::routes::FIND_PATHS {
         "POST /api/v1/kg/find_paths instead (same handler; the bare /find_paths path is now an alias on v0.7.0+ binaries). Accepts both `source_id`/`target_id` and `from_id`/`to_id` body fields."
     } else {
@@ -181,13 +167,7 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         | ("POST", crate::handlers::routes::LINKS_RAISE_ATTEST)
         | ("POST", crate::handlers::routes::LINKS_VERIFY)
         | ("POST", crate::handlers::routes::QUOTA_STATUS) => true,
-        // #3064 family F1 — the bare `/api/v1/find_paths` alias. `src/lib.rs`
-        // wires BOTH this path and `routes::KG_FIND_PATHS` to the SAME handler
-        // (`handlers::kg_find_paths`), which already dispatches through the SAL
-        // `MemoryStore::find_paths` on postgres and never `app.db.lock()`. The
-        // alias 501'd purely because it was missing from this allow-list, so a
-        // postgres operator hitting the legacy path got a refusal for a route
-        // that is byte-for-byte the supported one. No new SAL surface.
+        // #3064 family F1 — bare `/api/v1/find_paths` alias wired to `kg_find_paths`.
         ("POST", crate::handlers::routes::FIND_PATHS) => true,
         // Wave-3 continuation — entity registry.
         ("POST", crate::handlers::routes::ENTITIES)
@@ -219,14 +199,7 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("POST", p) if actions_transition_path(p) => true,
         // #1718 — signal send write surface (SAL `signal_send` on postgres).
         ("POST", crate::handlers::routes::SIGNALS) => true,
-        // #2391 — commit-checkpoint resolve write surface. Routes through the
-        // SAL trait on postgres (`checkpoint_resolve`, implemented by
-        // `PostgresStore`), so the gate permits it to reach the handler's
-        // postgres path. The federation fanout sits ABOVE the backend split in
-        // `handlers::resolve_checkpoint`, so a postgres-backed daemon federates
-        // checkpoint resolutions identically to sqlite — the #1552 lesson
-        // (postgres branches silently skipping quorum broadcast) does not
-        // recur here.
+        // #2391 — commit-checkpoint resolve (SAL `checkpoint_resolve` + federation fanout).
         ("POST", p) if checkpoints_resolve_path(p) => true,
         // Wave-3 Continuation 2 — governance write paths (Phase 11).
         ("POST", p) if pending_decide_path(p) => true,
@@ -301,53 +274,14 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         // Never `app.db.lock()`. MCP `signed_at` is `VerifyLinkReport::signed_at`
         // (link `valid_from`).
         ("POST", crate::handlers::routes::MEMORY_VERIFY) => true,
-        // #3064 lane L-PGP family F2 — `POST /api/v1/memory_smart_load`. The
-        // family PICK is pure Rust (`mcp::pick_family_for_intent`) and the
-        // family-tagged READ rides the SAME `app.store.list` +
-        // `Filter::metadata_eq` path `MEMORY_LOAD_FAMILY` (allow-listed above)
-        // already uses on postgres, via the shared
-        // `power_consolidation::load_family_rows_via_store`. Never
-        // `app.db.lock()`.
-        ("POST", crate::handlers::routes::MEMORY_SMART_LOAD) => true,
-        // #3064 lane L-PGP family F3 — `POST /api/v1/memory_calibrate_confidence`
-        // dispatches to `MemoryStore::calibrate_confidence_report`, whose
-        // postgres impl sweeps the pg `confidence_shadow_observations` table
-        // (+ the read-only `LEFT JOIN memories` access-count evidence). Never
-        // `app.db.lock()` — which mattered here more than most: the empty
-        // scratch sqlite ALSO carries that table, so an ungated handler would
-        // have reported a plausible all-zero calibration rather than failing.
-        ("POST", crate::handlers::routes::MEMORY_CALIBRATE_CONFIDENCE) => true,
-        // #3064 lane L-PGP family F5 — `POST /api/v1/memory_atomise`. This
-        // route is STORAGE-FREE on the HTTP surface: the atomisation engine
-        // lives on an `AtomiseToolHandler` the daemon owns only on the MCP
-        // dispatch path, and this handler's call site has always passed
-        // `handler: None`, so every HTTP call terminates in the tier-locked
-        // advisory envelope BEFORE any storage access — identically on both
-        // backends. Refusing it on postgres implied the route works on sqlite,
-        // which it does not. The postgres branch drives the shared
-        // `mcp::atomise_precheck` with `handler_present = false`, which by
-        // construction cannot reach the engine, and fails CLOSED with this
-        // module's own 501 envelope if that ever changes.
-        ("POST", crate::handlers::routes::MEMORY_ATOMISE) => true,
-        // #3064 batch B — inbound `reflects_on` dependents + optional
-        // `lineage_descendants` for `transitive`. Never `app.db.lock()`.
-        ("POST", crate::handlers::routes::MEMORY_DEPENDENTS_OF_INVALIDATED) => true,
-        // #3064 batch C — export a reflection via SAL get +
-        // `list_outbound_reflects_on`. Never `app.db.lock()`.
-        ("POST", crate::handlers::routes::MEMORY_EXPORT_REFLECTION) => true,
-        // #3064 batch D — I4 transcript replay via SAL
-        // `replay_transcript_union` + `fetch_transcript_content`.
-        // Never `app.db.lock()`.
-        ("POST", crate::handlers::routes::MEMORY_REPLAY) => true,
-        // v1.0.0 #2402 — the operator quarantine route-OUT. Both handlers
-        // dispatch through `app.store` on postgres
-        // (`MemoryStore::list_quarantined` / `operator_dequarantine`, both
-        // implemented by `PostgresStore`) and never `app.db.lock()`, so the
-        // BINDING SAFETY INVARIANT holds: a postgres-backed daemon reads and
-        // releases from the postgres corpus, not the empty scratch sqlite. The
-        // release lands its `memory.dequarantined` signed-chain row in the SAME
-        // transaction as the state change on that backend (the #1552
-        // SAL-port-fanout requirement), so pg support here is audited support.
+        // #3064 lane L-PGP F2/F3/F5 + batches B/C/D — SAL-backed MCP parity routes.
+        ("POST", crate::handlers::routes::MEMORY_SMART_LOAD)
+        | ("POST", crate::handlers::routes::MEMORY_CALIBRATE_CONFIDENCE)
+        | ("POST", crate::handlers::routes::MEMORY_ATOMISE)
+        | ("POST", crate::handlers::routes::MEMORY_DEPENDENTS_OF_INVALIDATED)
+        | ("POST", crate::handlers::routes::MEMORY_EXPORT_REFLECTION)
+        | ("POST", crate::handlers::routes::MEMORY_REPLAY) => true,
+        // v1.0.0 #2402 + #10646 (G-13b / G-02) — operator quarantine & record-stop.
         ("GET", crate::handlers::routes::ADMIN_QUARANTINE) => true,
         ("POST", p) if admin_quarantine_release_path(p) => true,
         // #10646 G-13b — atomic subtree decontamination, SAL-backed on postgres.

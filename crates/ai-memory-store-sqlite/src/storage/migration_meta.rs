@@ -555,8 +555,9 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // Additive, idempotent, NoLoss. Postgres twin is `PostgresStore::migrate_v112`.
     meta(112, "CV_B2_B5_B6_STORAGE", true, true, NoLoss, Sqlite),
     // v113 (#10817, #10765, v1.1.0): additive `memories.review_due_at` (+ archive
-    // parity), partial index `idx_memories_review_due_at`, lockstep metadata sync
-    // triggers, and `raw_f32_le` payload_encoding trigger extension.
+    // parity), one-time backfill, partial index `idx_memories_review_due_at`,
+    // and `raw_f32_le` payload_encoding trigger extension (direct write-path sync,
+    // no self-updating SQLite triggers per `#9273`).
     // Additive, idempotent, NoLoss. Postgres twin is `PostgresStore::migrate_v113`.
     meta(113, "REVIEW_DUE_AT", true, true, NoLoss, Sqlite),
 ];

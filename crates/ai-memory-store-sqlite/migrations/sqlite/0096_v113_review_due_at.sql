@@ -3,8 +3,11 @@
 -- v113 (#10817, #10765):
 -- Additive, idempotent storage schema for:
 --   1. `#10817`: `memories.review_due_at TEXT` (added via PRAGMA table_info
---      guard in `cv_b2_b5_b6::migrate_v113`), backfill from `metadata.review_due_at`,
---      partial index `idx_memories_review_due_at`, and lockstep sync triggers.
+--      guard in `cv_b2_b5_b6::migrate_v113`), one-time backfill from
+--      `metadata.review_due_at`, and partial index `idx_memories_review_due_at`.
+--      `review_due_at` is kept in sync directly by the Rust SQLite write paths
+--      (never via `AFTER` triggers rewriting `memories`, which corrupt the
+--      external-content FTS5 index `memories_fts` per `#9273` / `#8341`).
 --   2. `#10765`: extend `memories_v112_validate_insert` / `_update` triggers to
 --      admit the `raw_f32_le` tensor payload encoding alongside `raw_f16_le`..`raw_bit_packed`.
 -- Postgres twin: `migrations/postgres/0069_v113_review_due_at.sql`.
@@ -20,43 +23,10 @@ CREATE INDEX IF NOT EXISTS idx_memories_review_due_at
     ON memories(review_due_at)
     WHERE review_due_at IS NOT NULL;
 
+-- Drop any legacy self-updating v113 triggers (`#9273` / `#8341`: no trigger on
+-- `memories` may `UPDATE memories`, or FTS5 `memories_fts` desyncs with code 267).
 DROP TRIGGER IF EXISTS memories_review_due_at_sync_insert_v113;
-CREATE TRIGGER memories_review_due_at_sync_insert_v113
-AFTER INSERT ON memories
-FOR EACH ROW
-WHEN NEW.review_due_at IS NULL
-  AND json_valid(NEW.metadata)
-  AND json_type(NEW.metadata, '$.review_due_at') = 'text'
-  AND length(trim(json_extract(NEW.metadata, '$.review_due_at'))) > 0
-BEGIN
-    UPDATE memories
-    SET review_due_at = trim(json_extract(NEW.metadata, '$.review_due_at'))
-    WHERE id = NEW.id;
-END;
-
 DROP TRIGGER IF EXISTS memories_review_due_at_sync_update_v113;
-CREATE TRIGGER memories_review_due_at_sync_update_v113
-AFTER UPDATE OF metadata ON memories
-FOR EACH ROW
-WHEN COALESCE(NEW.review_due_at, '') IS NOT COALESCE(
-    CASE
-        WHEN json_valid(NEW.metadata)
-         AND json_type(NEW.metadata, '$.review_due_at') = 'text'
-        THEN NULLIF(trim(json_extract(NEW.metadata, '$.review_due_at')), '')
-        ELSE NULL
-    END,
-    ''
-)
-BEGIN
-    UPDATE memories
-    SET review_due_at = CASE
-        WHEN json_valid(NEW.metadata)
-         AND json_type(NEW.metadata, '$.review_due_at') = 'text'
-        THEN NULLIF(trim(json_extract(NEW.metadata, '$.review_due_at')), '')
-        ELSE NULL
-    END
-    WHERE id = NEW.id;
-END;
 
 -- Extend v112 payload_encoding validation triggers to admit `raw_f32_le`.
 DROP TRIGGER IF EXISTS memories_v112_validate_insert;

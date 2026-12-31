@@ -466,10 +466,11 @@ fn verify_v2_suite_credential_key(
         Err(CredentialError::UnknownSuite(tag))
             if bundle.issuer_has_mldsa87(&signed.credential().issuer_id) =>
         {
+            let issuer_id = signed.credential().issuer_id.as_str();
             tracing::warn!(
                 target: crate::federation::SIGNING_TRACE_TARGET,
                 suite_tag = tag,
-                issuer_id = %signed.credential().issuer_id,
+                issuer_id = %issuer_id,
                 peer_id = %peer_id.unwrap_or(""),
                 "H-6: v2 X-Memory-Cred classical downgrade refused fail-closed for ML-DSA-87 enrolled issuer"
             );

@@ -492,6 +492,7 @@ pub(super) fn update_with_expected_version_gated(
 
         let tags_json = serde_json::to_string(tags)?;
         let metadata_json = serde_json::to_string(metadata)?;
+        let review_due_at_col = extract_review_due_at(metadata);
         let now = crate::models::write_clock::WriteClock::now()?.canonical();
 
         // #228 Commit B — at-rest content encryption on the in-place update
@@ -595,13 +596,13 @@ pub(super) fn update_with_expected_version_gated(
                         )
                     ),
                     source_uri = COALESCE(?11, source_uri), encrypted_envelope=?14, valid_until = COALESCE(?15, valid_until),
-                    authority_origin = ?19, falsifiers = ?20,
+                    authority_origin = ?19, falsifiers = ?20, review_due_at = ?21,
                     embedding = CASE WHEN ?17 OR title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?18 THEN NULL ELSE embedding END,
                     embedding_dim = CASE WHEN ?17 OR title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?18 THEN NULL ELSE embedding_dim END,
                     embedding_space = CASE WHEN ?17 OR title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?18 THEN NULL ELSE embedding_space END,
                     version = MIN(version, 9223372036854775806) + 1
                  WHERE id=?12 AND (?13 IS NULL OR version = ?13) AND version < ?16",
-                params![effective_tier.as_str(), namespace, new_title, update_content_to_store, tags_json, priority, confidence, now, expires_at, metadata_json, source_uri, id, expected_version, update_encrypted_envelope, valid_until, i64::MAX, content_changed, pre_envelope, effective_authority_origin.as_str(), after_falsifiers_json],
+                params![effective_tier.as_str(), namespace, new_title, update_content_to_store, tags_json, priority, confidence, now, expires_at, metadata_json, source_uri, id, expected_version, update_encrypted_envelope, valid_until, i64::MAX, content_changed, pre_envelope, effective_authority_origin.as_str(), after_falsifiers_json, review_due_at_col],
             );
             match update_res {
                 Ok(0) => {

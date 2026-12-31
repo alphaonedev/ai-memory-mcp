@@ -17,6 +17,12 @@ pub const AI_MEMORY_ENV_PREFIX: &str = "AI_MEMORY_";
 /// refusal to a WARN (default off: fail-closed).
 pub const ENV_ALLOW_UNKNOWN_ENV: &str = "AI_MEMORY_ALLOW_UNKNOWN_ENV";
 
+/// Test/CI harness environment prefixes exempt from boot-time unknown-var
+/// refusal (`#8258`), so harness/fault-control names never live as literals
+/// in production binaries (`#7103`, `#6344`) while typos in real config or
+/// security knobs still fail closed.
+const HARNESS_ENV_PREFIXES: &[&str] = &["AI_MEMORY_TEST_", "AI_MEMORY_CI_", "AI_MEMORY_PG_POOL_"];
+
 const ENV_ADMIN_AGENT_IDS: &str = "AI_MEMORY_ADMIN_AGENT_IDS";
 const ENV_KEY_FILE_LAX_PERMS: &str = "AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS";
 const ENV_ALLOW_LOOPBACK_WEBHOOKS: &str = "AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS";
@@ -96,6 +102,7 @@ pub const KNOWN_AI_MEMORY_ENV_VARS: &[&str] = &[
     "AI_MEMORY_DB",
     "AI_MEMORY_DB_MMAP_SIZE",
     "AI_MEMORY_DB_PASSPHRASE",
+    "AI_MEMORY_DB_PASSPHRASE_FILE",
     "AI_MEMORY_DB_PATH",
     "AI_MEMORY_DB_SYNCHRONOUS",
     "AI_MEMORY_DECISION_ABSTAIN_THRESHOLD",
@@ -112,7 +119,6 @@ pub const KNOWN_AI_MEMORY_ENV_VARS: &[&str] = &[
     "AI_MEMORY_EMBED_DIM",
     "AI_MEMORY_EMBED_MODEL",
     "AI_MEMORY_EMBED_OFFLINE",
-    "AI_MEMORY_ENCRYPTION_KEY_DIR",
     "AI_MEMORY_ENCRYPT_AT_REST",
     "AI_MEMORY_ENVELOPE_VERSION",
     "AI_MEMORY_ERASURE_COLD_TIER",
@@ -167,9 +173,9 @@ pub const KNOWN_AI_MEMORY_ENV_VARS: &[&str] = &[
     "AI_MEMORY_HOST",
     "AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY",
     "AI_MEMORY_INFERENCE_EGRESS",
-    "AI_MEMORY_JUDGE_KEY_DIR",
+    crate::governance::audit::JUDGE_KEY_DIR_ENV,
     "AI_MEMORY_JUDGE_PUBKEY",
-    "AI_MEMORY_KEY_DIR",
+    crate::identity::keypair::KEY_DIR_ENV,
     "AI_MEMORY_L4_HOST_PUBKEY_ALLOWLIST",
     "AI_MEMORY_LINEAGE_DAG",
     ENV_LLM_API_KEY,
@@ -205,13 +211,6 @@ pub const KNOWN_AI_MEMORY_ENV_VARS: &[&str] = &[
     "AI_MEMORY_PG_ACQUIRE_TIMEOUT_SECS",
     "AI_MEMORY_PG_AT_REST_ATTESTED",
     "AI_MEMORY_PG_HEAL_FOREIGN_SPACE",
-    "AI_MEMORY_PG_POOL_MAX",
-    "AI_MEMORY_PG_POOL_MIN",
-    "AI_MEMORY_PG_POOL_PREFIX",
-    "AI_MEMORY_PG_POOL_PRE_RESET",
-    "AI_MEMORY_PG_POOL_RUN_ID",
-    "AI_MEMORY_PG_POOL_SLOTS",
-    "AI_MEMORY_PG_POOL_TEMPLATE",
     "AI_MEMORY_PORT",
     "AI_MEMORY_POST_SHIP_CONVERGE_BIN",
     "AI_MEMORY_PRECOMPUTE_FAMILY_EMBEDDINGS",
@@ -220,7 +219,7 @@ pub const KNOWN_AI_MEMORY_ENV_VARS: &[&str] = &[
     "AI_MEMORY_QUERY_EMBED_CACHE_ENTRIES",
     "AI_MEMORY_RECALL_EMBED_BUDGET_MS",
     "AI_MEMORY_RECALL_TOUCH_SYNC",
-    "AI_MEMORY_RECORDER_KEY_DIR",
+    crate::governance::audit::RECORDER_KEY_DIR_ENV,
     "AI_MEMORY_RECORDER_PUBKEY",
     "AI_MEMORY_RECOVERY_GUARDIAN_PUBKEYS",
     "AI_MEMORY_RECOVERY_THRESHOLD",
@@ -263,7 +262,7 @@ pub const KNOWN_AI_MEMORY_ENV_VARS: &[&str] = &[
     "AI_MEMORY_SOVEREIGN_ORIGIN_DOMAIN",
     "AI_MEMORY_SOVEREIGN_PEER_TARGETS",
     "AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL",
-    "AI_MEMORY_STOPPER_KEY_DIR",
+    crate::governance::audit::STOPPER_KEY_DIR_ENV,
     "AI_MEMORY_STOPPER_PUBKEY",
     "AI_MEMORY_STORE_URL",
     "AI_MEMORY_STORE_URL_FILE",
@@ -283,33 +282,6 @@ pub const KNOWN_AI_MEMORY_ENV_VARS: &[&str] = &[
     "AI_MEMORY_SYSTEM_PROMPT_DIR",
     "AI_MEMORY_T0_ORCHESTRATOR_BIN",
     "AI_MEMORY_TAXONOMY_LEGACY_PG",
-    "AI_MEMORY_TEST_3152_CHILD_DB",
-    "AI_MEMORY_TEST_3152_CHILD_ID",
-    "AI_MEMORY_TEST_3152_CHILD_MARKER",
-    "AI_MEMORY_TEST_3152_CHILD_ROLE",
-    "AI_MEMORY_TEST_3550_CHILD_DB",
-    "AI_MEMORY_TEST_3550_CHILD_MARKER",
-    "AI_MEMORY_TEST_3550_CHILD_ROLE",
-    "AI_MEMORY_TEST_3550_CHILD_SNAPSHOT",
-    "AI_MEMORY_TEST_3550_CHILD_STEP",
-    "AI_MEMORY_TEST_ABORT_AFTER_COMMIT",
-    "AI_MEMORY_TEST_ACK_BARRIER_DEADLINE_MS",
-    "AI_MEMORY_TEST_AGE_URL",
-    "AI_MEMORY_TEST_CLOCK_OFFSET_SECS",
-    "AI_MEMORY_TEST_FAIL_BEFORE_SIGNED_COMMIT",
-    "AI_MEMORY_TEST_FAIL_STOP_SIGNAL_INSTALL",
-    "AI_MEMORY_TEST_FORCE_SPAWN_EAGAIN",
-    "AI_MEMORY_TEST_FORENSIC_WRITER_DELAY_MS",
-    "AI_MEMORY_TEST_FORENSIC_WRITER_HOLD_DIR",
-    "AI_MEMORY_TEST_HOLD_IN_FLIGHT",
-    "AI_MEMORY_TEST_IN_FLIGHT_BUDGET_MS",
-    "AI_MEMORY_TEST_KEY_GUARD",
-    "AI_MEMORY_TEST_PG_QUOTA_TABLESPACE",
-    "AI_MEMORY_TEST_PG_URL",
-    "AI_MEMORY_TEST_POSTGRES_URL",
-    "AI_MEMORY_TEST_RECALL_COST_10144_CHILD",
-    "AI_MEMORY_TEST_TIMING_BUDGET_MULT",
-    "AI_MEMORY_TEST_WITNESS_GUARD",
     "AI_MEMORY_TIER",
     "AI_MEMORY_TLS_PROFILE",
     "AI_MEMORY_TOOLS_VERBOSE",
@@ -335,7 +307,7 @@ pub const KNOWN_AI_MEMORY_ENV_VARS: &[&str] = &[
     "AI_MEMORY_WAKE_SEQ",
     "AI_MEMORY_WEBHOOK_DISPATCH_CONCURRENCY",
     "AI_MEMORY_WITNESS_BEARER_TOKEN",
-    "AI_MEMORY_WITNESS_KEY_DIR",
+    crate::governance::audit::WITNESS_KEY_DIR_ENV,
     "AI_MEMORY_WITNESS_MLDSA87_PUBKEY",
     "AI_MEMORY_WITNESS_PUBKEY",
     "AI_MEMORY_WORKSPACE_ROOT",
@@ -357,6 +329,12 @@ pub fn find_unknown_ai_memory_env_vars(snapshot: &EnvSnapshot) -> Vec<UnknownEnv
     let mut findings = Vec::new();
     for key in snapshot.keys() {
         if !key.starts_with(AI_MEMORY_ENV_PREFIX) {
+            continue;
+        }
+        if HARNESS_ENV_PREFIXES
+            .iter()
+            .any(|prefix| key.starts_with(prefix))
+        {
             continue;
         }
         if KNOWN_AI_MEMORY_ENV_VARS.binary_search(&key).is_ok() {
@@ -486,5 +464,22 @@ mod tests {
         let findings = check_unknown_ai_memory_env_vars(&snap).expect("escape hatch allows");
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].name, "AI_MEMORY_REQUIRE_AGENT_ATTESTATON");
+    }
+
+    #[test]
+    fn harness_prefixes_are_exempt_while_real_typos_refuse_boot() {
+        let snap = EnvSnapshot::from_pairs([
+            ("AI_MEMORY_TEST_PG_ISOLATE", "1"),
+            ("AI_MEMORY_CI_PG_CONFIG", "/ci/pg.toml"),
+            ("AI_MEMORY_PG_POOL_PREFIX", "pool_"),
+            ("AI_MEMORY_DB_PASSPHRASE_FILE", "/secure/pass"),
+        ]);
+        assert!(
+            find_unknown_ai_memory_env_vars(&snap).is_empty(),
+            "test/CI/pool prefixes and DB_PASSPHRASE_FILE must not fail boot"
+        );
+        let typo = EnvSnapshot::from_pairs([("AI_MEMORY_TYPO_BOGUS_9999", "1")]);
+        let err = check_unknown_ai_memory_env_vars(&typo).expect_err("typo must fail closed");
+        assert!(err.contains("AI_MEMORY_TYPO_BOGUS_9999"), "{err}");
     }
 }

@@ -95,9 +95,14 @@ pub(super) fn append_sqlite_embedding_dim_facts_8259(
             facts.push((FACT_EMBEDDING_DIMENSION_STORED.into(), "unknown".into()));
             facts.push((FACT_EMBEDDINGS_AT_RISK.into(), "unknown".into()));
             facts.push((FACT_EMBEDDING_DIMENSION_MISMATCH.into(), "unknown".into()));
-            *severity = Severity::Critical;
-            let msg = format!("embedding_dimension_mismatch probe failed on SQLite: {e}");
-            append_note(note, &msg);
+            let err_text = e.to_string();
+            let missing_schema = err_text.contains(field_names::SQLITE_NO_SUCH_TABLE)
+                || err_text.contains("no such column");
+            if !missing_schema {
+                *severity = Severity::Critical;
+                let msg = format!("embedding_dimension_mismatch probe failed on SQLite: {e}");
+                append_note(note, &msg);
+            }
         }
         Ok(None) => {
             facts.push((FACT_EMBEDDING_DIMENSION_STORED.into(), "none".into()));

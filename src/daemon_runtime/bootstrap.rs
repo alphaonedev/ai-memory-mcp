@@ -155,6 +155,7 @@ pub(super) struct ServeBootstrapParams<'a> {
 /// Phase-1 state handed back to `bootstrap_serve` before governance hooks install.
 pub(super) struct SqliteBootContext {
     pub(super) peer_set: federation::shared_source::ServePeerSet,
+    pub(super) explicit_api_key: Option<String>,
     pub(super) normalized_api_key: Option<String>,
     pub(super) tls_material: TlsMaterial,
     pub(super) resolved_ttl: crate::config::ResolvedTtl,
@@ -271,8 +272,9 @@ pub(super) fn preflight_and_open_sqlite(
     #[cfg(not(feature = "sal"))]
     refuse_postgres_store_url_without_feature(None)?;
 
-    let mut normalized_api_key: Option<String> =
+    let explicit_api_key: Option<String> =
         crate::handlers::transport::boot_shared_key(app_config.api_key.as_deref());
+    let mut normalized_api_key: Option<String> = explicit_api_key.clone();
     // #2046 (v1.1.0) — API-key auth defaults ON (`require_strict_auth == true`),
     // backed on loopback by automatic `<key_dir>/loopback-api-key` adoption
     // after TLS material resolution below. Non-loopback binds with no explicit
@@ -597,6 +599,7 @@ pub(super) fn preflight_and_open_sqlite(
 
     Ok(SqliteBootContext {
         peer_set,
+        explicit_api_key,
         normalized_api_key,
         tls_material,
         resolved_ttl,
@@ -722,10 +725,11 @@ pub(super) async fn init_embedder_llm_and_federation(
         federation::identity::resolve_federation_identity(params.federation_identity),
         // v0.7.0 fold-A2A1.4 (#702) + #9382 + B6-H2 — thread ONLY the
         // normalized explicitly configured `[api] api_key` (blank/whitespace
-        // collapsed to `None`), NEVER `sq.normalized_api_key` (which may hold
+        // collapsed to `None`, computed once in preflight so `#9354` emits
+        // at most one boot WARN), NEVER `sq.normalized_api_key` (which may hold
         // the host-local `#2046` `<key_dir>/loopback-api-key` bootstrap key
         // that must never leak to outbound remote federation peers).
-        crate::handlers::transport::boot_shared_key(app_config.api_key.as_deref()),
+        sq.explicit_api_key.clone(),
     )
     .context("federation config")?;
     // #9996 — peers are deny-scoped unless AI_MEMORY_FED_PEER_OUTBOUND_SCOPE

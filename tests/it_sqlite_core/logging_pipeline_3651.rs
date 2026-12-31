@@ -377,7 +377,7 @@ fn a_trail_of_only_garbage_refuses_boot_4190() {
     // process re-started the chain at genesis inside a non-empty file.
     let home = sandbox();
     let dir = home.path().join("audit");
-    std::fs::create_dir_all(&dir).expect("create audit dir");
+    ai_memory::log_paths::ensure_dir_secure(&dir).expect("create audit dir");
     std::fs::write(trail_file(&dir), b"not an audit event\n").expect("write garbage");
     assert_damaged_trail_refused(home.path(), &dir);
 }

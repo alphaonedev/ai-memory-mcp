@@ -366,8 +366,6 @@ pub(crate) fn open_dir_readonly(dir: &Path) -> std::io::Result<std::fs::File> {
 /// if staging, writing, syncing, or renaming fails.
 pub fn write_file_replacing_nofollow(dest: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
     if let Ok(meta) = std::fs::symlink_metadata(dest)
         && meta.file_type().is_symlink()
@@ -387,13 +385,10 @@ pub fn write_file_replacing_nofollow(dest: &Path, data: &[u8]) -> std::io::Resul
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("export");
+    let pid = std::process::id();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let stage = parent.join(format!(
-        ".{leaf}.stage.{stamp}.{}",
-        STAGE_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -402,7 +397,24 @@ pub fn write_file_replacing_nofollow(dest: &Path, data: &[u8]) -> std::io::Resul
         opts.mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    let mut file = opts.open(&stage)?;
+    let mut created: Option<(PathBuf, std::fs::File)> = None;
+    for attempt in 0u32..64 {
+        let candidate = parent.join(format!(".{leaf}.stage.{pid}.{stamp}.{attempt}"));
+        match opts.open(&candidate) {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let (stage, mut file) = created.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("exhausted unique stage names beside {}", dest.display()),
+        )
+    })?;
     let write_res = file.write_all(data).and_then(|()| file.sync_all());
     drop(file);
     if let Err(e) = write_res {
@@ -450,7 +462,14 @@ pub fn enforce_not_world_writable(rd: &ResolvedDir) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let md = match std::fs::symlink_metadata(&rd.path) {
             Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(());
+            }
             Err(e) => {
                 return Err(e).with_context(|| {
                     format!(
@@ -470,11 +489,12 @@ pub fn enforce_not_world_writable(rd: &ResolvedDir) -> Result<()> {
             ));
         }
         if !md.file_type().is_dir() {
-            return Err(anyhow!(
-                "log directory {} is not a directory; refusing. Resolved via: {}.",
-                rd.path.display(),
-                rd.source.as_str()
-            ));
+            // Non-symlink regular files (explicit `[audit] path = ".../audit.log"`
+            // or a blocker file where a directory is expected) pass through so
+            // `resolve_log_dir` / `resolve_audit_path` do not silently fall back
+            // to `platform_default`; directory consumers (`ensure_dir_secure`,
+            // forensic sink) fail closed on the configured path directly.
+            return Ok(());
         }
         let mode = md.permissions().mode();
         if mode & 0o002 != 0 {
@@ -530,7 +550,11 @@ pub fn ensure_dir_secure(dir: &Path) -> Result<()> {
             }
             return Ok(());
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) => {}
         Err(e) => {
             return Err(e).with_context(|| format!("inspecting log directory {}", dir.display()));
         }

@@ -366,7 +366,7 @@ pub(super) fn apply_v112(conn: &Connection) -> Result<()> {
 }
 
 pub(super) fn apply_v113(conn: &Connection) -> Result<()> {
-    // v113 (#10817, #10765): memories.review_due_at column/index/triggers + raw_f32_le validation.
+    // v113 (#10817, #10765): memories.review_due_at column/backfill/index + raw_f32_le validation.
     crate::storage::cv_b2_b5_b6::migrate_v113(conn)?;
     Ok(())
 }

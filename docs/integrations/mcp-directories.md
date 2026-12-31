@@ -37,3 +37,30 @@ This page is the single source of truth for external directory, package-registry
 | **crates.io / PyPI / npm / Homebrew / GHCR** | `.github/workflows/release.yml` + `publish-sdks*.yml` | Automated & Sigstore-attested on operator-cut `v1.1.0` tag. |
 | **Fedora / EPEL COPR** | `alpha-one-ai/ai-memory` on `copr.fedorainfracloud.org` | Operator updates project description at `v1.1.0` tag using the canonical blurb above (replacing any pre-GA `MIT` / `17 MCP tools` / `97.8%` text). |
 | **`mcp.so` (and downstream scrapers)** | External web UI (Cloudflare-gated, GitHub OAuth) | Repo metadata is 100% clean. External edit form is currently blocked upstream by `mcp.so`'s own missing-`tagline`-input validation bug (`code: -1, fieldErrors.tagline: expected <=220 characters`, `#10740`). Re-test via Claim/Edit after upstream fixes the form, applying the 144-char tagline and full blurb above. |
+
+---
+
+## 3. Canonical Registry Manifest Snippet (`server.json` & `glama.json`)
+
+```json
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.alphaonedev/ai-memory",
+  "description": "Persistent memory for any AI — zero token cost until recall",
+  "version": "1.1.0",
+  "repository": {
+    "url": "https://github.com/alphaonedev/ai-memory-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/alphaonedev/ai-memory:1.1.0",
+      "runtimeHint": "docker",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
+```

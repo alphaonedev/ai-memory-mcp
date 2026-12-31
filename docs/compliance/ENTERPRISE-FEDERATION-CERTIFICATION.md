@@ -3002,3 +3002,7 @@ ruling, ratified under adversarial review.
 - path: crates/ai-memory-http/src/federation_signing_check/push_memories.rs
 - path: crates/ai-memory-http/src/federation_signing_check/verify.rs
 - path: crates/ai-memory-http/src/federation_sync_since.rs
+
+### Amendment 2026-12-31
+
+- path: crates/ai-memory-http/src/federation_signing_check.rs

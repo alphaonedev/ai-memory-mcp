@@ -925,8 +925,8 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             rungs_v90_v109::apply_v112(conn)?;
         }
         if version < CURRENT_SCHEMA_VERSION {
-            // v113 (#10817, #10765): additive memories.review_due_at column + partial
-            // index + sync triggers + raw_f32_le payload_encoding trigger update.
+            // v113 (#10817, #10765): additive memories.review_due_at column + one-time
+            // backfill + partial index + raw_f32_le payload_encoding trigger update.
             rungs_v90_v109::apply_v113(conn)?;
         }
 

@@ -374,7 +374,7 @@ fn hash_safe_relative_file(rel_path: &str, hex_len: usize) -> Option<String> {
     }
     // M-1: open with O_NOFOLLOW | O_NONBLOCK and fstat() on the opened fd to
     // eliminate TOCTOU and block FIFOs/devices/symlinks atomically.
-    let mut opts = std::fs::OpenOptions::new();
+    let mut opts = std::fs::File::options();
     opts.read(true);
     #[cfg(unix)]
     {

@@ -500,6 +500,13 @@ const DERIVED_OR_INTERNAL_COLUMNS: &[(&str, &str)] = &[
         "v1.1.0 #10806 local verifier model-family bookkeeping column; not a \
          `Memory` struct field.",
     ),
+    (
+        "review_due_at",
+        "v1.1.0 #10817 denormalised parked-note review index column whose \
+         DURABLE carrier is `metadata` (`models::review_due::META_REVIEW_DUE_AT`), \
+         which IS projected — so it federates via metadata and is re-derived at \
+         write time on the receiver.",
+    ),
 ];
 
 /// #2384 STRUCTURAL drift blocker. The catch-up SEND path names its columns

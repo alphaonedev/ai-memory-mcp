@@ -148,7 +148,7 @@ except (Exception, SystemExit) as exc:
 
 DEFAULT_EXPECTED_TOOLS = 107
 CHOPPED_DESC_CEILING = 32
-DEFAULT_PROTOCOL_VERSION = "2025-03-26"
+DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 FORBIDDEN_TMP_PREFIXES: tuple[str, ...] = (
     "/tmp",
@@ -373,8 +373,8 @@ class _McpStdioClient:
         if self._proc.stdin is not None:
             try:
                 self._proc.stdin.close()
-            except OSError:
-                pass
+            except OSError as exc:
+                wa.err(f"mcp_sandbox_sweep: child stdin close error: {exc}")
         try:
             self._proc.wait(timeout=5.0)
         except subprocess.TimeoutExpired:
@@ -388,8 +388,8 @@ class _McpStdioClient:
             if stream is not None:
                 try:
                     stream.close()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    wa.err(f"mcp_sandbox_sweep: child stream close error: {exc}")
 
 
 def run_sweep(

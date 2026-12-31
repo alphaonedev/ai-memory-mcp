@@ -76,7 +76,7 @@ for raw in sys.stdin:
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {{
-                "protocolVersion": "2025-03-26",
+                "protocolVersion": "2024-11-05",
                 "capabilities": {{"tools": {{}}}},
                 "serverInfo": {{"name": "ai-memory-mock", "version": "1.1.0"}},
             }},

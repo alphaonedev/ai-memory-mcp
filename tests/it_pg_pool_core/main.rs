@@ -360,6 +360,13 @@ mod url_allowlist_render_3667;
     clippy::too_many_lines
 )]
 mod v110_cov_pg_and_http;
+#[allow(
+    clippy::await_holding_lock,
+    clippy::doc_markdown,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines
+)]
+mod v110_p0_6_7_tests;
 mod v110_wave1a_continuity_core;
 #[allow(
     clippy::needless_update,

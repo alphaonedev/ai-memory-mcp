@@ -64,6 +64,10 @@ pub use crate::models::mcp_names::{
 /// Kept in L5 (`mcp`) because it aliases L3 `crate::corroboration`.
 pub const MODEL_FAMILY: &str = crate::corroboration::MODEL_FAMILY_METADATA_KEY;
 
+/// v1.1.0 (`#10817`) — optional RFC 3339 cutoff filter on `memory_list`
+/// returning rows with `review_due_at <= review_due_before`.
+pub const REVIEW_DUE_BEFORE: &str = "review_due_before";
+
 /// Every canonical MCP tool-call parameter name, surfaced as a single
 /// allowlist slice for the parity test in
 /// `tests/mcp_param_names_invariant.rs` to assert that every
@@ -178,6 +182,7 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     RESOLVED_BY,
     RESOURCE_PATH,
     RESTORE_ANCHOR_ID,
+    REVIEW_DUE_BEFORE,
     ROUTINE_ID,
     RUN_ID,
     SCOPE,
@@ -272,9 +277,11 @@ mod tests {
         //   `memory_session_start`) for lossless chat-compaction snapshot anchors.
         // v1.1.0 #10816 (2026-12-30) — 143 -> 146: LOSER_ID, MODE, WINNER_ID
         //   for `memory_resolve` atomic supersede/demote/archive.
+        // v1.1.0 #10817 (2026-12-31) — 146 -> 147: REVIEW_DUE_BEFORE for
+        //   `memory_list` review-due filter.
         assert_eq!(
             ALL_PARAM_NAMES.len(),
-            146,
+            147,
             "MCP param-name SSOT census drifted from v0.7.0 baseline"
         );
     }

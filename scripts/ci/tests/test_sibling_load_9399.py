@@ -1026,6 +1026,8 @@ CENSUS_ALLOWLIST = {
     'evidence/mcp-tools-state.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'evidence/prep.py': (('__import__(non-constant)', 'spec_from_file_location'), REASON_LEFT_TO_9857),
     'evidence/run_cert.py': (('__import__(non-constant)',), REASON_POSIX_REEXEC),
+    'harness/pre_compact_anchor.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
+    'harness/test_pre_compact_anchor.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'regen-cloud-init-token-allow.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'release/sync_release_docs.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'render-a2a-integration.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),

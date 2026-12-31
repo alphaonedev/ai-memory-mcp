@@ -1356,6 +1356,7 @@ mod tests {
         ("quota-status", false),
         ("features", false),
         ("witness", false),
+        ("re-seal", false),
     ];
 
     /// Verbs that exist only behind the `sal` feature.

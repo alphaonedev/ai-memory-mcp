@@ -419,14 +419,23 @@ pub(super) async fn fanout_and_assemble_create_response(
         );
         let mut peer_buf = Vec::new();
         let borrowed_e1 = owned_e1.as_ref().map(|o| o.borrow_into(&mut peer_buf));
-        match crate::federation::broadcast_store_quorum_with_sovereign_context(
-            fed,
-            &mem_echo,
-            shipped.as_ref(),
-            borrowed_e1.as_ref(),
-        )
-        .await
-        {
+        let broadcast_res = if let Some(ctx) = borrowed_e1.as_ref() {
+            crate::federation::broadcast_store_quorum_with_sovereign_context(
+                fed,
+                &mem_echo,
+                shipped.as_ref(),
+                Some(ctx),
+            )
+            .await
+        } else {
+            crate::federation::broadcast_store_quorum_with_embedding(
+                fed,
+                &mem_echo,
+                shipped.as_ref(),
+            )
+            .await
+        };
+        match broadcast_res {
             Ok(tracker) => match crate::federation::finalise_quorum(&tracker) {
                 Ok(got) => {
                     response[crate::write_receipt::QUORUM_ACKS_FIELD] = json!(got);

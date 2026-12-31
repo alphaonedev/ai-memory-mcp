@@ -81,6 +81,7 @@ pub(super) fn insert_inner_with_audit(
     // local `restore_archived*`; never accept a caller-supplied value on insert.
     crate::models::crdt_merge::strip_caller_local_restored_at(&mut stamped_metadata);
     let metadata_json = serde_json::to_string(&stamped_metadata)?;
+    let review_due_at_col = extract_review_due_at(&stamped_metadata);
     // v0.7.0 Form 4 — encode citations/source_span to JSON for the
     // schema v38 TEXT columns. citations always lands as a JSON array
     // (default `[]` when caller supplied nothing); source_span lands as
@@ -403,6 +404,7 @@ pub(super) fn insert_inner_with_audit(
                 valid_until_canon,
                 mem.authority_origin.as_str(),
                 falsifiers_json,
+                review_due_at_col,
             ],
         )? {
             Some(id) => id,

@@ -459,16 +459,16 @@ MAP=(
   # `if !seen_families.insert(family)` guard lets multiple pubkeys sharing one
   # canonical model family inflate `effective_count` past 1, turning the M-13
   # Sybil-collapse test RED.
-  "m13_anti_echo_same_family_collapse|subst|if !seen_families.insert(family) {>>>if false && !seen_families.insert(family) { // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-core/src/models/verifier_kind.rs|v110_p0_6_7_tests|m13_anti_echo_quorum_collapses_same_family_sybil_claims"
+  "m13_anti_echo_same_family_collapse|subst|if !seen_families.insert(family) {>>>if false && !seen_families.insert(family) { // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-core/src/models/verifier_kind.rs|it_pg_pool_core|v110_p0_6_7_tests::m13_anti_echo_quorum_collapses_same_family_sybil_claims"
   # v1.1.0 M-14 (#10765, CV-B5) — single shared `sovereign_export_allowed`
   # chokepoint blocking LOCAL-ONLY and cross-org export without verified D11.
   # Short-circuiting to always-permit turns the M-14 sovereign-egress test RED.
-  "m14_sovereign_export_allowed|subst|if target.channel == ExportChannel::E1Sync && target.shadow_mode {>>>if true { // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-security/src/sovereign_export.rs|v110_p0_6_7_tests|m14_sovereign_export_blocks_local_only_and_cross_org_without_d11"
+  "m14_sovereign_export_allowed|subst|if target.channel == ExportChannel::E1Sync && target.shadow_mode {>>>if true { // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-security/src/sovereign_export.rs|it_pg_pool_core|v110_p0_6_7_tests::m14_sovereign_export_blocks_local_only_and_cross_org_without_d11"
   # v1.1.0 M-15 (#10765, #10806, CV-B6) — constitutional `operator_signed`
   # protection lock in `evaluate_skill_rollback`. Neutralizing the
   # `if target.operator_signed` guard permits automatic rollback of an
   # operator-signed skill, turning the M-15 constitutional-lock test RED.
-  "m15_operator_signed_skill_lock|subst|if target.operator_signed {>>>if false && target.operator_signed { // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-sal/src/sal_v110.rs|v110_p0_6_7_tests|m15_operator_signed_skill_refuses_automatic_rollback"
+  "m15_operator_signed_skill_lock|subst|if target.operator_signed {>>>if false && target.operator_signed { // CERT-REMOVAL-PROOF-MUTATION|crates/ai-memory-sal/src/sal_v110.rs|it_pg_pool_core|v110_p0_6_7_tests::m15_operator_signed_skill_refuses_automatic_rollback"
 )
 
 # Apply MUTATION to function CTL in TARGET, per SHAPE.

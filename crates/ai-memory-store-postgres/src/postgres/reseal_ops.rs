@@ -43,9 +43,9 @@ impl PostgresStore {
     /// record-stop gating, and in-tx `#10040` row re-attestation (`H-7`).
     ///
     /// # Errors
-    /// Fails closed on active record-stop (when `!dry_run`), active
-    /// `row_attestations` without an armed signer (when `!dry_run`), callback
-    /// errors, or database errors (rolling back the transaction).
+    /// Fails closed on active record-stop, active `row_attestations` without an
+    /// armed signer (when `!dry_run`), callback errors, or database errors
+    /// (rolling back the transaction).
     pub async fn reseal_encrypted_envelopes<F>(
         &self,
         agent_filter: Option<&str>,
@@ -55,10 +55,10 @@ impl PostgresStore {
     where
         F: FnMut(&str, &str, &str, &[u8]) -> Result<PgReSealAction, String>,
     {
+        self.gate_record_stop().await?;
         let pg_ra_rt = if dry_run {
             None
         } else {
-            self.gate_record_stop().await?;
             let rt = self.row_attest_runtime();
             if rt.is_none() && self.is_row_attest_active().await? {
                 return Err(StoreError::IntegrityFailed {

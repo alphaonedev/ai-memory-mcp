@@ -1153,6 +1153,7 @@ SIBLING_SCRIPTS = {
     "scripts/ci/check_a2a_proto_drift.py": (),  # #10813 A2A proto drift & supply-chain guard
     "scripts/ci/regen_a2a_proto.py": (),  # #10813 offline A2A proto regen tool
     "scripts/bench/a2a_push_latency.py": (),  # #10813 A2A push-plane latency benchmark
+    "scripts/harness/pre_compact_anchor.py": (),  # #10842 PreCompact harness anchor hook
     "scripts/ci/prune_runner_artifacts.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/sccache_env.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/suite_budget.py": (),  # #9229 suite margin gate
@@ -1440,9 +1441,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 45 sibling scripts (+ generate_cbom/check_tls_posture/mcp_sandbox_sweep): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 45 sibling scripts (+ generate_cbom/check_tls_posture/mcp_sandbox_sweep/pre_compact_anchor): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 48)
+        self.assertEqual(len(scripts), 49)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1623,6 +1624,8 @@ NON_GATE_LOAD_EXIT_CODES = {
     "scripts/render-a2a-integration.py": 3,
     # 0 ok, 1 budget exceeded, 2 CLI/key-file refusal (#10813), 3 shared-module load refusal (#9365)
     "scripts/bench/a2a_push_latency.py": 3,
+    # 0 ok, 2 invalid args/stdin (#10842), 3 shared-module load refusal (#9365)
+    "scripts/harness/pre_compact_anchor.py": 3,
 }
 # The 3 scripts that load the shared module through the #9399 sibling loader (one checked loader per file): a failed
 # load of any kind ends the process with the same exit code as before and ONE fixed line on stderr, nothing on stdout
@@ -1809,7 +1812,7 @@ class SiblingLoadFailsClosed(unittest.TestCase):
     def test_failed_load_of_any_kind_fails_each_sibling_closed_9365(self):
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 25)
+        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 26)
         for rel in NON_GATE_LOAD_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
                 for label, flags in PYTHON_FLAG_SETS:
@@ -2528,7 +2531,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 69  # 67 prior + check_tls_posture (#10521) + mcp_sandbox_sweep (#10845)
+STREAM_SCRIPT_COUNT = 70  # 67 prior + check_tls_posture (#10521) + mcp_sandbox_sweep (#10845) + pre_compact_anchor (#10842)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).

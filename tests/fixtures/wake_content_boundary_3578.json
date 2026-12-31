@@ -39,7 +39,7 @@
     "path": "crates/ai-memory-engine/src/wake_hub/frame/payloads.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "e5832e46ef1fc7603c18f1adf3470d8971262e8faeac1ef53c28c292985e6c8d"
+    "sha256": "d6a49b54afed7bd650c3372c81e5cfc53698f441cefe9777a07f29b52229f6de"
   },
   {
     "path": "crates/ai-memory-engine/src/wake_hub/frame/wire.rs",
@@ -111,7 +111,7 @@
     "path": "crates/ai-memory-engine/src/wake_hub/startup.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "d2a524f6d22d922076ec7518e119c074d4ee51c81da6c4b3fbc3122f54468b06"
+    "sha256": "4ac22f4238eb0a9892f411c2537defe5e079d16b9af26cbfe115cf7a87cf5ea9"
   },
   {
     "path": "crates/ai-memory-engine/src/wake_client/bundle.rs",
@@ -141,13 +141,13 @@
     "path": "crates/ai-memory-engine/src/wake_client/session.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
-    "sha256": "5b900f97b991a64a3c5edba4f7031de9ed990717b38633f35d2a490214162a3a"
+    "sha256": "aa6e95e50d26f360e81bdeaa52f17ffcc1803fad647d3944a95a1c0b0ccce4d3"
   },
   {
     "path": "crates/ai-memory-engine/src/wake_client/session/session_tests.rs",
     "role": "Unit tests split verbatim from crates/ai-memory-engine/src/wake_client/session.rs (#3578/#3641/#3470); cfg(test)-only, no production code.",
     "mode": "rust-production-tokens",
-    "sha256": "8f6f96f681bc7e43867726743971d324f60abfaa5f2ffed59272f14024cf7b83"
+    "sha256": "fb6dd5536624e4ff8f3d016b7251cf18517164ca3162de3542931a7fd220bccb"
   },
   {
     "path": "crates/ai-memory-engine/src/wake_sink/boot.rs",
@@ -177,13 +177,13 @@
     "path": "crates/ai-memory-engine/src/wake_sink/uds.rs",
     "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
     "mode": "rust-production-tokens",
-    "sha256": "aab56d0dff32a1b778dd1be22c6a0a7fcacf6df6aff6dc185b65135841b118f6"
+    "sha256": "381ee1896b0b2c8fd8fdc76c3653acdb17bcd0739731d5bf95b22468d5ac913a"
   },
   {
     "path": "src/cli/wake_listen.rs",
     "role": "Operator-resolved caller catch_up_read -> handle_inbox; refuses a Postgres store before opening the local sidecar (#3730, control-plane guard ahead of the content path); metadata rendering; operator --exec via audited_tokio_command; #8779 stdout/stderr are unlocked handles that lock per write (no held stdio lock), bytes and content path unchanged.",
     "mode": "rust-production-tokens",
-    "sha256": "bacdf4dc5c77e10371ccf8ad8ca4df1ec003c99cb7e7353552a1a838c57f8b51"
+    "sha256": "6fa97eb38e4921af0659cf7ad4f3b3c0b099773be1d312111976c59d8b58ada5"
   },
   {
     "path": "crates/ai-memory-engine/src/inbox_wake.rs",

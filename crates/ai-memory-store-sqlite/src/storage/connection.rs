@@ -944,36 +944,17 @@ fn open_existing_guarded(path: &Path, access: ExistingAccess) -> Result<Connecti
             crate::url_display::db_path_display(path)
         ),
     }
-    // #7068 — guard against FIFO / special-file hang in read-only opens:
-    // open with O_RDONLY | O_NONBLOCK (returns immediately on a reader-only
-    // FIFO without blocking for a writer) and verify via fstat() on the opened
-    // fd that the target is a regular file before handing the path to SQLite.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let probe = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "cannot open {} with O_NONBLOCK: {e}",
-                    crate::url_display::db_path_display(path)
-                )
-            })?;
-        let meta = probe.metadata().map_err(|e| {
+    // #7068 / #8950 — guard against FIFO / special-file hang and final-component
+    // symlinks in read-only/unmigrated opens by routing through the shared
+    // `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` + `fstat()` regular-file probe.
+    let _probe = ai_memory_security::models::fs_durability::open_regular_nofollow(path).map_err(
+        |e| {
             anyhow::anyhow!(
-                "cannot fstat {}: {e}",
+                "refusing to open non-regular database path {} (FIFO, socket, device, symlink, or directory): {e}",
                 crate::url_display::db_path_display(path)
             )
-        })?;
-        if !meta.file_type().is_file() {
-            anyhow::bail!(
-                "refusing to open non-regular database path {} (FIFO, socket, device, or directory)",
-                crate::url_display::db_path_display(path)
-            );
-        }
-    }
+        },
+    )?;
     let conn = match access {
         ExistingAccess::ReadOnly => open_read_only(path)?,
         ExistingAccess::Append => {

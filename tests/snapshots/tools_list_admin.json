@@ -108,6 +108,12 @@
               "null"
             ]
           },
+          "review_due_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "scope": {
             "type": [
               "string",
@@ -199,7 +205,6 @@
         },
         "properties": {
           "agent_id": {
-            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
             "type": [
               "string",
               "null"
@@ -273,7 +278,6 @@
           },
           "min_score": {
             "format": "double",
-            "title": "10741: drop rows with score below this finite >= 0.0 floor.",
             "type": [
               "number",
               "null"
@@ -286,7 +290,6 @@
             ]
           },
           "retracted_only": {
-            "title": "10839: query retracted/superseded claims for a topic/namespace.",
             "type": [
               "boolean",
               "null"
@@ -329,7 +332,6 @@
             ]
           },
           "valid_at": {
-            "title": "1834 claim-bitemporal AS-OF: RFC3339 point in VALID-time. Returns only",
             "type": [
               "string",
               "null"
@@ -394,7 +396,6 @@
             "type": "string"
           },
           "source_uri": {
-            "title": "3171 — exact `source_uri` filter (honoured but undeclared until the",
             "type": [
               "string",
               "null"
@@ -443,6 +444,12 @@
               "null"
             ]
           },
+          "review_due_before": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tier": {
             "type": [
               "string",
@@ -450,7 +457,6 @@
             ]
           },
           "valid_at": {
-            "title": "1834 claim-bitemporal as-of: RFC3339 point in valid-time. Returns only",
             "type": [
               "string",
               "null"
@@ -522,7 +528,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
             "type": [
               "string",
               "null"
@@ -550,7 +555,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — the governance / capability-binding subject for this promote.",
             "type": [
               "string",
               "null"
@@ -629,7 +633,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — operator-as-actor: the id recorded as the ACTOR of this",
             "type": [
               "string",
               "null"
@@ -736,6 +739,12 @@
               "null"
             ]
           },
+          "review_due_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "source_uri": {
             "type": [
               "string",
@@ -782,7 +791,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — read-governance actor (single-tenant fallback; the resolved",
             "type": [
               "string",
               "null"
@@ -955,7 +963,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — the principal the #929/#2541 ownership gate compares against",
             "type": [
               "string",
               "null"
@@ -1009,7 +1016,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — the principal the #1777 ownership gate compares against the",
             "type": [
               "string",
               "null"
@@ -1068,7 +1074,6 @@
         },
         "properties": {
           "agent_id": {
-            "title": "3171 — the APPROVER identity: the subject of the self-approval",
             "type": [
               "string",
               "null"
@@ -1105,7 +1110,6 @@
       "inputSchema": {
         "properties": {
           "agent_id": {
-            "title": "3171 — the id written as `decided_by` on the governance-ledger row.",
             "type": [
               "string",
               "null"

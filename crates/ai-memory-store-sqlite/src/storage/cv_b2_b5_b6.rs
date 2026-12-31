@@ -121,7 +121,9 @@ pub(super) fn migrate_v112(conn: &Connection) -> Result<()> {
 }
 
 /// Apply schema migration `v113` on SQLite (`#10817` `memories.review_due_at`
-/// + partial index + lockstep sync triggers + `raw_f32_le` trigger update).
+/// + one-time backfill + partial index + `raw_f32_le` validation trigger update;
+/// `review_due_at` is kept in sync directly by the Rust SQLite write paths with
+/// zero self-updating triggers per `#9273` / `#8341`).
 ///
 /// # Errors
 /// Propagates any SQLite pragma, `ALTER TABLE`, backfill, or trigger error.

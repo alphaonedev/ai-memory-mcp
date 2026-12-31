@@ -231,7 +231,14 @@ fn lifecycle_lineage_deliberately_keeps_tombstoned_ancestor() {
 fn dequarantine_clears_only_quarantined_rows() {
     let conn = test_db();
     let (open_id, tomb, quar) = seed_lifecycle_corpus(&conn, "ns/deq");
-    let mut verified = get(&conn, &quar).unwrap().expect("quarantined row");
+    // Stamp an owner so the #4208/#6224 evidence-bound dequarantine verifier
+    // can match `agent_id` on both persisted and verified inbound units.
+    conn.execute(
+        "UPDATE memories SET metadata = json_set(metadata, '$.agent_id', ?1) WHERE id = ?2",
+        rusqlite::params!["agent-deq", quar],
+    )
+    .unwrap();
+    let mut verified = get_any(&conn, &quar).unwrap().expect("quarantined row");
     verified.metadata["attest_level"] =
         serde_json::json!(crate::identity::verify::AttestLevel::AgentAttested.as_str());
     // Unattested quarantined row stays held (#9147 merge barrier + #6224).
@@ -266,8 +273,8 @@ fn dequarantine_clears_only_quarantined_rows() {
         .unwrap();
     assert_eq!(now_open, "open");
     // No-op on Open + Tombstoned rows (only clears quarantine).
-    let open_row = get(&conn, &open_id).unwrap().expect("open row");
-    let tomb_row = get(&conn, &tomb).unwrap().expect("tomb row");
+    let open_row = get_any(&conn, &open_id).unwrap().expect("open row");
+    let tomb_row = get_any(&conn, &tomb).unwrap().expect("tomb row");
     assert!(!dequarantine_if_verified_unit(&conn, &open_id, &open_row).unwrap());
     assert!(!dequarantine_if_verified_unit(&conn, &tomb, &tomb_row).unwrap());
     let tomb_state: String = conn

@@ -69,7 +69,8 @@ fn v74_columns_and_version_both_backends() {
     // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
     // #10835/#10837/#10838: tip pin moved 109 -> 110 with v1.1.0 continuity core.
     // #10765/#10806: tip pin moved 111 -> 112 with CV-B2/CV-B5/CV-B6 storage.
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 112);
+    // #10817/#10765: tip pin moved 112 -> 113 with memories.review_due_at + raw_f32_le.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 113);
     // The additive columns exist and are queryable.
     assert!(
         conn.prepare("SELECT cid, cid_genesis FROM memories LIMIT 0")

@@ -139,7 +139,7 @@ fn handle_list_capped(
     if let Some(v) = valid_at {
         validate::validate_valid_at(v).map_err(|e| e.to_string())?;
     }
-    let review_due_before_canon = match params.get("review_due_before") {
+    let review_due_before_canon = match params.get(crate::param_names::REVIEW_DUE_BEFORE) {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => {
             Some(crate::models::review_due::validate_review_due_at(s).map_err(|e| e.to_string())?)

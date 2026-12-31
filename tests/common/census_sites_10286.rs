@@ -49,6 +49,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "ee5f71f7f7ae925925134decaed9a686",
         "ee5f71f7f7ae925925134decaed9a686",
         "042819090860f270e11cc10bd890b239",
+        "730347bb468ef2de0584350cc92f3877",
         "b962cf80d9c3ec7c95672857c2544e9b",
         "b962cf80d9c3ec7c95672857c2544e9b",
         "e10c5446cc981d93aea4faccdc430a83",
@@ -713,9 +714,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "d3eaad8ee61a8608faf109f49209f137",
         "f8aa11ae577de715ad91ae63129738d3",
         "f8aa11ae577de715ad91ae63129738d3",
-    ]),
-    ("crates/ai-memory-store-sqlite/src/storage/connection.rs", &[
-        "6344162c968eb5941d5fb785c97c30cc",
     ]),
     ("crates/ai-memory-store-sqlite/src/storage/escalation_frame_reporting_8184_tests.rs", &[
         "ebe2900f3f65dbed0528e518c0653cfa",
@@ -4257,13 +4255,6 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("tests/p5_w3c_sec_std_p2_10830.rs", &[
         "5af8f8b42e07660129c1e0f1130104fa",
-    ]),
-    ("tests/v110_p0_6_7_tests.rs", &[
-        "064522b04fc7dc15f2e0ca135d6d2881",
-        "90c7d862928526305a15e205ce75ea0c",
-        "90c7d862928526305a15e205ce75ea0c",
-        "90c7d862928526305a15e205ce75ea0c",
-        "90c7d862928526305a15e205ce75ea0c",
     ]),
     ("tools/post-ship-converge/src/main.rs", &[
         "8f6ed6753203493903dd16e960dddf8f",

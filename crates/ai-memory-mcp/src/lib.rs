@@ -122,6 +122,7 @@ mod signal_hooks;
 mod dispatch;
 #[doc(hidden)]
 pub mod dispatch_test_hook;
+mod dispatch_v110;
 mod dispatch_wrappers;
 mod server;
 

@@ -21,9 +21,12 @@ use super::*;
 /// # Errors
 /// Propagates the `rusqlite` UPDATE error.
 pub fn set_row_metadata(conn: &Connection, id: &str, metadata_json: &str) -> Result<()> {
+    let review_due_at = serde_json::from_str::<serde_json::Value>(metadata_json)
+        .ok()
+        .and_then(|v| super::extract_review_due_at(&v));
     conn.execute(
-        "UPDATE memories SET metadata = ?1 WHERE id = ?2",
-        params![metadata_json, id],
+        "UPDATE memories SET metadata = ?1, review_due_at = ?2 WHERE id = ?3",
+        params![metadata_json, review_due_at, id],
     )?;
     Ok(())
 }

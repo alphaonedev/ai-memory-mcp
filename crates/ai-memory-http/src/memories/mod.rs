@@ -11,6 +11,7 @@ mod get;
 mod helpers;
 mod promote;
 mod update;
+mod update_helpers;
 
 pub use delete::delete_memory;
 pub use get::get_memory;

@@ -30,8 +30,8 @@ pub(super) static CONSOLIDATE_UPSERT_SQL: std::sync::LazyLock<String> = std::syn
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948 / #7111) — the destination
         // overwrite is recorded by the SUPERSEDE leaf the caller emits.
         format!(
-        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, expires_at, metadata, confidence_source, cid, cid_genesis, encrypted_envelope, memory_kind, citations, authority_origin, falsifiers)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?17, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?18, ?19, ?20, ?21)
+        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, expires_at, metadata, confidence_source, cid, cid_genesis, encrypted_envelope, memory_kind, citations, authority_origin, falsifiers, review_due_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?17, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?18, ?19, ?20, ?21, ?22)
          {conflict_target} DO UPDATE SET
             cid = memories.cid,
             cid_genesis = memories.cid_genesis,
@@ -50,6 +50,7 @@ pub(super) static CONSOLIDATE_UPSERT_SQL: std::sync::LazyLock<String> = std::syn
                 WHEN memories.authority_origin = 'verified_evidence' OR excluded.authority_origin = 'verified_evidence' THEN 'verified_evidence'
                 ELSE excluded.authority_origin END,
             falsifiers = excluded.falsifiers,
+            review_due_at = excluded.review_due_at,
             source = excluded.source,
             access_count = excluded.access_count,
             tier = CASE WHEN excluded.tier = 'long' THEN 'long'

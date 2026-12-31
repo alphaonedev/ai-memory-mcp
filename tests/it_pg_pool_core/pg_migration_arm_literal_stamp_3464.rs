@@ -83,7 +83,21 @@ fn resolve_delegated_arm_body(name: &str, body: &str) -> String {
     let Some(fn_pos) = sub_src.find(&fn_needle) else {
         return body.to_string();
     };
-    sub_src[fn_pos..].to_string()
+    let line_start = sub_src[..fn_pos].rfind('\n').map_or(0, |p| p + 1);
+    let indent_len = sub_src[line_start..]
+        .bytes()
+        .take_while(|b| *b == b' ')
+        .count();
+    let close_brace = format!("{}}}", " ".repeat(indent_len));
+    let mut fn_body = String::new();
+    for line in sub_src[line_start..].lines() {
+        fn_body.push_str(line);
+        fn_body.push('\n');
+        if line == close_brace {
+            break;
+        }
+    }
+    fn_body
 }
 
 fn sqlite_migrations_source() -> String {
@@ -118,9 +132,11 @@ fn migration_arms(src: &str) -> Vec<(String, String)> {
             continue;
         }
         let name = format!("migrate_v{num}");
+        let indent_len = line.bytes().take_while(|b| *b == b' ').count();
+        let close_brace = format!("{}}}", " ".repeat(indent_len));
         let mut body = String::new();
         for l in &lines[i + 1..] {
-            if *l == "    }" {
+            if *l == close_brace {
                 break;
             }
             body.push_str(l);

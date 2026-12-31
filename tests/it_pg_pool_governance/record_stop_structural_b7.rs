@@ -3573,10 +3573,11 @@ fn b7_absent_fn_is_never_gated_9414() {
 }
 
 /// #9414 condition 6 — the real map_err-shape gates the scanner credits
-/// today, pinned: `reflect_with_hooks` (src/store/postgres.rs) and
-/// `check_and_record_storage_only_in_transaction` (src/quotas.rs). A new
-/// site needs a reviewed change here.
-const B7_MAP_ERR_REAL_SITES_9414: usize = 3;
+/// today, pinned: `reflect_with_hooks` (postgres), `import_archived_links_page`
+/// (`archive_migrate_9946.rs`), `raise_link_attestation` (`link_raise_attest_10410.rs`),
+/// and `check_and_record_storage_only_in_transaction` (`quotas_sqlite.rs`).
+/// A new site needs a reviewed change here.
+const B7_MAP_ERR_REAL_SITES_9414: usize = 4;
 
 #[test]
 fn b7_map_err_real_sites_are_listed_9414() {

@@ -9,9 +9,10 @@ This guide documents the field-verified Track 1 setup for running **`ai-memory v
 
 Keep both the `ai-memory` binary and the SQLite database inside `/workspace/ai-memory/` — outside ephemeral cache or build directory names (`dist`, `build`, `out`, `coverage`, `target`, `.cache`, `.next`, and never `/tmp`):
 
+Create the persistent binary directory, download the verified release binary (verifying SHA-256 / Sigstore provenance), and install it:
+
 ```bash
 mkdir -p /workspace/ai-memory/bin ~/.local/bin
-# Download verified release binary + verify SHA-256 / Sigstore provenance
 install -m 0755 ai-memory /workspace/ai-memory/bin/ai-memory
 ln -sf /workspace/ai-memory/bin/ai-memory ~/.local/bin/ai-memory
 ai-memory --version
@@ -42,8 +43,11 @@ $AM rules sign-seed --json
 for r in R001 R002 R003 R004; do
   $AM rules enable --id "$r" --sign --json
 done
+```
 
-# Verify Form 7 hard refusal (PDP audit decision)
+Verify Form 7 hard refusal (PDP audit decision):
+
+```bash
 $AM rules check --kind filesystem_write --payload '{"path":"/tmp/probe.txt"}' --agent-id verify --json
 ```
 

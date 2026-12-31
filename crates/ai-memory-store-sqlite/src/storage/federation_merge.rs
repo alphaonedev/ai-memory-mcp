@@ -15,8 +15,8 @@ pub(super) static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::
         // federation newer-wins statement `insert_if_newer` executes; that fn
         // carries the sanction and the revision emission, the text lives here.
         format!(
-        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, version, lifecycle_state, encrypted_envelope, cid, cid_genesis, valid_from, valid_until, kind_provenance, authority_origin, falsifiers)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
+        "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, version, lifecycle_state, encrypted_envelope, cid, cid_genesis, valid_from, valid_until, kind_provenance, authority_origin, falsifiers, review_due_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37)
              {conflict_target} DO UPDATE SET
                 -- v0.9.0 G8 (#1825) — a federation merge NEVER overwrites the
                 -- surviving local row's genesis content-id: keep the local
@@ -230,7 +230,9 @@ pub(super) static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::
                     WHEN memories.authority_origin = 'verified_evidence' OR excluded.authority_origin = 'verified_evidence' THEN 'verified_evidence'
                     ELSE excluded.authority_origin END,
                 falsifiers = CASE WHEN {newer}
-                                  THEN excluded.falsifiers ELSE memories.falsifiers END
+                                  THEN excluded.falsifiers ELSE memories.falsifiers END,
+                review_due_at = CASE WHEN {newer}
+                                     THEN excluded.review_due_at ELSE memories.review_due_at END
              RETURNING id",
         conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
         lifecycle_case = crate::models::crdt_merge::lifecycle_local_taint_wins_case(
@@ -471,6 +473,7 @@ pub fn insert_if_newer_outcome(conn: &Connection, mem: &Memory) -> Result<Inboun
                 extract_kind_provenance(mem),
                 mem.authority_origin.as_str(),
                 falsifiers_json,
+                extract_review_due_at(&mem.metadata),
             ],
         )?
         .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
@@ -743,11 +746,12 @@ pub(super) fn overwrite_full_row_by_id(
             kind_provenance = ?31,
             authority_origin = ?32,
             falsifiers = ?33,
+            review_due_at = ?34,
             -- #8907 — the merge changed the document: the old vector goes.
             embedding = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding END,
             embedding_dim = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding_dim END,
             embedding_space = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding_space END
-         WHERE id = ?34",
+         WHERE id = ?35",
         params![
             mem.tier.as_str(),
             mem.namespace,
@@ -795,6 +799,7 @@ pub(super) fn overwrite_full_row_by_id(
             extract_kind_provenance(mem),
             mem.authority_origin.as_str(),
             falsifiers_json,
+            extract_review_due_at(&mem.metadata),
             mem.id,
         ],
     )?;

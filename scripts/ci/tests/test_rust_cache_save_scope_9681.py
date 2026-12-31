@@ -183,6 +183,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                  "Clippy (ai-memory-http)"),
         "build-script-vetting": ("Verify every custom-build package is ledgered",
                                  "Self-test (prove the gate is load-bearing)",
+                                 "CycloneDX 1.6 CBOM fail-closed gate (#10521)",
                                  "Shard partition and wiring unit tests (#6344)",
                                  "src path-literal ratchet, fail-closed on a missing scan root (#7260)",
                                  "Fetch the corpus replay objects (#7988)",
@@ -197,6 +198,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "sccache build cache (#7199)",
                   "Free disk before tests (hosted image only,",
                   "Prebuild t0 orchestrator (macOS e1 anti-flake,",
+                  "Prebuild post-ship-converge (#2500)",
                   "Start GHCR PG 19 + AGE 1.7 + pgvector 1.0 container tier (#10833)",
                   "Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)",
                   "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
@@ -1583,6 +1585,12 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
         None, "run_pg_pool_tests: enterprise-fed PgTestPool macOS leg only, never the hosted sqlite leg"),
     ("ci.yml", "check", 'cargo nextest run --locked --profile ci-pg-pool --no-fail-fast "$@"'): (
         None, "run_pg_pool_tests: enterprise-fed PgTestPool Linux leg only, never the hosted sqlite leg"),
+    ("ci.yml", "check",
+     "cargo build --locked --quiet --release --manifest-path tools/post-ship-converge/Cargo.toml "
+     "--target-dir .local-runs/ci-prebuilt-post-ship-converge"): (
+        None,
+        "standalone #2500 helper built into .local-runs/ci-prebuilt-post-ship-converge "
+        "(outside target/, so rust-cache does not save its build artifacts)"),
     ("coverage.yml", "coverage-shard",
      ('cargo llvm-cov nextest --locked --no-report --config-file coverage/nextest-cov.toml '
       '--features sal,sal-postgres --lib --tests --workspace --no-tests=pass '
@@ -3771,6 +3779,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Ensure python3 + node present (self-hosted;",
             "Assert rustup is provisioned (self-hosted; fail-closed",
             "Prebuild t0 orchestrator (macOS e1 anti-flake,",
+            "Prebuild post-ship-converge (#2500)",
             "Start GHCR PG 19 + AGE 1.7 + pgvector 1.0 container tier (#10833)",
             "Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)",
             "Run the pg_isolated_binary live cells (enterprise-fed legs only)",

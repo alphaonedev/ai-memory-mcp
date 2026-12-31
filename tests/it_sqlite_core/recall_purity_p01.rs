@@ -1324,7 +1324,8 @@ fn v77_migration_backfills_preexisting_rows_folded() {
     // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
     // #10835/#10837/#10838: tip pin moved 109 -> 110 with v1.1.0 continuity core.
     // #10765/#10806: tip pin moved 111 -> 112 with CV-B2/CV-B5/CV-B6 storage.
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 112);
+    // #10817/#10765: tip pin moved 112 -> 113 with memories.review_due_at + raw_f32_le.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 113);
     let version: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_version",

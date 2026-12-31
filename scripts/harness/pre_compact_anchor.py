@@ -23,6 +23,45 @@ import subprocess
 import sys
 from typing import Any
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "pre_compact_anchor"
+WA_RELATIVE_PATH = "../ci/workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 3
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=pre_compact_anchor refused::pre_compact_anchor: refused: shared module"
+          " workflow_annotation.py next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 MAX_STDIN_BYTES = 256 * 1024
 DEFAULT_NAMESPACE = "global"
 DEFAULT_SESSION_ID = "unknown-session"
@@ -141,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         payload = read_bounded_stdin()
     except (ValueError, json.JSONDecodeError) as exc:
-        print(f"pre_compact_anchor: invalid stdin payload: {exc}", file=sys.stderr)
+        wa.err(f"pre_compact_anchor: invalid stdin payload: {exc}")
         return 2
 
     session_id = sanitize_token(
@@ -164,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         version=version,
         db_path=db_path,
     )
-    print(json.dumps(directive, sort_keys=True))
+    wa.out(json.dumps(directive, sort_keys=True))
     return 0
 
 

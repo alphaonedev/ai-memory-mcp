@@ -783,8 +783,8 @@ pub use row_decode::{
     row_to_memory_scan, seal_content_guarded, seal_content_guarded_bound,
 };
 use row_decode::{
-    memory_row_columns, metadata_agent_id_slot, reconcile_envelope_owner, seal_content_for_upsert,
-    undecryptable_row_error,
+    extract_review_due_at, memory_row_columns, metadata_agent_id_slot, reconcile_envelope_owner,
+    seal_content_for_upsert, undecryptable_row_error,
 };
 pub use sync_health::{
     SYNC_STATE_NO_PULL_CURSOR, checkpoint, fts_integrity_check, fts_probe, health_check,

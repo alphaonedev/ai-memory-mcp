@@ -439,7 +439,7 @@ pub(super) fn restore_archived_impl(
               entity_id, persona_version, citations, source_uri, source_span,
               confidence_source, confidence_signals, confidence_decayed_at,
               mentioned_entity_id, version, lifecycle_state, encrypted_envelope,
-              kind_provenance, cid, cid_genesis, valid_from, valid_until, authority_origin, falsifiers)
+              kind_provenance, cid, cid_genesis, valid_from, valid_until, authority_origin, falsifiers, review_due_at)
              SELECT id, COALESCE(original_tier, 'long'), namespace, title, {content},
                     tags, priority, confidence, source, access_count, created_at,
                     ?1, last_accessed_at, ?6,
@@ -519,7 +519,12 @@ pub(super) fn restore_archived_impl(
                     CASE WHEN cid IS NOT NULL THEN cid_genesis ELSE ?4 END,
                     valid_from, valid_until,
                     COALESCE(authority_origin, 'agent_inference'),
-                    COALESCE(falsifiers, '[]')
+                    COALESCE(falsifiers, '[]'),
+                    COALESCE(review_due_at,
+                             CASE WHEN json_valid(metadata)
+                                   AND json_type(metadata, '$.review_due_at') = 'text'
+                                  THEN NULLIF(trim(json_extract(metadata, '$.review_due_at')), '')
+                             END)
              FROM archived_memories WHERE id = ?2",
                 content = *agent_projection::RESTORE_CONTENT,
                 metadata = *agent_projection::RESTORE_METADATA,
@@ -730,7 +735,7 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
               entity_id, persona_version, citations, source_uri, source_span,
               confidence_source, confidence_signals, confidence_decayed_at,
               mentioned_entity_id, version, lifecycle_state, encrypted_envelope,
-              kind_provenance, cid, cid_genesis, valid_from, valid_until, authority_origin, falsifiers)
+              kind_provenance, cid, cid_genesis, valid_from, valid_until, authority_origin, falsifiers, review_due_at)
              SELECT id, COALESCE(original_tier, 'long'), namespace, title, {content},
                     tags, priority, confidence, source, access_count, created_at,
                     ?1, last_accessed_at, ?6,
@@ -810,7 +815,12 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
                     CASE WHEN cid IS NOT NULL THEN cid_genesis ELSE ?4 END,
                     valid_from, valid_until,
                     COALESCE(authority_origin, 'agent_inference'),
-                    COALESCE(falsifiers, '[]')
+                    COALESCE(falsifiers, '[]'),
+                    COALESCE(review_due_at,
+                             CASE WHEN json_valid(metadata)
+                                   AND json_type(metadata, '$.review_due_at') = 'text'
+                                  THEN NULLIF(trim(json_extract(metadata, '$.review_due_at')), '')
+                             END)
              FROM archived_memories WHERE id = ?2",
                 content = *agent_projection::RESTORE_CONTENT,
                 metadata = *agent_projection::RESTORE_METADATA,

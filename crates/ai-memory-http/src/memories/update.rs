@@ -24,6 +24,12 @@ use crate::handlers::StorageBackend;
 use super::helpers::{UpdateSwarmGuardProbes, parse_if_match_version, regenerate_embedding};
 #[cfg(feature = "sal")]
 use super::helpers::{parse_pg_conflict_stored_version, pg_reembed_after_update};
+#[cfg(feature = "sal")]
+use super::update_helpers::build_pg_update_patch;
+use super::update_helpers::{
+    apply_review_due_metadata, apply_update_corroboration, compute_update_quota_inputs,
+    validate_review_due_update,
+};
 
 #[allow(clippy::too_many_lines)]
 pub async fn update_memory(
@@ -88,43 +94,10 @@ async fn update_memory_write(
     }
     // #10817 — validate optional `review_due_at` (or inline `metadata.review_due_at`)
     // via WriteClock before backend dispatch so both PG and SQLite reject invalid timestamps with 400.
-    let validated_review_due_at: Option<Option<String>> = match body.review_due_at.as_deref() {
-        None => None,
-        Some(raw) if raw.trim().is_empty() => Some(None),
-        Some(raw) => match crate::models::review_due::validate_review_due_at(raw) {
-            Ok(canon) => Some(Some(canon)),
-            Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": e.to_string()})),
-                )
-                    .into_response();
-            }
-        },
+    let validated_review_due_at = match validate_review_due_update(&body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
-    if validated_review_due_at.is_none()
-        && let Some(ref meta) = body.metadata
-    {
-        match crate::models::review_due::read_review_due_at_strict(meta) {
-            Ok(Some(inline_due)) => {
-                if let Err(e) = crate::models::review_due::validate_review_due_at(inline_due) {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({"error": e.to_string()})),
-                    )
-                        .into_response();
-                }
-            }
-            Ok(None) => {}
-            Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": e.to_string()})),
-                )
-                    .into_response();
-            }
-        }
-    }
     // v0.7.0 Provenance Gap 1 (#884) — `If-Match: <version>` opt-in
     // optimistic-concurrency gate. When the header is supplied with
     // a parseable integer, the storage::update_with_expected_version
@@ -178,56 +151,12 @@ async fn update_memory_write(
     // the simpler shape until those layers are also trait-routed.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        let mut patch = crate::store::UpdatePatch {
-            title: body.title.clone(),
-            content: body.content.clone(),
-            tier: body.tier.clone(),
-            namespace: body.namespace.clone(),
-            tags: body.tags.clone(),
-            priority: body.priority,
-            confidence: body.confidence,
-            metadata: body.metadata.clone(),
-            // v0.7.0 Provenance Gap 2 (#906) — thread source_uri patch.
-            source_uri: body.source_uri.clone(),
-            // v1.0.0 #1834 — thread valid_until patch (valid_from immutable).
-            valid_until: body.valid_until.clone(),
-            // v0.7.0 #1423 — thread expires_at patch. Pre-#1423 the
-            // postgres branch built UpdatePatch without expires_at so
-            // PUT /memories/{id} silently dropped body.expires_at on
-            // a postgres-backed daemon. The sqlite branch never went
-            // through UpdatePatch (it builds its own arg list against
-            // db::update_with_expected_version) so this was a
-            // postgres-only data drop.
-            expires_at: body.expires_at.clone(),
-            // v0.8.0 Pillar 2 (#1726) — thread the lifecycle transition
-            // target so the postgres trait `update` enforces
-            // `can_transition_to` (illegal edge → 409 via
-            // `StoreError::InvalidTransition`). Already validated above.
-            lifecycle_state: body
-                .lifecycle_state
-                .as_deref()
-                .and_then(crate::models::LifecycleState::from_str),
-            authority_origin: body.authority_origin,
-            authority_origin_operator_verified: None,
-            falsifiers: body.falsifiers.clone(),
-        };
+        let mut patch = build_pg_update_patch(&body);
         // #930 + #10830 (`SEC-P2-4`): reuse the already-validated,
         // body-matched caller resolved above.
         let ctx = crate::store::CallerContext::for_agent(caller.clone());
-        // FBL-12 residual (#2378) — charge the storage-byte GROWTH of this
-        // in-place update against the row OWNER's per-namespace storage cap
-        // BEFORE the trait write lands, mirroring the sqlite branch below.
-        // The pre-#2378 postgres branch skipped the quota entirely, so an
-        // agent on a postgres daemon could grow each stored row toward
-        // MAX_CONTENT_SIZE while `current_storage_bytes` reflected only the
-        // store-time bytes — the per-agent storage-cap bypass FBL-12
-        // documented, un-fixed on the pg network surface. Keyed on the
-        // immutable row owner (`metadata.agent_id`) + effective namespace;
-        // a legacy-unowned row (empty owner) is uncharged, mirroring the
-        // create path. SAL new-operation recipe (prescribed precedent).
         // PR 9390 L2 (ERRORS-19) — only NotFound means "not visible"; any
-        // other store error (I/O, lock, decode) is the error, answered with
-        // its own status before anything is written.
+        // other store error (I/O, lock, decode) is answered before writes.
         let existing_for_quota = match app.store.get(&ctx, &id).await {
             Ok(existing) => Some(existing),
             Err(crate::store::StoreError::NotFound { .. }) => None,
@@ -238,41 +167,11 @@ async fn update_memory_write(
                 );
             }
         };
-        // #10817 — apply validated `review_due_at` patch onto PG `patch.metadata`
-        // (preserving existing metadata when caller omitted `body.metadata`).
-        if let Some(ref due_action) = validated_review_due_at {
-            let mut target_meta = patch.metadata.take().unwrap_or_else(|| {
-                existing_for_quota
-                    .as_ref()
-                    .map_or_else(|| json!({}), |m| m.metadata.clone())
-            });
-            match due_action {
-                Some(canon) => {
-                    if let Some(obj) = target_meta.as_object_mut() {
-                        obj.insert(
-                            crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
-                            serde_json::Value::String(canon.clone()),
-                        );
-                    }
-                }
-                None => {
-                    if let Some(obj) = target_meta.as_object_mut() {
-                        obj.remove(crate::models::review_due::META_REVIEW_DUE_AT);
-                    }
-                    crate::models::review_due::clear_review_notified(&mut target_meta);
-                }
-            }
-            patch.metadata = Some(target_meta);
-        } else if let Some(ref mut meta) = patch.metadata
-            && let Ok(Some(inline_due)) = crate::models::review_due::read_review_due_at_strict(meta)
-            && let Ok(canon) = crate::models::review_due::validate_review_due_at(inline_due)
-            && let Some(obj) = meta.as_object_mut()
-        {
-            obj.insert(
-                crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
-                serde_json::Value::String(canon),
-            );
-        }
+        apply_review_due_metadata(
+            &mut patch.metadata,
+            existing_for_quota.as_ref().map(|m| &m.metadata),
+            validated_review_due_at.as_ref().map(Option::as_deref),
+        );
         // #10646 G-03b + #10830 (`STD2-NHI-P0-1`) — enforce non-operator update
         // caps, preserve corroboration on metadata-only patches, and reset
         // corroboration to `Asserted` on any title/content/valid_until mutation.
@@ -302,42 +201,16 @@ async fn update_memory_write(
                     .into_response();
             }
         }
-        let (substantive_change, eff_sha, next_ver) = match existing_for_quota.as_ref() {
-            Some(existing) => {
-                let eff_title = patch.title.as_deref().unwrap_or(existing.title.as_str());
-                let eff_content = patch
-                    .content
-                    .as_deref()
-                    .unwrap_or(existing.content.as_str());
-                let cur_vu_canon =
-                    crate::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
-                let patch_vu_canon =
-                    crate::validate::canonical_valid_time_opt(patch.valid_until.as_deref());
-                let eff_valid_until = patch_vu_canon.as_deref().or(cur_vu_canon.as_deref());
-                let changed = eff_title != existing.title
-                    || eff_content != existing.content
-                    || (patch_vu_canon.is_some() && patch_vu_canon != cur_vu_canon);
-                let sha = crate::corroboration::corroboration_content_sha256(
-                    eff_title,
-                    eff_content,
-                    existing.valid_from.as_deref(),
-                    eff_valid_until,
-                );
-                (changed, Some(sha), Some(existing.version.saturating_add(1)))
-            }
-            None => (false, None, None),
-        };
-        let _ = crate::corroboration::apply_update_corroboration_policy_with_mutation(
-            existing_for_quota.as_ref().map(|m| &m.metadata),
+        apply_update_corroboration(
+            existing_for_quota.as_ref(),
+            patch.title.as_deref(),
+            patch.content.as_deref(),
+            patch.valid_until.as_deref(),
             &mut patch.tier,
             &mut patch.priority,
             &mut patch.confidence,
             &mut patch.metadata,
             is_operator,
-            crate::corroboration::active_corroboration_config(),
-            substantive_change,
-            eff_sha,
-            next_ver,
         );
         // `#10830` (`SEC-P1-4`) — SwarmGuard gate before `charge_update_growth`
         // covering both existing and target namespaces.
@@ -352,37 +225,17 @@ async fn update_memory_write(
         };
         let quota_charge: Option<(String, String, i64)> = match existing_for_quota.as_ref() {
             Some(existing) => {
-                let owner = existing
-                    .metadata
-                    .get("agent_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                if owner.is_empty() {
-                    None
-                } else {
-                    let eff_ns = patch
-                        .namespace
-                        .as_deref()
-                        .unwrap_or(existing.namespace.as_str())
-                        .to_string();
-                    let new_meta = patch.metadata.as_ref().map_or_else(
-                        || existing.metadata.clone(),
-                        |m| crate::identity::preserve_update_provenance_keys(&existing.metadata, m),
-                    );
-                    let new_title = patch.title.as_deref().unwrap_or(existing.title.as_str());
-                    let new_content = patch
-                        .content
-                        .as_deref()
-                        .unwrap_or(existing.content.as_str());
-                    let new_bytes = crate::quotas::coordination_payload_bytes(
-                        &[new_title, new_content],
-                        &[&new_meta],
-                    );
-                    let old_bytes = crate::quotas::coordination_payload_bytes(
-                        &[&existing.title, &existing.content],
-                        &[&existing.metadata],
-                    );
+                let new_meta = patch.metadata.as_ref().map_or_else(
+                    || existing.metadata.clone(),
+                    |m| crate::identity::preserve_update_provenance_keys(&existing.metadata, m),
+                );
+                if let Some((owner, eff_ns, old_bytes, new_bytes)) = compute_update_quota_inputs(
+                    existing,
+                    patch.namespace.as_deref(),
+                    patch.title.as_deref(),
+                    patch.content.as_deref(),
+                    &new_meta,
+                ) {
                     match app
                         .store
                         .charge_update_growth(&ctx, &owner, &eff_ns, old_bytes, new_bytes)
@@ -390,9 +243,6 @@ async fn update_memory_write(
                     {
                         Ok(0) => None,
                         Ok(delta) => Some((owner, eff_ns, delta)),
-                        // QuotaExceeded → 429 (full envelope) and every
-                        // other charge error → its typed status, both via
-                        // the shared `store_err_to_response` mapper.
                         Err(e) => {
                             return crate::handlers::store_err_to_response_for(
                                 e,
@@ -400,6 +250,8 @@ async fn update_memory_write(
                             );
                         }
                     }
+                } else {
+                    None
                 }
             }
             None => None,
@@ -645,40 +497,11 @@ async fn update_memory_write(
         );
         crate::identity::preserve_update_provenance_keys(&existing_meta, new_meta)
     });
-    // #10817 — apply validated `review_due_at` patch onto SQLite `preserved_metadata`.
-    if let Some(ref due_action) = validated_review_due_at {
-        let mut target_meta = preserved_metadata.take().unwrap_or_else(|| {
-            existing_for_authz
-                .as_ref()
-                .map_or_else(|| json!({}), |m| m.metadata.clone())
-        });
-        match due_action {
-            Some(canon) => {
-                if let Some(obj) = target_meta.as_object_mut() {
-                    obj.insert(
-                        crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
-                        serde_json::Value::String(canon.clone()),
-                    );
-                }
-            }
-            None => {
-                if let Some(obj) = target_meta.as_object_mut() {
-                    obj.remove(crate::models::review_due::META_REVIEW_DUE_AT);
-                }
-                crate::models::review_due::clear_review_notified(&mut target_meta);
-            }
-        }
-        preserved_metadata = Some(target_meta);
-    } else if let Some(ref mut meta) = preserved_metadata
-        && let Ok(Some(inline_due)) = crate::models::review_due::read_review_due_at_strict(meta)
-        && let Ok(canon) = crate::models::review_due::validate_review_due_at(inline_due)
-        && let Some(obj) = meta.as_object_mut()
-    {
-        obj.insert(
-            crate::models::review_due::META_REVIEW_DUE_AT.to_string(),
-            serde_json::Value::String(canon),
-        );
-    }
+    apply_review_due_metadata(
+        &mut preserved_metadata,
+        existing_for_authz.as_ref().map(|m| &m.metadata),
+        validated_review_due_at.as_ref().map(Option::as_deref),
+    );
     // #10646 G-03b + #10830 (`STD2-NHI-P0-1`) — enforce non-operator update
     // caps, preserve corroboration on metadata-only patches, and reset
     // corroboration to `Asserted` on any title/content/valid_until mutation.
@@ -686,39 +509,16 @@ async fn update_memory_write(
     let mut effective_priority = body.priority;
     let mut effective_confidence = body.confidence;
     let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
-    let (substantive_change, eff_sha, next_ver) = match existing_for_authz.as_ref() {
-        Some(existing) => {
-            let eff_title = body.title.as_deref().unwrap_or(existing.title.as_str());
-            let eff_content = body.content.as_deref().unwrap_or(existing.content.as_str());
-            let cur_vu_canon =
-                crate::validate::canonical_valid_time_opt(existing.valid_until.as_deref());
-            let body_vu_canon =
-                crate::validate::canonical_valid_time_opt(body.valid_until.as_deref());
-            let eff_valid_until = body_vu_canon.as_deref().or(cur_vu_canon.as_deref());
-            let changed = eff_title != existing.title
-                || eff_content != existing.content
-                || (body_vu_canon.is_some() && body_vu_canon != cur_vu_canon);
-            let sha = crate::corroboration::corroboration_content_sha256(
-                eff_title,
-                eff_content,
-                existing.valid_from.as_deref(),
-                eff_valid_until,
-            );
-            (changed, Some(sha), Some(existing.version.saturating_add(1)))
-        }
-        None => (false, None, None),
-    };
-    let _ = crate::corroboration::apply_update_corroboration_policy_with_mutation(
-        existing_for_authz.as_ref().map(|m| &m.metadata),
+    apply_update_corroboration(
+        existing_for_authz.as_ref(),
+        body.title.as_deref(),
+        body.content.as_deref(),
+        body.valid_until.as_deref(),
         &mut effective_tier,
         &mut effective_priority,
         &mut effective_confidence,
         &mut preserved_metadata,
         is_operator,
-        crate::corroboration::active_corroboration_config(),
-        substantive_change,
-        eff_sha,
-        next_ver,
     );
     // `#10830` (`SEC-P1-4`) — SwarmGuard gate before `charge_update_growth`
     // covering both existing and target namespaces.
@@ -731,45 +531,16 @@ async fn update_memory_write(
         Ok(guard) => guard,
         Err(resp) => return resp,
     };
-    // FBL-12 (v1.0.0 pre-ship 3x7) — charge the storage-byte GROWTH of
-    // this in-place update against the row OWNER's per-namespace storage
-    // cap BEFORE the write lands. Pre-fix the update funnels (this HTTP
-    // PUT path + the MCP `memory_update` twin) skipped the quota entirely
-    // — only `insert` charged it — so an agent could grow each stored row
-    // to MAX_CONTENT_SIZE while its `current_storage_bytes` counter
-    // reflected only the store-time bytes (an unbounded-growth bypass of
-    // the per-agent storage cap). Keyed on the immutable row owner
-    // (`metadata.agent_id`) + effective namespace; a legacy-unowned row
-    // (empty owner) is uncharged, mirroring the create path.
     let quota_charge: Option<(String, String, i64)> = match existing_for_authz.as_ref() {
         Some(existing) => {
-            let owner = existing
-                .metadata
-                .get("agent_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            if owner.is_empty() {
-                None
-            } else {
-                let eff_ns = body
-                    .namespace
-                    .as_deref()
-                    .unwrap_or(existing.namespace.as_str())
-                    .to_string();
-                let new_meta = preserved_metadata
-                    .clone()
-                    .unwrap_or_else(|| existing.metadata.clone());
-                let new_title = body.title.as_deref().unwrap_or(existing.title.as_str());
-                let new_content = body.content.as_deref().unwrap_or(existing.content.as_str());
-                let new_bytes = crate::quotas::coordination_payload_bytes(
-                    &[new_title, new_content],
-                    &[&new_meta],
-                );
-                let old_bytes = crate::quotas::coordination_payload_bytes(
-                    &[&existing.title, &existing.content],
-                    &[&existing.metadata],
-                );
+            let new_meta = preserved_metadata.as_ref().unwrap_or(&existing.metadata);
+            if let Some((owner, eff_ns, old_bytes, new_bytes)) = compute_update_quota_inputs(
+                existing,
+                body.namespace.as_deref(),
+                body.title.as_deref(),
+                body.content.as_deref(),
+                new_meta,
+            ) {
                 match crate::storage::quotas_sqlite::charge_update_growth(
                     &lock.0, &owner, &eff_ns, old_bytes, new_bytes,
                 ) {
@@ -787,6 +558,8 @@ async fn update_memory_write(
                             .into_response();
                     }
                 }
+            } else {
+                None
             }
         }
         None => None,

@@ -189,7 +189,7 @@ pub fn init(path: &Path, redact_content: bool, append_only_hint: bool) -> Result
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)
+        crate::log_paths::ensure_dir_secure(parent)
             .with_context(|| format!("creating audit log dir {}", parent.display()))?;
     }
 

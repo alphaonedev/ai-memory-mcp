@@ -622,6 +622,7 @@ pub fn consolidate_with_expected_versions(
                     citations_json,
                     candidate.authority_origin.as_str(),
                     serde_json::to_string(&candidate.falsifiers)?,
+                    extract_review_due_at(&candidate.metadata),
                 ],
                 |r| r.get(0),
             ) {

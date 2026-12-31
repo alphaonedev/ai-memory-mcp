@@ -83,6 +83,7 @@ class _LoopbackTlsServer:
         self.sock.settimeout(0.5)
         self.port = self.sock.getsockname()[1]
         self._stop = threading.Event()
+        self.errors: list[BaseException] = []
         self._thread = threading.Thread(target=self._serve, daemon=True)
 
     def _serve(self) -> None:
@@ -91,7 +92,8 @@ class _LoopbackTlsServer:
                 conn, _addr = self.sock.accept()
             except socket.timeout:
                 continue
-            except OSError:
+            except OSError as exc:
+                self.errors.append(exc)
                 break
             try:
                 with conn:
@@ -99,10 +101,10 @@ class _LoopbackTlsServer:
                         tls_conn.settimeout(0.2)
                         try:
                             tls_conn.recv(16)
-                        except OSError:
-                            pass
-            except (ssl.SSLError, OSError):
-                pass
+                        except OSError as exc:
+                            self.errors.append(exc)
+            except (ssl.SSLError, OSError) as exc:
+                self.errors.append(exc)
 
     def __enter__(self) -> _LoopbackTlsServer:
         self._thread.start()
@@ -112,8 +114,8 @@ class _LoopbackTlsServer:
         self._stop.set()
         try:
             self.sock.close()
-        except OSError:
-            pass
+        except OSError as exc:
+            self.errors.append(exc)
         self._thread.join(timeout=2.0)
 
 

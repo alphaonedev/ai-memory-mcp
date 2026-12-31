@@ -97,11 +97,18 @@ const GATE_CALL: &str = "self.gate_record_stop()";
 /// Inherent PostgresStore writes whose sqlite twin gates in a db::
 /// free-fn (not a SqliteStore SAL method). Floor-count so this list
 /// cannot silently shrink (B8' durability).
+///
+/// `#7068` / `#6224`: unauthenticated `dequarantine` / `dequarantine_raw`
+/// were retired in favor of evidence-bound `dequarantine_verified_inner` and
+/// audited `operator_dequarantine_inner` / `operator_dequarantine_pg` /
+/// `operator_dequarantine_with_key`.
 const INHERENT_PG_PARITY: &[&str] = &[
     "update_with_expected_version",
     "update_with_expected_version_once",
-    "dequarantine",
-    "dequarantine_raw",
+    "dequarantine_verified_inner",
+    "operator_dequarantine_inner",
+    "operator_dequarantine_pg",
+    "operator_dequarantine_with_key",
 ];
 
 /// `method name -> body` over the WHOLE Postgres adapter: `postgres.rs` plus

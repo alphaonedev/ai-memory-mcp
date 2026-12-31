@@ -393,7 +393,9 @@ impl super::PostgresStore {
             .begin()
             .await
             .map_err(|e| super::to_store_err("begin pg_skill_register tx", e))?;
-        let (id, mut resp) = pg_skill_register_in_tx(&mut tx, params, kp, caller).await?;
+        let (id, mut resp) = self
+            .pg_skill_register_in_tx(&mut tx, params, kp, caller)
+            .await?;
         tx.commit()
             .await
             .map_err(|e| super::to_store_err("commit pg_skill_register", e))?;
@@ -716,7 +718,9 @@ impl super::PostgresStore {
             .map_err(|e| super::to_store_err("begin pg_skill_promote tx", e))?;
         pg_acquire_skill_lifecycle_lock(&mut tx, &mem.namespace, name).await?;
         enforce_pg_skill_outcomes_promotion_gate_in_tx(&mut tx, &mem.namespace, name).await?;
-        let (id, mut resp) = pg_skill_register_in_tx(&mut tx, &reg_params, kp, caller).await?;
+        let (id, mut resp) = self
+            .pg_skill_register_in_tx(&mut tx, &reg_params, kp, caller)
+            .await?;
         tx.commit()
             .await
             .map_err(|e| super::to_store_err("commit pg_skill_promote tx", e))?;
@@ -923,186 +927,190 @@ pub(super) async fn pg_acquire_skill_lifecycle_lock(
     Ok(())
 }
 
-/// Insert a skill revision inside an open PostgreSQL transaction while holding
-/// the per-`(namespace, name)` advisory lifecycle lock (`L-1`, `#2804`).
-async fn pg_skill_register_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    params: &Value,
-    kp: Option<&AgentKeypair>,
-    caller: &str,
-) -> StoreResult<(String, Value)> {
-    let (name_owned, description, inline_ns, body_owned) =
-        if let Some(inline) = params.get(PARAM_INLINE_SKILL).and_then(Value::as_str) {
-            parse_inline_skill_doc(inline)?
-        } else {
-            let name = params
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid_input("name is required"))?
-                .to_string();
-            let description = params
-                .get(field_names::DESCRIPTION)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let body = params
-                .get("body")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid_input("body is required"))?
-                .to_string();
-            (name, description, None, body)
+impl super::PostgresStore {
+    /// Insert a skill revision inside an open PostgreSQL transaction while holding
+    /// the per-`(namespace, name)` advisory lifecycle lock (`L-1`, `#2804`).
+    async fn pg_skill_register_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        params: &Value,
+        kp: Option<&AgentKeypair>,
+        caller: &str,
+    ) -> StoreResult<(String, Value)> {
+        self.gate_record_stop_on(tx).await?;
+        let (name_owned, description, inline_ns, body_owned) =
+            if let Some(inline) = params.get(PARAM_INLINE_SKILL).and_then(Value::as_str) {
+                parse_inline_skill_doc(inline)?
+            } else {
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid_input("name is required"))?
+                    .to_string();
+                let description = params
+                    .get(field_names::DESCRIPTION)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let body = params
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid_input("body is required"))?
+                    .to_string();
+                (name, description, None, body)
+            };
+        let name = name_owned.as_str();
+        let body = body_owned.as_str();
+        validate_skill_name(name)?;
+        if body.trim().is_empty() {
+            return Err(invalid_input("body must not be empty"));
+        }
+        let namespace = params
+            .get("namespace")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or(inline_ns)
+            .unwrap_or_else(|| "default".to_string());
+        let license = params
+            .get("license")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let compatibility = params
+            .get(field_names::COMPATIBILITY)
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let allowed_tools = params.get(field_names::ALLOWED_TOOLS).map(|v| match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        });
+        let metadata_val = params.get("metadata").cloned().unwrap_or_else(|| json!({}));
+        let metadata_str = serde_json::to_string(&metadata_val)
+            .map_err(|e| invalid_input(format!("invalid metadata JSON: {e}")))?;
+
+        let raw_bytes = body.as_bytes();
+        let digest = sha256_bytes(raw_bytes);
+        let body_blob = zstd_compress(raw_bytes)?;
+        let (signature, signing_agent) = match kp {
+            Some(k) if k.can_sign() => {
+                let sig = k
+                    .private
+                    .as_ref()
+                    .map(|sk| sk.sign(&digest).to_bytes().to_vec());
+                (sig, Some(k.agent_id.clone()))
+            }
+            _ => (None, Some(caller.to_string())),
         };
-    let name = name_owned.as_str();
-    let body = body_owned.as_str();
-    validate_skill_name(name)?;
-    if body.trim().is_empty() {
-        return Err(invalid_input("body must not be empty"));
-    }
-    let namespace = params
-        .get("namespace")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or(inline_ns)
-        .unwrap_or_else(|| "default".to_string());
-    let license = params
-        .get("license")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let compatibility = params
-        .get(field_names::COMPATIBILITY)
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let allowed_tools = params.get(field_names::ALLOWED_TOOLS).map(|v| match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    });
-    let metadata_val = params.get("metadata").cloned().unwrap_or_else(|| json!({}));
-    let metadata_str = serde_json::to_string(&metadata_val)
-        .map_err(|e| invalid_input(format!("invalid metadata JSON: {e}")))?;
 
-    let raw_bytes = body.as_bytes();
-    let digest = sha256_bytes(raw_bytes);
-    let body_blob = zstd_compress(raw_bytes)?;
-    let (signature, signing_agent) = match kp {
-        Some(k) if k.can_sign() => {
-            let sig = k
-                .private
-                .as_ref()
-                .map(|sk| sk.sign(&digest).to_bytes().to_vec());
-            (sig, Some(k.agent_id.clone()))
+        let mut resources: Vec<(String, String, Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+        if let Some(arr) = params.get("resources").and_then(Value::as_array) {
+            for item in arr {
+                let path = item
+                    .get("path")
+                    .or_else(|| item.get(field_names::RESOURCE_PATH))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid_input("resource path is required"))?;
+                validate_rel_resource_path(path)?;
+                let kind = item
+                    .get("kind")
+                    .or_else(|| item.get(COL_RESOURCE_KIND))
+                    .and_then(Value::as_str)
+                    .unwrap_or("asset")
+                    .to_string();
+                let content = item
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .as_bytes();
+                let res_digest = sha256_bytes(content);
+                let res_blob = zstd_compress(content)?;
+                let res_sig = kp
+                    .and_then(|k| k.private.as_ref())
+                    .map(|sk| sk.sign(&res_digest).to_bytes().to_vec());
+                resources.push((path.to_string(), kind, res_blob, res_digest, res_sig));
+            }
         }
-        _ => (None, Some(caller.to_string())),
-    };
 
-    let mut resources: Vec<(String, String, Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = Vec::new();
-    if let Some(arr) = params.get("resources").and_then(Value::as_array) {
-        for item in arr {
-            let path = item
-                .get("path")
-                .or_else(|| item.get(field_names::RESOURCE_PATH))
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid_input("resource path is required"))?;
-            validate_rel_resource_path(path)?;
-            let kind = item
-                .get("kind")
-                .or_else(|| item.get(COL_RESOURCE_KIND))
-                .and_then(Value::as_str)
-                .unwrap_or("asset")
-                .to_string();
-            let content = item
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .as_bytes();
-            let res_digest = sha256_bytes(content);
-            let res_blob = zstd_compress(content)?;
-            let res_sig = kp
-                .and_then(|k| k.private.as_ref())
-                .map(|sk| sk.sign(&res_digest).to_bytes().to_vec());
-            resources.push((path.to_string(), kind, res_blob, res_digest, res_sig));
-        }
-    }
+        pg_acquire_skill_lifecycle_lock(tx, &namespace, name).await?;
 
-    pg_acquire_skill_lifecycle_lock(tx, &namespace, name).await?;
+        let id = Uuid::new_v4().to_string();
+        let now_secs = chrono::Utc::now().timestamp();
 
-    let id = Uuid::new_v4().to_string();
-    let now_secs = chrono::Utc::now().timestamp();
+        let prior_head: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM skills WHERE namespace = $1 AND name = $2 AND superseded_by IS NULL \
+             ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+        )
+        .bind(&namespace)
+        .bind(name)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| super::to_store_err("query prior skill head", e))?;
 
-    let prior_head: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM skills WHERE namespace = $1 AND name = $2 AND superseded_by IS NULL \
-         ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
-    )
-    .bind(&namespace)
-    .bind(name)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|e| super::to_store_err("query prior skill head", e))?;
-
-    sqlx::query(
-        "INSERT INTO skills \
-            (id, namespace, name, description, license, compatibility, allowed_tools, \
-             metadata, body_blob, digest, signature, signing_agent, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
-    )
-    .bind(&id)
-    .bind(&namespace)
-    .bind(name)
-    .bind(&description)
-    .bind(&license)
-    .bind(&compatibility)
-    .bind(&allowed_tools)
-    .bind(&metadata_str)
-    .bind(&body_blob)
-    .bind(&digest)
-    .bind(&signature)
-    .bind(&signing_agent)
-    .bind(now_secs)
-    .execute(&mut **tx)
-    .await
-    .map_err(|e| super::to_store_err("insert pg skill", e))?;
-
-    if let Some(ref prev_id) = prior_head {
-        sqlx::query("UPDATE skills SET superseded_by = $1 WHERE id = $2")
-            .bind(&id)
-            .bind(prev_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| super::to_store_err("supersede prior pg skill", e))?;
-    }
-
-    for (rpath, rkind, rblob, rdig, rsig) in &resources {
         sqlx::query(
-            "INSERT INTO skill_resources \
-                (skill_id, resource_path, resource_kind, content_blob, digest, signature) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO skills \
+                (id, namespace, name, description, license, compatibility, allowed_tools, \
+                 metadata, body_blob, digest, signature, signing_agent, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(&id)
-        .bind(rpath)
-        .bind(rkind)
-        .bind(rblob)
-        .bind(rdig)
-        .bind(rsig)
+        .bind(&namespace)
+        .bind(name)
+        .bind(&description)
+        .bind(&license)
+        .bind(&compatibility)
+        .bind(&allowed_tools)
+        .bind(&metadata_str)
+        .bind(&body_blob)
+        .bind(&digest)
+        .bind(&signature)
+        .bind(&signing_agent)
+        .bind(now_secs)
         .execute(&mut **tx)
         .await
-        .map_err(|e| super::to_store_err("insert pg skill_resource", e))?;
-    }
+        .map_err(|e| super::to_store_err("insert pg skill", e))?;
 
-    let resp = json!({
-        "id": id,
-        "skill_id": id,
-        "namespace": namespace,
-        "name": name,
-        (field_names::DESCRIPTION): description,
-        "digest": hex::encode(&digest),
-        (field_names::SIGNING_AGENT): signing_agent,
-        "signed": signature.is_some(),
-        (FIELD_SUPERSEDES): prior_head,
-        "resource_count": resources.len(),
-        (field_names::CREATED_AT): now_secs,
-    });
-    Ok((id, resp))
+        if let Some(ref prev_id) = prior_head {
+            sqlx::query("UPDATE skills SET superseded_by = $1 WHERE id = $2")
+                .bind(&id)
+                .bind(prev_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| super::to_store_err("supersede prior pg skill", e))?;
+        }
+
+        for (rpath, rkind, rblob, rdig, rsig) in &resources {
+            sqlx::query(
+                "INSERT INTO skill_resources \
+                    (skill_id, resource_path, resource_kind, content_blob, digest, signature) \
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(&id)
+            .bind(rpath)
+            .bind(rkind)
+            .bind(rblob)
+            .bind(rdig)
+            .bind(rsig)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| super::to_store_err("insert pg skill_resource", e))?;
+        }
+
+        let resp = json!({
+            "id": id,
+            "skill_id": id,
+            "namespace": namespace,
+            "name": name,
+            (field_names::DESCRIPTION): description,
+            "digest": hex::encode(&digest),
+            (field_names::SIGNING_AGENT): signing_agent,
+            "signed": signature.is_some(),
+            (FIELD_SUPERSEDES): prior_head,
+            "resource_count": resources.len(),
+            (field_names::CREATED_AT): now_secs,
+        });
+        Ok((id, resp))
+    }
 }
 
 /// H-8 / L-1 (`#10765`, `#10806`, `#2804`) — PostgreSQL parity gate mirroring

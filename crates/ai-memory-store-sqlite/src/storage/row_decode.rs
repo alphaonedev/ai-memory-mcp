@@ -431,6 +431,19 @@ pub use crate::models::sal_pure::{
     extract_kind_provenance, extract_mentioned_entity_id, memory_agent_id,
 };
 
+/// `#10817` / `#9273` — extract the denormalised `memories.review_due_at`
+/// column value from `metadata.review_due_at` so every SQLite Rust write path
+/// keeps the indexed column in lockstep without an `AFTER` trigger that
+/// rewrites `memories` (which corrupts FTS5 `memories_fts`).
+pub(crate) fn extract_review_due_at(metadata: &serde_json::Value) -> Option<String> {
+    metadata
+        .get(crate::models::review_due::META_REVIEW_DUE_AT)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// Resolve a `serde_json` `metadata` object's `agent_id` the way the SQL
 /// `json_patch(<base>, <existing provenance>)` overlay + `row_to_memory`
 /// resolve it: `None` = the key is ABSENT (the overlay leaves the base

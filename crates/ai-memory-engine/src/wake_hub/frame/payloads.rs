@@ -189,10 +189,12 @@ impl WakeMeta {
 
 fn str_from(raw: &[u8]) -> Result<String, FrameError> {
     let s = std::str::from_utf8(raw).map_err(|_| FrameError::MetaTruncated)?;
-    // #9640 — reject ASCII / Unicode control characters (NUL, CR, LF, ANSI ESC,
-    // C0/C1 controls) in wake frame metadata so peers cannot inject terminal
-    // escape sequences or fake log lines into `wake-listen`.
-    if s.chars().any(char::is_control) {
+    // #9640 — reject NUL, CR, ANSI ESC, and other ASCII/Unicode control
+    // characters in wake frame metadata so peers cannot inject terminal escape
+    // sequences or NUL bytes; LF (`\n`) remains permitted on the wire so JSON
+    // serialization preserves `#3578` literal value fidelity while human-readable
+    // `wake-listen` sanitizes it via `sanitize_terminal_text`.
+    if s.chars().any(|c| c.is_control() && c != '\n') {
         return Err(FrameError::MetaTruncated);
     }
     Ok(s.to_owned())

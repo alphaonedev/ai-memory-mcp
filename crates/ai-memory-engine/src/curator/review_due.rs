@@ -37,8 +37,6 @@ use crate::models::review_due::{
 };
 use crate::models::{Memory, MemoryScope};
 
-const SQL_UPDATE_MEMORY_METADATA: &str = "UPDATE memories SET metadata = ?1 WHERE id = ?2";
-
 /// Configuration bounding one deterministic [`run_review_due_sweep`] cycle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewDueSweepConfig {
@@ -282,9 +280,13 @@ pub fn review_due_a2a_task_id(memory_id: &str) -> String {
 /// Best-effort SQLite append of a content-free `#10813` `a2a_delivery_events`
 /// row for an emitted [`ReviewDueEvent`]. Creates the parent `a2a_tasks` row
 /// idempotently (`INSERT OR IGNORE`) so FK integrity holds.
-fn emit_review_due_a2a_sqlite(conn: &rusqlite::Connection, ev: &ReviewDueEvent) {
+fn emit_review_due_a2a_sqlite(
+    conn: &rusqlite::Connection,
+    ev: &ReviewDueEvent,
+) -> anyhow::Result<()> {
+    ai_memory_store_sqlite::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     let Some(ref owner) = ev.owner_agent_id else {
-        return;
+        return Ok(());
     };
     let task_id = review_due_a2a_task_id(&ev.memory_id);
     let context_id = format!("review_due:{}", ev.namespace);
@@ -313,6 +315,7 @@ fn emit_review_due_a2a_sqlite(conn: &rusqlite::Connection, ev: &ReviewDueEvent) 
             "review_due: sqlite a2a_delivery_append skipped"
         );
     }
+    Ok(())
 }
 
 /// Execute a full SQLite parked-note review sweep (`#10817`):
@@ -331,6 +334,9 @@ pub fn execute_review_due_sweep_sqlite(
     now: DateTime<Utc>,
     config: &ReviewDueSweepConfig,
 ) -> anyhow::Result<ReviewDueSweepReport> {
+    if !config.dry_run {
+        ai_memory_store_sqlite::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
+    }
     let scan_limit =
         i64::try_from(config.max_per_cycle.saturating_mul(10).max(500)).unwrap_or(i64::MAX);
     let sql = format!(
@@ -363,7 +369,7 @@ pub fn execute_review_due_sweep_sqlite(
             db_path,
             Some(details),
         );
-        emit_review_due_a2a_sqlite(conn, ev);
+        emit_review_due_a2a_sqlite(conn, ev).map_err(|e| e.to_string())?;
         Ok(())
     });
 
@@ -376,10 +382,7 @@ pub fn execute_review_due_sweep_sqlite(
         for mem in &candidates {
             if mutated_ids.contains(mem.id.as_str()) {
                 let meta_json = serde_json::to_string(&mem.metadata)?;
-                conn.execute(
-                    SQL_UPDATE_MEMORY_METADATA,
-                    rusqlite::params![meta_json, mem.id],
-                )?;
+                ai_memory_store_sqlite::storage::set_row_metadata(conn, &mem.id, &meta_json)?;
             }
         }
     }

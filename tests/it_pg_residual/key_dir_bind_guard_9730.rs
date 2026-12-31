@@ -370,6 +370,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: SANDBOX_USER,
     },
     SiteRow {
+        file: "crates/ai-memory-security/src/effective_policy/env_allowlist.rs",
+        site: "mod effective_policy::mod env_allowlist::const KNOWN_AI_MEMORY_ENV_VARS",
+        op: Op::Use,
+        reason: "boot-time allowlist of recognized AI_MEMORY_* env var names (#8258); reads or binds nothing",
+    },
+    SiteRow {
         file: "crates/ai-memory-security/src/encryption/mod.rs",
         site: "mod encryption::#[cfg(test)] mod tests::fn secure_tmp_key_dir",
         op: Op::Use,
@@ -3012,6 +3018,36 @@ const ALLOWED_SITES: &[SiteRow] = &[
     SiteRow {
         file: "crates/ai-memory-security/src/encryption/pqc_v3_tests.rs",
         site: "mod encryption::#[cfg(test)] mod pqc_v3_tests::fn private_0700_tempdir",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "tests/it_pg_pool_core/pqc_p3_reanchor_pg_2217_10521.rs",
+        site: "#[cfg(feature = \"sal-postgres\")] mod pqc_p3_reanchor_pg_2217_10521::fn v110_p0_9_pg_envelope_v3_and_cli_reseal_roundtrip",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "tests/it_pg_pool_core/pqc_p3_reanchor_pg_2217_10521.rs",
+        site: "#[cfg(feature = \"sal-postgres\")] mod pqc_p3_reanchor_pg_2217_10521::fn v110_h7_pg_reseal_record_stop_and_row_attest_roundtrip",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "tests/it_sqlite_auth_identity/pqc_p3_p4_suites_and_hash_10521.rs",
+        site: "mod pqc_p3_p4_suites_and_hash_10521::fn v110_p0_9_sqlite_envelope_v3_and_cli_reseal_roundtrip",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "tests/it_sqlite_auth_identity/pqc_p3_p4_suites_and_hash_10521.rs",
+        site: "mod pqc_p3_p4_suites_and_hash_10521::fn v110_p0_9_honest_crypto_posture_and_live_hash_algorithm_enforcement",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "tests/it_sqlite_auth_identity/pqc_p3_p4_suites_and_hash_10521.rs",
+        site: "mod pqc_p3_p4_suites_and_hash_10521::fn v110_h7_sqlite_reseal_record_stop_and_row_attest_roundtrip",
         op: Op::Use,
         reason: SANDBOX_USER,
     },
@@ -6221,7 +6257,7 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 465;
+const ALLOWED_SITES_COUNT: usize = 471;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 49;
 /// Rows of `NON_RUST`.
