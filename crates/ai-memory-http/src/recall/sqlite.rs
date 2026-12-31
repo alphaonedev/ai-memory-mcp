@@ -529,6 +529,19 @@ pub(super) async fn execute_sqlite_recall(
                 }
             } else {
                 let ids_owned: Vec<String> = r.iter().map(|(m, _)| m.id.clone()).collect();
+                let live_refs = if r.iter().any(|(m, _)| !m.falsifiers.is_empty()) {
+                    let all_falsifiers: Vec<crate::models::Falsifier> = r
+                        .iter()
+                        .flat_map(|(m, _)| m.falsifiers.iter().cloned())
+                        .collect();
+                    tokio::task::spawn_blocking(move || {
+                        crate::models::resolve_live_source_refs_batch(all_falsifiers.iter())
+                    })
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    std::collections::BTreeMap::new()
+                };
                 let out: Vec<serde_json::Value> = r
                     .iter()
                     .filter_map(|(m, s)| match serde_json::to_value(m) {
@@ -542,8 +555,6 @@ pub(super) async fn execute_sqlite_recall(
                                     ),
                                 );
                                 if !m.falsifiers.is_empty() {
-                                    let live_refs =
-                                        crate::models::resolve_live_source_refs(&m.falsifiers);
                                     crate::models::attach_falsifier_signals(
                                         obj,
                                         &m.falsifiers,

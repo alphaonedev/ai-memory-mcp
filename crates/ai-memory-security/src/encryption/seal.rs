@@ -72,9 +72,124 @@ pub fn seal_would_mint(content: &str, agent_id: &str) -> Result<bool> {
         use super::keystore::{FileKemKeyStore, KemKeyStore as _};
         let dir = super::keypair::keypair_persist_dir()?;
         let store = FileKemKeyStore::new(dir);
-        return Ok(store.load_keypair(agent_id)?.is_none());
+        return Ok(store.public_key(agent_id)?.is_none());
     }
     Ok(load_keypair(agent_id)?.is_none())
+}
+
+/// Pre-resolved key state returned by [`seal_preflight_bound`] so guarded
+/// write paths (`write_seal.rs` / `row_decode.rs`) check key presence and
+/// obtain the cached recipient key in ONE single pass instead of double-loading
+/// across `seal_would_mint` + `seal_content_bound`.
+#[derive(Debug, Clone)]
+pub enum SealPreflight {
+    /// At-rest encryption is disabled or `content` is empty.
+    Disabled,
+    /// Encryption is enabled and no live key exists yet; caller must run the
+    /// `#3718` sealed-rows count guard before minting.
+    WouldMint,
+    /// Envelope v3 (`0x06`) is active and the cached ML-KEM-1024 public key is
+    /// already verified and ready to seal without another keystore lookup.
+    ReadyV3(super::mlkem_keypair::MlKemPublicKey),
+    /// Classical per-record (`0x03`) is active and the cached X25519 public key
+    /// is already ready to seal without another keystore lookup.
+    ReadyClassical(PublicKey),
+}
+
+impl SealPreflight {
+    /// True iff sealing would mint a brand-new keypair (triggering the `#3718`
+    /// sealed-row count guard).
+    #[must_use]
+    pub const fn would_mint(&self) -> bool {
+        matches!(self, Self::WouldMint)
+    }
+}
+
+/// Directory-explicit Envelope v3 preflight core used by
+/// [`seal_preflight_bound`] (and hermetic unit tests with zero env mutation).
+pub(super) fn seal_preflight_v3_in(
+    content: &str,
+    agent_id: &str,
+    dir: &std::path::Path,
+) -> Result<SealPreflight> {
+    if content.is_empty() {
+        return Ok(SealPreflight::Disabled);
+    }
+    if agent_id.is_empty() {
+        return Err(anyhow!(
+            "encryption at rest is enabled (Envelope v3) but memory has no agent_id — \
+             refusing to store plaintext"
+        ));
+    }
+    use super::keystore::{FileKemKeyStore, KemKeyStore as _};
+    let store = FileKemKeyStore::new(dir);
+    match store.public_key(agent_id)? {
+        Some(pk) => Ok(SealPreflight::ReadyV3(pk)),
+        None => Ok(SealPreflight::WouldMint),
+    }
+}
+
+/// Single-pass preflight for guarded at-rest sealing: checks activation,
+/// validates `agent_id`, and returns a cached public key when already present
+/// (eliminating the double load between `seal_would_mint` and
+/// `seal_content_bound`).
+///
+/// # Errors
+/// Fails closed if encryption is enabled with an empty `agent_id`, or if the
+/// key directory / key file fails security checks.
+pub fn seal_preflight_bound(content: &str, agent_id: &str) -> Result<SealPreflight> {
+    if !encryption_enabled(None) || content.is_empty() {
+        return Ok(SealPreflight::Disabled);
+    }
+    if active_envelope_v3_enabled() {
+        let dir = super::keypair::keypair_persist_dir()?;
+        return seal_preflight_v3_in(content, agent_id, &dir);
+    }
+    if agent_id.is_empty() {
+        return Err(anyhow!(
+            "at-rest encryption enabled but memory has no agent_id to key encryption to (fail-closed)"
+        ));
+    }
+    match load_keypair(agent_id)? {
+        Some(kp) => Ok(SealPreflight::ReadyClassical(kp.public)),
+        None => Ok(SealPreflight::WouldMint),
+    }
+}
+
+/// Complete a bound at-rest seal using the pre-resolved [`SealPreflight`]
+/// without re-reading keys from disk on the warm path.
+///
+/// # Errors
+/// Fails closed on empty `memory_id` (Envelope v3), keystore persistence error,
+/// or AEAD failure.
+pub fn seal_content_with_preflight(
+    preflight: SealPreflight,
+    content: &str,
+    agent_id: &str,
+    memory_id: &str,
+) -> Result<Option<(Vec<u8>, String)>> {
+    match preflight {
+        SealPreflight::Disabled => Ok(None),
+        SealPreflight::ReadyV3(pk) => {
+            if memory_id.is_empty() {
+                return Err(anyhow!(
+                    "encryption at rest is enabled (Envelope v3) but memory has no memory_id — \
+                     refusing to store unbound ciphertext"
+                ));
+            }
+            let bytes = super::envelope_v3::seal_content_v3(
+                content,
+                &pk,
+                super::envelope_v3::EnvelopeV3Binding::new(agent_id, memory_id),
+            )?;
+            Ok(Some((bytes, String::new())))
+        }
+        SealPreflight::ReadyClassical(pk) => {
+            let sealed = seal_content_per_record(content, &pk)?;
+            Ok(Some((sealed, String::new())))
+        }
+        SealPreflight::WouldMint => seal_content_bound(content, agent_id, memory_id),
+    }
 }
 
 /// `#10521` Phase 2 — seal `content` with row-identity binding (`memory_id`).

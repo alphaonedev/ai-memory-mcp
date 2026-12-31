@@ -461,16 +461,19 @@ pub fn seal_content_v3_with_store(
     memory_id: &str,
     store: &dyn super::keystore::KemKeyStore,
 ) -> Result<Vec<u8>> {
-    let kp = store.get_or_create_keypair(agent_id)?;
+    let public = store.get_or_create_public_key(agent_id)?;
     seal_content_v3(
         content,
-        &kp.public,
+        &public,
         EnvelopeV3Binding::new(agent_id, memory_id),
     )
 }
 
 /// Open an Envelope v3 (`0x06`) using an arbitrary [`super::keystore::KemKeyStore`]
 /// boundary (read-never-mints: returns [`super::KeyAbsent`] if missing).
+///
+/// Loads only the secret decapsulation key (`KemKeyStore::secret_key`), never
+/// touching `.mlkem1024.pub` on file-backed stores.
 ///
 /// # Errors
 /// Returns [`super::KeyAbsent`] if the ML-KEM-1024 private key is absent in
@@ -481,7 +484,7 @@ pub fn open_content_v3_with_store(
     memory_id: &str,
     store: &dyn super::keystore::KemKeyStore,
 ) -> Result<String> {
-    let kp = store.load_keypair(agent_id)?.ok_or_else(|| {
+    let secret = store.secret_key(agent_id)?.ok_or_else(|| {
         let dir = super::keypair::keypair_persist_dir().unwrap_or_default();
         let (_, expected_path) = mlkem_key_paths(agent_id, &dir);
         anyhow::Error::new(super::KeyAbsent {
@@ -491,7 +494,7 @@ pub fn open_content_v3_with_store(
     })?;
     open_content_v3(
         envelope_bytes,
-        &kp.secret,
+        &secret,
         EnvelopeV3Binding::new(agent_id, memory_id),
     )
 }
@@ -586,11 +589,11 @@ pub fn reseal_agent_envelope_to_v3_with_store(
             expected_path,
         })
     })?;
-    let mlkem_kp = store.get_or_create_keypair(agent_id)?;
+    let mlkem_pk = store.get_or_create_public_key(agent_id)?;
     reseal_v2_to_v3(
         classical_envelope_bytes,
         &x25519_kp.secret,
-        &mlkem_kp.public,
+        &mlkem_pk,
         EnvelopeV3Binding::new(agent_id, memory_id),
     )
 }

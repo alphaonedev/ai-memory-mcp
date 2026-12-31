@@ -205,8 +205,13 @@ const MAX_SOURCE_REF_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum parent directories ascended when locating `.git/HEAD` for `git:<sha>` refs.
 const MAX_GIT_HEAD_ASCENT_DEPTH: usize = 8;
 
-/// Resolve live active `source_ref` values for a slice of falsifiers without
-/// spawning subprocesses or risking unbounded I/O.
+/// Resolve live active `source_ref` values for a batch of falsifiers across
+/// one or more memories without spawning subprocesses or risking unbounded I/O.
+///
+/// Reads `AI_MEMORY_ACTIVE_SOURCE_REFS` once, resolves `.git/HEAD` at most
+/// once, canonicalizes the working directory at most once, and hashes each
+/// unique `file:<rel>` path at most once per call (preserving per-segment
+/// `symlink_metadata`, `O_NOFOLLOW | O_NONBLOCK`, and the 4 MiB file cap).
 ///
 /// Sources consulted (in increasing precedence, so explicit env overrides win):
 /// 1. Current binary version (`"binary"` -> `"binary:v<CARGO_PKG_VERSION>"`).
@@ -218,7 +223,9 @@ const MAX_GIT_HEAD_ASCENT_DEPTH: usize = 8;
 ///    `file:<rel>@missing` so staleness triggers `NeedsRecheck`.
 /// 4. Explicit entries in `AI_MEMORY_ACTIVE_SOURCE_REFS`.
 #[must_use]
-pub fn resolve_live_source_refs(falsifiers: &[Falsifier]) -> BTreeMap<String, String> {
+pub fn resolve_live_source_refs_batch<'a>(
+    falsifiers: impl Iterator<Item = &'a Falsifier>,
+) -> BTreeMap<String, String> {
     let mut refs = BTreeMap::new();
     refs.insert(
         "binary".to_string(),
@@ -238,6 +245,10 @@ pub fn resolve_live_source_refs(falsifiers: &[Falsifier]) -> BTreeMap<String, St
     }
 
     let mut need_git_len: Option<usize> = None;
+    let mut seen_file_prefixes: std::collections::HashSet<&'a str> =
+        std::collections::HashSet::new();
+    let mut cached_cwd: Option<Option<std::path::PathBuf>> = None;
+
     for f in falsifiers {
         if f.status != FalsifierStatus::Active {
             continue;
@@ -254,9 +265,20 @@ pub fn resolve_live_source_refs(falsifiers: &[Falsifier]) -> BTreeMap<String, St
             && let Some(rel_path) = prefix.strip_prefix("file:")
             && let Some(bound_hex) = rest.strip_prefix("sha256:")
             && !refs.contains_key(prefix)
-            && let Some(resolved) = hash_safe_relative_file(rel_path, bound_hex.len())
+            && seen_file_prefixes.insert(prefix)
         {
-            refs.insert(prefix.to_string(), format!("{prefix}@{resolved}"));
+            let cwd_opt = cached_cwd
+                .get_or_insert_with(|| {
+                    std::env::current_dir()
+                        .ok()
+                        .and_then(|d| std::fs::canonicalize(d).ok())
+                })
+                .as_deref();
+            if let Some(cwd) = cwd_opt
+                && let Some(resolved) = hash_safe_relative_file_in(cwd, rel_path, bound_hex.len())
+            {
+                refs.insert(prefix.to_string(), format!("{prefix}@{resolved}"));
+            }
         }
     }
 
@@ -268,6 +290,15 @@ pub fn resolve_live_source_refs(falsifiers: &[Falsifier]) -> BTreeMap<String, St
     }
 
     refs
+}
+
+/// Resolve live active `source_ref` values for a slice of falsifiers without
+/// spawning subprocesses or risking unbounded I/O.
+///
+/// Convenience wrapper over [`resolve_live_source_refs_batch`].
+#[must_use]
+pub fn resolve_live_source_refs(falsifiers: &[Falsifier]) -> BTreeMap<String, String> {
+    resolve_live_source_refs_batch(falsifiers.iter())
 }
 
 fn read_cwd_git_head_sha() -> Option<String> {
@@ -338,7 +369,17 @@ fn read_cwd_git_head_sha() -> Option<String> {
     None
 }
 
+#[cfg(test)]
 fn hash_safe_relative_file(rel_path: &str, hex_len: usize) -> Option<String> {
+    let cwd = std::fs::canonicalize(std::env::current_dir().ok()?).ok()?;
+    hash_safe_relative_file_in(&cwd, rel_path, hex_len)
+}
+
+fn hash_safe_relative_file_in(
+    cwd: &std::path::Path,
+    rel_path: &str,
+    hex_len: usize,
+) -> Option<String> {
     use std::io::Read as _;
     use std::path::{Component, Path};
     if rel_path.is_empty() {
@@ -356,8 +397,7 @@ fn hash_safe_relative_file(rel_path: &str, hex_len: usize) -> Option<String> {
         return None;
     }
     // M-1: verify no intermediate or leaf symlink escapes the workspace root.
-    let cwd = std::fs::canonicalize(std::env::current_dir().ok()?).ok()?;
-    let mut walk = cwd.clone();
+    let mut walk = cwd.to_path_buf();
     for comp in path.components() {
         if let Component::Normal(seg) = comp {
             walk.push(seg);
@@ -379,7 +419,7 @@ fn hash_safe_relative_file(rel_path: &str, hex_len: usize) -> Option<String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("missing".to_string()),
         Err(_) => return None,
     };
-    if !canon.starts_with(&cwd) {
+    if !canon.starts_with(cwd) {
         return None;
     }
     // M-1: open with O_NOFOLLOW | O_NONBLOCK and fstat() on the opened fd to
@@ -712,5 +752,87 @@ mod tests {
             assert!(short.starts_with("sha256:"));
             assert_eq!(short.len(), 7 + 12);
         }
+    }
+
+    #[test]
+    fn resolve_live_source_refs_batch_dedups_across_memories() {
+        let mem1 = vec![
+            Falsifier {
+                condition: "m1 git".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some("git:0000000".to_string()),
+            },
+            Falsifier {
+                condition: "m1 cargo".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some("file:Cargo.toml@sha256:00000000".to_string()),
+            },
+            Falsifier {
+                condition: "m1 traversal".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some("file:../escape.txt@sha256:abcd".to_string()),
+            },
+        ];
+        let mem2 = vec![
+            Falsifier {
+                condition: "m2 git longer".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some("git:000000000000".to_string()),
+            },
+            Falsifier {
+                condition: "m2 duplicate cargo".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some("file:Cargo.toml@sha256:11111111".to_string()),
+            },
+            Falsifier {
+                condition: "m2 duplicate traversal".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some("file:../escape.txt@sha256:ef01".to_string()),
+            },
+            Falsifier {
+                condition: "m2 missing".to_string(),
+                evidence_kind: None,
+                check_uri: None,
+                status: FalsifierStatus::Active,
+                source_ref: Some("file:nonexistent-batch-probe-77777.txt@sha256:abcd".to_string()),
+            },
+        ];
+
+        let batches = [mem1.as_slice(), mem2.as_slice()];
+        let batch_refs =
+            resolve_live_source_refs_batch(batches.iter().flat_map(|slice| slice.iter()));
+        let combined: Vec<Falsifier> = mem1.into_iter().chain(mem2).collect();
+        let single_refs = resolve_live_source_refs(&combined);
+
+        assert_eq!(batch_refs, single_refs);
+        assert!(batch_refs.contains_key("binary"));
+        assert!(
+            batch_refs
+                .get("git")
+                .is_some_and(|v| v.starts_with("git:") && v.len() == "git:".len() + 12)
+        );
+        assert!(!batch_refs.contains_key("file:../escape.txt"));
+        assert_eq!(
+            batch_refs
+                .get("file:nonexistent-batch-probe-77777.txt")
+                .map(String::as_str),
+            Some("file:nonexistent-batch-probe-77777.txt@missing")
+        );
+
+        let empty_refs = resolve_live_source_refs_batch(std::iter::empty());
+        assert!(empty_refs.contains_key("binary"));
+        assert!(!empty_refs.contains_key("git"));
     }
 }

@@ -8,7 +8,7 @@
 //! + monotonic `sovereign_class` downgrade trigger), and `CV-B6` (forward-only
 //! append rollback cloning `v1` → new `v3` row with `M-15` refusal).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use sqlx::Row as _;
 use uuid::Uuid;
@@ -568,6 +568,40 @@ impl super::PostgresStore {
         let class = ClassificationLevel::from_str_fail_closed(&raw_class);
         let explicit = has_digest || class != ClassificationLevel::Restricted;
         Ok((class, explicit))
+    }
+
+    /// Batch lookup of persisted `(sovereign_class, persisted_explicit)` for a
+    /// slice of memory IDs (`CV-B5`) in ONE single `WHERE id = ANY($1)` query.
+    ///
+    /// Short-circuits to an empty map without touching PostgreSQL when `ids` is
+    /// empty. Missing IDs are absent from the returned map; callers treat absent
+    /// keys as `(ClassificationLevel::Restricted, false)` matching
+    /// [`Self::memory_sovereign_classification`].
+    ///
+    /// # Errors
+    /// Propagates `sqlx` query errors.
+    pub async fn memory_sovereign_classifications_batch(
+        &self,
+        ids: &[String],
+    ) -> StoreResult<HashMap<String, (ClassificationLevel, bool)>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT id, sovereign_class, payload_blake3_digest IS NOT NULL \
+             FROM memories WHERE id = ANY($1)",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| super::to_store_err("batch select memory sovereign_class", e))?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for (id, raw_class, has_digest) in rows {
+            let class = ClassificationLevel::from_str_fail_closed(&raw_class);
+            let explicit = has_digest || class != ClassificationLevel::Restricted;
+            out.insert(id, (class, explicit));
+        }
+        Ok(out)
     }
 
     /// Look up `metadata->>'agent_id'` for fail-closed `CV-B2` owner checks.

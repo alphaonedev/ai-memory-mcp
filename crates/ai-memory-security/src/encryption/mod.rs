@@ -53,15 +53,17 @@ pub(crate) use keypair::{
 pub use mlkem_keypair::{
     MLKEM1024_CT_LEN, MLKEM1024_PRIV_LEN, MLKEM1024_PRIV_SUFFIX, MLKEM1024_PUB_LEN,
     MLKEM1024_PUB_SUFFIX, MLKEM1024_SS_LEN, MlKemKeypair, MlKemPublicKey, MlKemSecretKey,
-    get_or_create_mlkem_keypair, get_or_create_mlkem_keypair_in, load_mlkem_keypair,
-    load_mlkem_keypair_in, mlkem_key_paths,
+    evict_cached_mlkem_keypair, get_or_create_mlkem_keypair, get_or_create_mlkem_keypair_in,
+    get_or_create_mlkem_public_key_in, load_mlkem_keypair, load_mlkem_keypair_in,
+    load_mlkem_public_key_in, load_mlkem_secret_key_in, mlkem_key_paths,
 };
 pub use scope::{RecordBinding, SCOPE_ENVELOPE_VERSION};
 use seal::RECORD_DEK_LEN;
 pub use seal::{
-    ENV_ENCRYPT_AT_REST, ENV_ENVELOPE_VERSION, active_envelope_v3_enabled,
+    ENV_ENCRYPT_AT_REST, ENV_ENVELOPE_VERSION, SealPreflight, active_envelope_v3_enabled,
     crypto_erasable_envelope_version_codes, encryption_enabled, envelope_is_erased,
-    seal_content_bound, seal_content_per_record, seal_would_mint,
+    seal_content_bound, seal_content_per_record, seal_content_with_preflight, seal_preflight_bound,
+    seal_would_mint,
 };
 pub use seal::{open_content, seal_content};
 

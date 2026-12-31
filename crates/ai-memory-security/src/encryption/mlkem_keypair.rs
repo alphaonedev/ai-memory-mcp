@@ -16,11 +16,223 @@
 //! `mode & 0o077 == 0`, length-checked, and wrapped in `Zeroizing` buffers so
 //! no TOCTOU or lingering secret bytes survive.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow};
 use aws_lc_rs::kem::{Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_1024};
 use zeroize::Zeroizing;
+
+/// Upper bound on entries retained in each in-process ML-KEM-1024 key cache.
+const MLKEM_CACHE_MAX_ENTRIES: usize = 256;
+
+/// On-disk identity + metadata fingerprint for cache validation. Any rotation,
+/// atomic rename (`ino`), overwrite (`mtime`/`ctime`/`len`), or permission
+/// change (`mode`) changes the stamp and forces immediate cache invalidation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct KeyFileStamp {
+    dev: u64,
+    ino: u64,
+    mtime_secs: i64,
+    mtime_nanos: i64,
+    ctime_secs: i64,
+    ctime_nanos: i64,
+    len: u64,
+    mode: u32,
+}
+
+#[cfg(unix)]
+fn file_stamp(meta: &std::fs::Metadata) -> KeyFileStamp {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    KeyFileStamp {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        mtime_secs: meta.mtime(),
+        mtime_nanos: meta.mtime_nsec(),
+        ctime_secs: meta.ctime(),
+        ctime_nanos: meta.ctime_nsec(),
+        len: meta.len(),
+        mode: meta.permissions().mode() & 0o777,
+    }
+}
+
+#[cfg(not(unix))]
+fn file_stamp(meta: &std::fs::Metadata) -> KeyFileStamp {
+    let (mtime_secs, mtime_nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or((0, 0), |d| {
+            (
+                i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                i64::from(d.subsec_nanos()),
+            )
+        });
+    KeyFileStamp {
+        dev: 0,
+        ino: 0,
+        mtime_secs,
+        mtime_nanos,
+        ctime_secs: 0,
+        ctime_nanos: 0,
+        len: meta.len(),
+        mode: 0,
+    }
+}
+
+type SecretCacheMap = HashMap<PathBuf, (KeyFileStamp, MlKemSecretKey)>;
+type PublicCacheMap = HashMap<PathBuf, (KeyFileStamp, MlKemPublicKey)>;
+
+fn mlkem_secret_cache() -> &'static Mutex<SecretCacheMap> {
+    static CACHE: OnceLock<Mutex<SecretCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn mlkem_public_cache() -> &'static Mutex<PublicCacheMap> {
+    static CACHE: OnceLock<Mutex<PublicCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static MLKEM_PRIV_DISK_LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static MLKEM_PUB_DISK_LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Normalize `path` by canonicalizing its parent directory (never following the
+/// leaf filename so leaf symlinks are never dereferenced).
+fn canonical_cache_key(path: &Path) -> PathBuf {
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+    {
+        return canon_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
+fn cache_evict<V>(cache: &Mutex<HashMap<PathBuf, (KeyFileStamp, V)>>, key: &Path) {
+    if let Ok(mut guard) = cache.lock() {
+        guard.remove(key);
+    }
+}
+
+fn cache_get<V: Clone>(
+    cache: &Mutex<HashMap<PathBuf, (KeyFileStamp, V)>>,
+    key: &Path,
+    expected: KeyFileStamp,
+) -> Option<V> {
+    let guard = cache.lock().ok()?;
+    let (stamp, val) = guard.get(key)?;
+    if *stamp == expected {
+        Some(val.clone())
+    } else {
+        None
+    }
+}
+
+fn cache_insert<V>(
+    cache: &Mutex<HashMap<PathBuf, (KeyFileStamp, V)>>,
+    key: PathBuf,
+    stamp: KeyFileStamp,
+    val: V,
+) {
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MLKEM_CACHE_MAX_ENTRIES
+            && !guard.contains_key(&key)
+            && let Some(evict_key) = guard.keys().next().cloned()
+        {
+            guard.remove(&evict_key);
+        }
+        guard.insert(key, (stamp, val));
+    }
+}
+
+/// Drop `agent_id`'s cached ML-KEM-1024 secret and public keys for `dir`.
+/// Zeroizes evicted secret bytes via `MlKemSecretKey`'s `Zeroizing` drop impl.
+pub fn evict_cached_mlkem_keypair(agent_id: &str, dir: &Path) {
+    let (pub_path, priv_path) = mlkem_key_paths(agent_id, dir);
+    cache_evict(mlkem_secret_cache(), &canonical_cache_key(&priv_path));
+    cache_evict(mlkem_public_cache(), &canonical_cache_key(&pub_path));
+}
+
+fn stat_priv_key(priv_path: &Path) -> Result<Option<KeyFileStamp>> {
+    let meta = match std::fs::symlink_metadata(priv_path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(anyhow!(e))
+                .with_context(|| format!("stat mlkem1024 private key {}", priv_path.display()));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(anyhow!(
+            "mlkem1024 private key {} is not a regular file (symlink/special refused)",
+            priv_path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(anyhow!(
+                "mlkem1024 private key {} has insecure mode {mode:o}; refusing to load. \
+                 Restore with: chmod 0600 {}",
+                priv_path.display(),
+                priv_path.display()
+            ));
+        }
+    }
+    Ok(Some(file_stamp(&meta)))
+}
+
+fn stat_pub_key(pub_path: &Path) -> Result<KeyFileStamp> {
+    let meta = std::fs::symlink_metadata(pub_path)
+        .with_context(|| format!("stat mlkem1024 public key {}", pub_path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(anyhow!(
+            "mlkem1024 public key {} is not a regular file (symlink/special refused)",
+            pub_path.display()
+        ));
+    }
+    Ok(file_stamp(&meta))
+}
+
+fn load_pub_key_after_chain_check(pub_path: &Path) -> Result<MlKemPublicKey> {
+    use std::io::Read as _;
+
+    let cache_key = canonical_cache_key(pub_path);
+    let stamp = match stat_pub_key(pub_path) {
+        Ok(s) => s,
+        Err(e) => {
+            cache_evict(mlkem_public_cache(), &cache_key);
+            return Err(e);
+        }
+    };
+    if let Some(cached) = cache_get(mlkem_public_cache(), &cache_key, stamp) {
+        return Ok(cached);
+    }
+
+    cache_evict(mlkem_public_cache(), &cache_key);
+    let f_pub = crate::open_regular_file_nonblock(pub_path)
+        .with_context(|| format!("reading mlkem1024 public key {}", pub_path.display()))?;
+    let fd_meta = f_pub
+        .metadata()
+        .with_context(|| format!("stat mlkem1024 public key {}", pub_path.display()))?;
+    let fd_stamp = file_stamp(&fd_meta);
+    let pub_cap = (MLKEM1024_PUB_LEN as u64).saturating_add(1);
+    let mut pub_bytes = Vec::new();
+    f_pub
+        .take(pub_cap)
+        .read_to_end(&mut pub_bytes)
+        .with_context(|| format!("reading mlkem1024 public key {}", pub_path.display()))?;
+    let public = MlKemPublicKey::from_bytes(&pub_bytes)?;
+    #[cfg(test)]
+    MLKEM_PUB_DISK_LOADS.with(|c| c.set(c.get().saturating_add(1)));
+    cache_insert(mlkem_public_cache(), cache_key, fd_stamp, public.clone());
+    Ok(public)
+}
 
 /// FIPS 203 ML-KEM-1024 public encapsulation key length in bytes.
 pub const MLKEM1024_PUB_LEN: usize = 1568;
@@ -265,22 +477,63 @@ fn save_mlkem_keypair_to_disk(kp: &MlKemKeypair, dir: &Path) -> Result<()> {
         )
         .with_context(|| format!("writing mlkem1024 public key {}", pub_path.display()))?,
     );
-    report.finish()
+    let res = report.finish();
+    // Prime or invalidate caches to match the freshly written on-disk files.
+    let priv_key = canonical_cache_key(&priv_path);
+    let pub_key = canonical_cache_key(&pub_path);
+    cache_evict(mlkem_secret_cache(), &priv_key);
+    cache_evict(mlkem_public_cache(), &pub_key);
+    if res.is_ok() {
+        if let Ok(Some(priv_stamp)) = stat_priv_key(&priv_path) {
+            cache_insert(
+                mlkem_secret_cache(),
+                priv_key,
+                priv_stamp,
+                kp.secret.clone(),
+            );
+        }
+        if let Ok(pub_stamp) = stat_pub_key(&pub_path) {
+            cache_insert(mlkem_public_cache(), pub_key, pub_stamp, kp.public.clone());
+        }
+    }
+    res
 }
 
-/// Read-only load of `agent_id`'s ML-KEM-1024 keypair from `dir`. Never mints:
-/// returns `Ok(None)` if `.mlkem1024.priv` is absent. Refuses insecure file
-/// permissions (`mode & 0o077 != 0`), symlinks/FIFOs, or corrupt key sizes.
+/// Read-only cached load of `agent_id`'s ML-KEM-1024 **secret** decapsulation
+/// key from `dir` without touching `.mlkem1024.pub` (decrypt-only hot path).
+/// Never mints: returns `Ok(None)` if `.mlkem1024.priv` is absent.
+///
+/// Re-verifies `enforce_key_path_chain_secure` and `symlink_metadata` on every
+/// lookup so key rotation, deletion, symlink replacement, or permission
+/// loosening (`mode & 0o077 != 0`) invalidates the cache immediately and fails
+/// closed.
 ///
 /// # Errors
 /// Returns an error if the directory chain is insecure, permissions are lax,
-/// the file cannot be read, or the key bytes are malformed.
-pub fn load_mlkem_keypair_in(agent_id: &str, dir: &Path) -> Result<Option<MlKemKeypair>> {
+/// the file is a symlink/non-regular/unreadable, or key bytes are malformed.
+pub fn load_mlkem_secret_key_in(agent_id: &str, dir: &Path) -> Result<Option<MlKemSecretKey>> {
     use std::io::Read as _;
 
-    let (pub_path, priv_path) = mlkem_key_paths(agent_id, dir);
+    let (_, priv_path) = mlkem_key_paths(agent_id, dir);
     crate::identity::keypair::enforce_key_path_chain_secure(dir, &priv_path)?;
 
+    let cache_key = canonical_cache_key(&priv_path);
+    let stamp = match stat_priv_key(&priv_path) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            cache_evict(mlkem_secret_cache(), &cache_key);
+            return Ok(None);
+        }
+        Err(e) => {
+            cache_evict(mlkem_secret_cache(), &cache_key);
+            return Err(e);
+        }
+    };
+    if let Some(cached) = cache_get(mlkem_secret_cache(), &cache_key, stamp) {
+        return Ok(Some(cached));
+    }
+
+    cache_evict(mlkem_secret_cache(), &cache_key);
     let f_priv = match crate::open_regular_file_nonblock(&priv_path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -289,12 +542,12 @@ pub fn load_mlkem_keypair_in(agent_id: &str, dir: &Path) -> Result<Option<MlKemK
                 .with_context(|| format!("reading mlkem1024 private key {}", priv_path.display()));
         }
     };
+    let meta = f_priv
+        .metadata()
+        .with_context(|| format!("stat mlkem1024 private key {}", priv_path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let meta = f_priv
-            .metadata()
-            .with_context(|| format!("stat mlkem1024 private key {}", priv_path.display()))?;
         let mode = meta.permissions().mode() & 0o777;
         if mode & 0o077 != 0 {
             return Err(anyhow!(
@@ -305,6 +558,7 @@ pub fn load_mlkem_keypair_in(agent_id: &str, dir: &Path) -> Result<Option<MlKemK
             ));
         }
     }
+    let fd_stamp = file_stamp(&meta);
 
     let cap = (MLKEM1024_PRIV_LEN as u64).saturating_add(1);
     let mut priv_bytes = Zeroizing::new(Vec::new());
@@ -313,16 +567,72 @@ pub fn load_mlkem_keypair_in(agent_id: &str, dir: &Path) -> Result<Option<MlKemK
         .read_to_end(&mut priv_bytes)
         .with_context(|| format!("reading mlkem1024 private key {}", priv_path.display()))?;
     let secret = MlKemSecretKey::from_bytes(&priv_bytes)?;
+    #[cfg(test)]
+    MLKEM_PRIV_DISK_LOADS.with(|c| c.set(c.get().saturating_add(1)));
+    cache_insert(mlkem_secret_cache(), cache_key, fd_stamp, secret.clone());
+    Ok(Some(secret))
+}
 
-    let f_pub = crate::open_regular_file_nonblock(&pub_path)
-        .with_context(|| format!("reading mlkem1024 public key {}", pub_path.display()))?;
-    let pub_cap = (MLKEM1024_PUB_LEN as u64).saturating_add(1);
-    let mut pub_bytes = Vec::new();
-    f_pub
-        .take(pub_cap)
-        .read_to_end(&mut pub_bytes)
-        .with_context(|| format!("reading mlkem1024 public key {}", pub_path.display()))?;
-    let public = MlKemPublicKey::from_bytes(&pub_bytes)?;
+/// Read-only cached load of `agent_id`'s ML-KEM-1024 **public** encapsulation
+/// key from `dir` without reading `.mlkem1024.priv` bytes (encrypt-only hot
+/// path). Still verifies `enforce_key_path_chain_secure` and `.priv` stat
+/// (`0600`, regular file, exact 3,168-byte length) so sealing never encrypts
+/// to an orphaned `.pub` whose `.priv` is missing, insecure, or truncated.
+///
+/// # Errors
+/// Returns an error if the directory chain is insecure, `.priv` has lax perms
+/// or wrong length, or `.pub` is missing/corrupt.
+pub fn load_mlkem_public_key_in(agent_id: &str, dir: &Path) -> Result<Option<MlKemPublicKey>> {
+    let (pub_path, priv_path) = mlkem_key_paths(agent_id, dir);
+    crate::identity::keypair::enforce_key_path_chain_secure(dir, &priv_path)?;
+
+    let priv_key = canonical_cache_key(&priv_path);
+    let pub_key = canonical_cache_key(&pub_path);
+    let priv_stamp = match stat_priv_key(&priv_path) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            cache_evict(mlkem_secret_cache(), &priv_key);
+            cache_evict(mlkem_public_cache(), &pub_key);
+            return Ok(None);
+        }
+        Err(e) => {
+            cache_evict(mlkem_secret_cache(), &priv_key);
+            cache_evict(mlkem_public_cache(), &pub_key);
+            return Err(e);
+        }
+    };
+    if priv_stamp.len != MLKEM1024_PRIV_LEN as u64 {
+        cache_evict(mlkem_secret_cache(), &priv_key);
+        cache_evict(mlkem_public_cache(), &pub_key);
+        return Err(anyhow!(
+            "mlkem1024 private key {} has {} bytes, expected {MLKEM1024_PRIV_LEN}",
+            priv_path.display(),
+            priv_stamp.len
+        ));
+    }
+
+    Ok(Some(load_pub_key_after_chain_check(&pub_path)?))
+}
+
+/// Read-only load of `agent_id`'s ML-KEM-1024 keypair from `dir`. Never mints:
+/// returns `Ok(None)` if `.mlkem1024.priv` is absent. Refuses insecure file
+/// permissions (`mode & 0o077 != 0`), symlinks/FIFOs, or corrupt key sizes.
+///
+/// Uses the bounded stat-validated in-process cache so repeated lookups avoid
+/// redundant disk reads and `aws-lc-rs` key re-validation while invalidating
+/// immediately on rotation, deletion, or permission change.
+///
+/// # Errors
+/// Returns an error if the directory chain is insecure, permissions are lax,
+/// the file cannot be read, or the key bytes are malformed.
+pub fn load_mlkem_keypair_in(agent_id: &str, dir: &Path) -> Result<Option<MlKemKeypair>> {
+    let Some(secret) = load_mlkem_secret_key_in(agent_id, dir)? else {
+        let (pub_path, _) = mlkem_key_paths(agent_id, dir);
+        cache_evict(mlkem_public_cache(), &canonical_cache_key(&pub_path));
+        return Ok(None);
+    };
+    let (pub_path, _) = mlkem_key_paths(agent_id, dir);
+    let public = load_pub_key_after_chain_check(&pub_path)?;
 
     Ok(Some(MlKemKeypair {
         agent_id: agent_id.to_string(),
@@ -340,6 +650,27 @@ pub fn load_mlkem_keypair_in(agent_id: &str, dir: &Path) -> Result<Option<MlKemK
 pub fn load_mlkem_keypair(agent_id: &str) -> Result<Option<MlKemKeypair>> {
     let dir = super::keypair::keypair_persist_dir()?;
     load_mlkem_keypair_in(agent_id, &dir)
+}
+
+/// Load `agent_id`'s ML-KEM-1024 public key from `dir` (without reading
+/// `.mlkem1024.priv` bytes on the warm path), or generate and persist a new
+/// `0600`/`0644` keypair on first use.
+///
+/// # Errors
+/// Returns an error if `agent_id` is invalid, loading fails, or persistence
+/// fails.
+pub fn get_or_create_mlkem_public_key_in(agent_id: &str, dir: &Path) -> Result<MlKemPublicKey> {
+    if agent_id.is_empty() {
+        return Err(anyhow!(
+            "cannot generate or load mlkem1024 keypair for empty agent_id"
+        ));
+    }
+    if let Some(existing) = load_mlkem_public_key_in(agent_id, dir)? {
+        return Ok(existing);
+    }
+    let kp = MlKemKeypair::generate(agent_id)?;
+    save_mlkem_keypair_to_disk(&kp, dir)?;
+    Ok(kp.public)
 }
 
 /// Load `agent_id`'s ML-KEM-1024 keypair from `dir`, or generate and persist a

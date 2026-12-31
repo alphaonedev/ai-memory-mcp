@@ -176,9 +176,9 @@ pub(super) async fn seal_content_guarded_bound(
     agent_id: &str,
     memory_id: &str,
 ) -> StoreResult<Option<(Vec<u8>, String)>> {
-    if ai_memory_security::encryption::seal_would_mint(content, agent_id)
-        .map_err(at_rest_seal_err)?
-    {
+    let preflight = ai_memory_security::encryption::seal_preflight_bound(content, agent_id)
+        .map_err(at_rest_seal_err)?;
+    if preflight.would_mint() {
         let sealed_rows: i64 = sqlx::query_scalar(SQL_COUNT_SEALED_ROWS_FOR_AGENT)
             .bind(agent_id)
             .fetch_one(&mut *conn)
@@ -193,8 +193,10 @@ pub(super) async fn seal_content_guarded_bound(
             ));
         }
     }
-    ai_memory_security::encryption::seal_content_bound(content, agent_id, memory_id)
-        .map_err(at_rest_seal_err)
+    ai_memory_security::encryption::seal_content_with_preflight(
+        preflight, content, agent_id, memory_id,
+    )
+    .map_err(at_rest_seal_err)
 }
 
 /// #2292 — shared at-rest content-seal computation for the postgres content-

@@ -14,7 +14,7 @@
 //!   `v2.superseded_by = v3`) with visited-set cycle safety, skipping rolled-back
 //!   predecessors, and `M-15` `operator_signed` constitutional protection.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
@@ -512,6 +512,62 @@ pub fn memory_sovereign_classification(
     let class = ClassificationLevel::from_str_fail_closed(&raw_class);
     let explicit = has_digest || class != ClassificationLevel::Restricted;
     Ok((class, explicit))
+}
+
+/// Chunk size for SQLite `IN (?1, ...)` batch lookups (stays well under
+/// `SQLITE_MAX_VARIABLE_NUMBER`).
+const SOVEREIGN_BATCH_CHUNK_SIZE: usize = 500;
+
+/// Batch lookup of persisted `(sovereign_class, persisted_explicit)` for a
+/// slice of memory IDs (`CV-B5`), chunked in batches of 500 (`WHERE id IN (...)`).
+///
+/// Short-circuits to an empty map without issuing any SQL when `ids` is empty.
+/// Missing IDs are absent from the returned map; callers treat absent keys as
+/// `(ClassificationLevel::Restricted, false)` matching
+/// [`memory_sovereign_classification`].
+///
+/// # Errors
+/// Propagates SQLite query errors.
+pub fn memory_sovereign_classifications_batch(
+    conn: &Connection,
+    ids: &[String],
+) -> Result<HashMap<String, (ClassificationLevel, bool)>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut out = HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(SOVEREIGN_BATCH_CHUNK_SIZE) {
+        let mut sql = String::from(
+            "SELECT id, sovereign_class, payload_blake3_digest IS NOT NULL \
+             FROM memories WHERE id IN (",
+        );
+        for i in 0..chunk.len() {
+            if i > 0 {
+                sql.push_str(", ");
+            }
+            use std::fmt::Write as _;
+            let _ = write!(&mut sql, "?{}", i + 1);
+        }
+        sql.push(')');
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(chunk.iter().map(String::as_str)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
+        )?;
+        for row in rows {
+            let (id, raw_class, has_digest) = row?;
+            let class = ClassificationLevel::from_str_fail_closed(&raw_class);
+            let explicit = has_digest || class != ClassificationLevel::Restricted;
+            out.insert(id, (class, explicit));
+        }
+    }
+    Ok(out)
 }
 
 /// Look up `memories.lifecycle_state` so callers refuse `CV-B2` overwrites on

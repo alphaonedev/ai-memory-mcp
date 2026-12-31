@@ -266,6 +266,19 @@ pub(super) async fn execute_postgres_recall(
                     std::collections::HashMap::new()
                 }
             };
+            let live_refs = if scored_pairs.iter().any(|(m, _)| !m.falsifiers.is_empty()) {
+                let all_falsifiers: Vec<crate::models::Falsifier> = scored_pairs
+                    .iter()
+                    .flat_map(|(m, _)| m.falsifiers.iter().cloned())
+                    .collect();
+                tokio::task::spawn_blocking(move || {
+                    crate::models::resolve_live_source_refs_batch(all_falsifiers.iter())
+                })
+                .await
+                .unwrap_or_default()
+            } else {
+                std::collections::BTreeMap::new()
+            };
             let mut scored: Vec<serde_json::Value> = scored_pairs
                 .iter()
                 .filter_map(|(m, s)| match serde_json::to_value(m) {
@@ -295,8 +308,6 @@ pub(super) async fn execute_postgres_recall(
                                 obj.insert("latest_link_attest_level".to_string(), json!(level));
                             }
                             if !m.falsifiers.is_empty() {
-                                let live_refs =
-                                    crate::models::resolve_live_source_refs(&m.falsifiers);
                                 crate::models::attach_falsifier_signals(
                                     obj,
                                     &m.falsifiers,

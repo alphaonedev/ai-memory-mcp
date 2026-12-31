@@ -723,3 +723,97 @@ fn cv_b6_forward_only_rollback_clones_v1_protects_m15_and_handles_cycles() {
     );
     assert_eq!(immediate_predecessor_cycle_safe(&conn, "cyc-1"), None);
 }
+
+#[test]
+fn memory_sovereign_classifications_batch_handles_empty_mixed_and_multi_chunk() {
+    let (_dir, conn) = open_armed_migrated().unwrap();
+
+    // Empty slice short-circuits cleanly.
+    let empty = memory_sovereign_classifications_batch(&conn, &[]).unwrap();
+    assert!(empty.is_empty());
+
+    // Insert default row (`restricted`, no digest), explicitly-classified row
+    // (inserted as `public`, upgraded to `confidential` via `store_memory_payload`),
+    // a `restricted` row with explicit payload digest, and a row past chunk 500.
+    insert_base_memory(&conn, "m-default", "default text");
+    conn.execute(
+        "INSERT INTO memories (id, tier, namespace, title, content, sovereign_class, created_at, updated_at) \
+         VALUES ('m-explicit', 'long', 'global', 'm-explicit', 'classified text', 'public', '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    store_memory_payload(
+        &conn,
+        "m-explicit",
+        &MemoryPayload::Text("classified text".to_string()),
+        ClassificationLevel::Confidential,
+        None,
+        None,
+    )
+    .unwrap();
+
+    insert_base_memory(&conn, "m-digest-only", "restricted with digest");
+    store_memory_payload(
+        &conn,
+        "m-digest-only",
+        &MemoryPayload::Text("restricted with digest".to_string()),
+        ClassificationLevel::Restricted,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let mut ids = Vec::with_capacity(520);
+    ids.push("m-default".to_string());
+    ids.push("m-explicit".to_string());
+    ids.push("m-digest-only".to_string());
+    ids.push("m-missing".to_string());
+    for i in 0..515 {
+        let id = format!("m-chunk-{i:04}");
+        if i == 510 {
+            conn.execute(
+                "INSERT INTO memories (id, tier, namespace, title, content, sovereign_class, created_at, updated_at) \
+                 VALUES (?1, 'long', 'global', ?1, 'chunk tail row', 'public', '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z')",
+                params![&id],
+            )
+            .unwrap();
+            store_memory_payload(
+                &conn,
+                &id,
+                &MemoryPayload::Text("chunk tail row".to_string()),
+                ClassificationLevel::Internal,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        ids.push(id);
+    }
+
+    let batch = memory_sovereign_classifications_batch(&conn, &ids).unwrap();
+    assert_eq!(
+        batch.get("m-default").copied(),
+        Some((ClassificationLevel::Restricted, false))
+    );
+    assert_eq!(
+        batch.get("m-explicit").copied(),
+        Some((ClassificationLevel::Confidential, true))
+    );
+    assert_eq!(
+        batch.get("m-digest-only").copied(),
+        Some((ClassificationLevel::Restricted, true))
+    );
+    assert_eq!(
+        batch.get("m-chunk-0510").copied(),
+        Some((ClassificationLevel::Internal, true))
+    );
+    assert!(!batch.contains_key("m-missing"));
+
+    // Exact parity with single-row lookup for every present ID.
+    for id in ["m-default", "m-explicit", "m-digest-only", "m-chunk-0510"] {
+        assert_eq!(
+            batch.get(id).copied().unwrap(),
+            memory_sovereign_classification(&conn, id).unwrap()
+        );
+    }
+}

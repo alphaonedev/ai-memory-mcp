@@ -29,7 +29,7 @@ pub use falsifier::{
     MAX_FALSIFIER_CHECK_URI_BYTES, MAX_FALSIFIER_CONDITION_BYTES,
     MAX_FALSIFIER_EVIDENCE_KIND_BYTES, MAX_FALSIFIER_SOURCE_REF_BYTES, MAX_FALSIFIERS_PER_MEMORY,
     attach_falsifier_signals, canonical_falsifiers_sha256, evaluate_falsifiers,
-    resolve_live_source_refs,
+    resolve_live_source_refs, resolve_live_source_refs_batch,
 };
 pub use kinds::{KindProvenance, METADATA_KIND_PROVENANCE_KEY, MemoryKind};
 pub use lifecycle::{

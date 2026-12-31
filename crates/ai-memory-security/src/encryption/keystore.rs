@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use super::mlkem_keypair::{
-    MlKemKeypair, MlKemPublicKey, get_or_create_mlkem_keypair_in, load_mlkem_keypair_in,
+    MlKemKeypair, MlKemPublicKey, MlKemSecretKey, get_or_create_mlkem_keypair_in,
+    get_or_create_mlkem_public_key_in, load_mlkem_keypair_in, load_mlkem_public_key_in,
+    load_mlkem_secret_key_in,
 };
 
 /// Abstract keystore boundary for per-agent ML-KEM-1024 key custody
@@ -42,6 +44,24 @@ pub trait KemKeyStore: Send + Sync {
     /// Propagates errors from [`Self::load_keypair`].
     fn public_key(&self, agent_id: &str) -> Result<Option<MlKemPublicKey>> {
         Ok(self.load_keypair(agent_id)?.map(|kp| kp.public))
+    }
+
+    /// Fetch only the secret decapsulation key for `agent_id`, if provisioned
+    /// (decrypt-only hot path — avoids loading `.pub` on file-backed stores).
+    ///
+    /// # Errors
+    /// Propagates errors from [`Self::load_keypair`].
+    fn secret_key(&self, agent_id: &str) -> Result<Option<MlKemSecretKey>> {
+        Ok(self.load_keypair(agent_id)?.map(|kp| kp.secret))
+    }
+
+    /// Fetch only the public encapsulation key for `agent_id`, generating and
+    /// persisting a new keypair if absent (encrypt-only hot path).
+    ///
+    /// # Errors
+    /// Propagates errors from [`Self::get_or_create_keypair`].
+    fn get_or_create_public_key(&self, agent_id: &str) -> Result<MlKemPublicKey> {
+        Ok(self.get_or_create_keypair(agent_id)?.public)
     }
 }
 
@@ -73,5 +93,17 @@ impl KemKeyStore for FileKemKeyStore {
 
     fn get_or_create_keypair(&self, agent_id: &str) -> Result<MlKemKeypair> {
         get_or_create_mlkem_keypair_in(agent_id, &self.dir)
+    }
+
+    fn public_key(&self, agent_id: &str) -> Result<Option<MlKemPublicKey>> {
+        load_mlkem_public_key_in(agent_id, &self.dir)
+    }
+
+    fn secret_key(&self, agent_id: &str) -> Result<Option<MlKemSecretKey>> {
+        load_mlkem_secret_key_in(agent_id, &self.dir)
+    }
+
+    fn get_or_create_public_key(&self, agent_id: &str) -> Result<MlKemPublicKey> {
+        get_or_create_mlkem_public_key_in(agent_id, &self.dir)
     }
 }

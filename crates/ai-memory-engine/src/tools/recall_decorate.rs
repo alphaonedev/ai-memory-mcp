@@ -399,6 +399,13 @@ pub fn decorate_memory_many(
     let decay_enabled = crate::confidence::decay::decay_enabled();
     let validity_as_of_secs =
         (chrono::Utc::now().timestamp() / VALIDITY_AS_OF_BUCKET_SECS) * VALIDITY_AS_OF_BUCKET_SECS;
+    let live_refs = if rows.iter().any(|(mem, _)| !mem.falsifiers.is_empty()) {
+        crate::models::resolve_live_source_refs_batch(
+            rows.iter().flat_map(|(mem, _)| mem.falsifiers.iter()),
+        )
+    } else {
+        std::collections::BTreeMap::new()
+    };
     rows.iter()
         .map(|(mem, score)| {
             let mut val = serde_json::to_value(mem).unwrap_or_default();
@@ -442,10 +449,9 @@ pub fn decorate_memory_many(
             obj.insert("link_attestation".to_string(), json!(link_attestation));
             obj.insert("provenance_tier".to_string(), json!(link_attestation));
             // v1.1.0 (#10835) — surface triggered / needs_recheck falsifier
-            // signals using live resolved `source_ref` values during recall
-            // and session_start.
+            // signals using batch-resolved live `source_ref` values during
+            // recall and session_start.
             if !mem.falsifiers.is_empty() {
-                let live_refs = crate::models::resolve_live_source_refs(&mem.falsifiers);
                 crate::models::attach_falsifier_signals(obj, &mem.falsifiers, &live_refs);
             }
             // #3548 Part A (rework) — `content_attestation` is the row's OWN write

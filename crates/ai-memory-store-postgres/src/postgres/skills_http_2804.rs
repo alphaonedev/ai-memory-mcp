@@ -420,6 +420,94 @@ fn write_export_file_no_symlink(out_dir: &Path, dst: &Path, data: &[u8]) -> Stor
     Ok(())
 }
 
+/// Single-query SQL for `GET /api/v1/skill/list` on PostgreSQL (`#2804`, Lens 4 H-4):
+/// - Filters `superseded_by IS NULL`, optional `namespace` (`$1`), optional
+///   `include_retired` (`$2`), and optional case-insensitive literal substring
+///   `needle` (`$3`, via `strpos(lower(...), $3)`) inside the `heads` CTE first.
+/// - Computes lineage `version` counts for all matching heads in ONE cycle-safe
+///   `WITH RECURSIVE` CTE (zero per-row `compute_pg_skill_version` N+1 queries).
+/// - Omits `body_blob` from the metadata-only discovery list (avoiding wasted
+///   BYTEA transfer and Zstd decompression for every row).
+const SQL_PG_SKILL_LIST: &str = "\
+WITH RECURSIVE heads AS (
+    SELECT id, namespace, name, description, license, compatibility,
+           allowed_tools, metadata, digest, signature,
+           signing_agent, created_at, superseded_by, retired_at,
+           retired_by, retire_reason
+    FROM skills
+    WHERE superseded_by IS NULL
+      AND ($1::TEXT IS NULL OR namespace = $1)
+      AND ($2::BOOL OR retired_at IS NULL)
+      AND ($3::TEXT IS NULL OR strpos(lower(name || ' ' || description || ' ' || namespace), $3) > 0)
+    ORDER BY created_at DESC, id ASC
+    LIMIT 1001
+),
+lineage AS (
+    SELECT h.id AS head_id,
+           h.id AS cur_id,
+           1::BIGINT AS depth,
+           ARRAY[h.id]::TEXT[] AS visited
+    FROM heads h
+    UNION ALL
+    SELECT l.head_id,
+           s.id AS cur_id,
+           l.depth + 1,
+           l.visited || s.id
+    FROM lineage l
+    JOIN skills s ON s.superseded_by = l.cur_id
+    WHERE l.depth < 10001
+      AND NOT (s.id = ANY(l.visited))
+),
+versions AS (
+    SELECT head_id, MAX(depth) AS version
+    FROM lineage
+    GROUP BY head_id
+)
+SELECT h.id, h.namespace, h.name, h.description, h.license, h.compatibility,
+       h.allowed_tools, h.metadata, h.digest, h.signature,
+       h.signing_agent, h.created_at, h.superseded_by, h.retired_at,
+       h.retired_by, h.retire_reason,
+       COALESCE(v.version, 1::BIGINT) AS version
+FROM heads h
+LEFT JOIN versions v ON v.head_id = h.id
+ORDER BY h.created_at DESC, h.id ASC";
+
+/// Blocking helper executed inside `tokio::task::spawn_blocking` for
+/// [`super::PostgresStore::pg_skill_export`] so Zstd decompression, SHA-256
+/// verification, export-jail canonicalization, and `O_NOFOLLOW` disk writes
+/// never block Tokio runtime workers.
+fn export_skill_to_disk_blocking(
+    row: &PgSkillRow,
+    resources: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>)>,
+    target_folder: &str,
+    fallback_root: &Path,
+) -> StoreResult<(PathBuf, Vec<String>)> {
+    let body = verify_body_digest(row)?;
+    let out_dir = resolve_export_jail(target_folder, fallback_root)?;
+    let skill_md = out_dir.join("SKILL.md");
+    write_export_file_no_symlink(&out_dir, &skill_md, body.as_bytes())?;
+
+    let mut written_files = vec!["SKILL.md".to_string()];
+    for (rp, blob, exp) in resources {
+        validate_rel_resource_path(&rp)?;
+        if let Some(b) = blob {
+            let raw = zstd_decompress_bounded(&b)?;
+            let actual = sha256_bytes(&raw);
+            if let Some(ref e_dig) = exp
+                && e_dig != &actual
+            {
+                return Err(StoreError::IntegrityFailed {
+                    detail: format!("resource '{rp}' digest mismatch during export"),
+                });
+            }
+            let dst = out_dir.join("resources").join(&rp);
+            write_export_file_no_symlink(&out_dir, &dst, &raw)?;
+            written_files.push(format!("resources/{rp}"));
+        }
+    }
+    Ok((out_dir, written_files))
+}
+
 impl super::PostgresStore {
     async fn load_pg_skill_row(&self, skill_id: &str) -> StoreResult<PgSkillRow> {
         let row = sqlx::query(
@@ -491,72 +579,102 @@ impl super::PostgresStore {
 
     /// `GET /api/v1/skill/list` on PostgreSQL (`#2804`).
     ///
+    /// Executes ONE single `WITH RECURSIVE` query that filters namespace,
+    /// retired status, and optional substring `filter` first, computes all
+    /// version counts without N+1 round-trips, and omits `body_blob` on the
+    /// metadata-only discovery path.
+    ///
     /// # Errors
-    /// Propagates SQL or digest-verification errors.
+    /// Propagates SQL errors.
     pub async fn pg_skill_list(
         &self,
         namespace: Option<&str>,
         filter: Option<&str>,
         include_retired: bool,
     ) -> StoreResult<Value> {
-        let rows = sqlx::query(
-            "SELECT id, namespace, name, description, license, compatibility, \
-                    allowed_tools, metadata, body_blob, digest, signature, \
-                    signing_agent, created_at, superseded_by, retired_at, \
-                    retired_by, retire_reason \
-             FROM skills \
-             WHERE superseded_by IS NULL \
-               AND ($1::TEXT IS NULL OR namespace = $1) \
-               AND ($2::BOOL OR retired_at IS NULL) \
-             ORDER BY created_at DESC, id ASC \
-             LIMIT 1001",
-        )
-        .bind(namespace)
-        .bind(include_retired)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| super::to_store_err("list pg skills", e))?;
-
         let needle = filter
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_ascii_lowercase);
-        let mut skills = Vec::new();
+        let rows = sqlx::query(SQL_PG_SKILL_LIST)
+            .bind(namespace)
+            .bind(include_retired)
+            .bind(needle.as_deref())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| super::to_store_err("list pg skills", e))?;
+
+        let mut skills = Vec::with_capacity(rows.len());
         for r in &rows {
-            let row = row_from_pg(r)?;
-            let _ = verify_body_digest(&row)?;
-            if let Some(ref q) = needle {
-                let hay = format!(
-                    "{} {} {}",
-                    row.name.to_ascii_lowercase(),
-                    row.description.to_ascii_lowercase(),
-                    row.namespace.to_ascii_lowercase()
-                );
-                if !hay.contains(q) {
-                    continue;
-                }
-            }
-            let version = self.compute_pg_skill_version(&row.id).await?;
-            let meta: Value = serde_json::from_str(&row.metadata_str).unwrap_or_else(|_| json!({}));
+            let id: String = r
+                .try_get("id")
+                .map_err(|e| super::to_store_err("skill id", e))?;
+            let ns: String = r
+                .try_get("namespace")
+                .map_err(|e| super::to_store_err("skill namespace", e))?;
+            let name: String = r
+                .try_get("name")
+                .map_err(|e| super::to_store_err("skill name", e))?;
+            let description: String = r
+                .try_get(field_names::DESCRIPTION)
+                .map_err(|e| super::to_store_err("skill description", e))?;
+            let license: Option<String> = r
+                .try_get("license")
+                .map_err(|e| super::to_store_err("skill license", e))?;
+            let compatibility: Option<String> = r
+                .try_get(field_names::COMPATIBILITY)
+                .map_err(|e| super::to_store_err("skill compatibility", e))?;
+            let allowed_tools: Option<String> = r
+                .try_get(field_names::ALLOWED_TOOLS)
+                .map_err(|e| super::to_store_err("skill allowed_tools", e))?;
+            let metadata_str: String = r
+                .try_get("metadata")
+                .map_err(|e| super::to_store_err("skill metadata", e))?;
+            let digest: Vec<u8> = r
+                .try_get("digest")
+                .map_err(|e| super::to_store_err("skill digest", e))?;
+            let signature: Option<Vec<u8>> = r
+                .try_get("signature")
+                .map_err(|e| super::to_store_err("skill signature", e))?;
+            let signing_agent: Option<String> = r
+                .try_get(field_names::SIGNING_AGENT)
+                .map_err(|e| super::to_store_err("skill signing_agent", e))?;
+            let created_at: i64 = r
+                .try_get(field_names::CREATED_AT)
+                .map_err(|e| super::to_store_err("skill created_at", e))?;
+            let retired_at: Option<i64> = r
+                .try_get(field_names::RETIRED_AT)
+                .map_err(|e| super::to_store_err("skill retired_at", e))?;
+            let retired_by: Option<String> = r
+                .try_get(field_names::RETIRED_BY)
+                .map_err(|e| super::to_store_err("skill retired_by", e))?;
+            let retire_reason: Option<String> = r
+                .try_get(field_names::RETIRE_REASON)
+                .map_err(|e| super::to_store_err("skill retire_reason", e))?;
+            let version_i64: i64 = r
+                .try_get("version")
+                .map_err(|e| super::to_store_err("skill version", e))?;
+            let version = u64::try_from(version_i64).unwrap_or(1);
+            let meta: Value = serde_json::from_str(&metadata_str).unwrap_or_else(|_| json!({}));
             skills.push(json!({
-                "id": row.id,
-                "skill_id": row.id,
-                "namespace": row.namespace,
-                "name": row.name,
-                (field_names::DESCRIPTION): row.description,
+                "id": id,
+                "skill_id": id,
+                "namespace": ns,
+                "name": name,
+                (field_names::DESCRIPTION): description,
                 "version": version,
-                "license": row.license,
-                (field_names::COMPATIBILITY): row.compatibility,
-                (field_names::ALLOWED_TOOLS): row.allowed_tools,
+                "license": license,
+                (field_names::COMPATIBILITY): compatibility,
+                (field_names::ALLOWED_TOOLS): allowed_tools,
                 "metadata": meta,
-                "digest": hex::encode(&row.digest),
-                (field_names::SIGNING_AGENT): row.signing_agent,
-                "signed": row.signature.is_some(),
-                (field_names::CREATED_AT): row.created_at,
-                "retired": row.retired_at.is_some(),
-                (field_names::RETIRED_AT): row.retired_at,
-                (field_names::RETIRED_BY): row.retired_by,
-                (field_names::RETIRE_REASON): row.retire_reason,
+                "digest": hex::encode(&digest),
+                (field_names::SIGNING_AGENT): signing_agent,
+                "signed": signature.is_some(),
+                (field_names::CREATED_AT): created_at,
+                "retired": retired_at.is_some(),
+                (field_names::RETIRED_AT): retired_at,
+                (field_names::RETIRED_BY): retired_by,
+                (field_names::RETIRE_REASON): retire_reason,
             }));
         }
         Ok(json!({
@@ -692,6 +810,10 @@ impl super::PostgresStore {
 
     /// `POST /api/v1/skill/{id}/export` on PostgreSQL (`#2804`).
     ///
+    /// Loads skill + resource rows asynchronously, then offloads Zstd
+    /// decompression, SHA-256 verification, export-jail canonicalization, and
+    /// `O_NOFOLLOW` disk writes into `tokio::task::spawn_blocking`.
+    ///
     /// # Errors
     /// Propagates jail escape, not-found, integrity, or I/O errors.
     pub async fn pg_skill_export(
@@ -701,11 +823,6 @@ impl super::PostgresStore {
         fallback_root: &Path,
     ) -> StoreResult<Value> {
         let row = self.load_pg_skill_row(skill_id).await?;
-        let body = verify_body_digest(&row)?;
-        let out_dir = resolve_export_jail(target_folder, fallback_root)?;
-        let skill_md = out_dir.join("SKILL.md");
-        write_export_file_no_symlink(&out_dir, &skill_md, body.as_bytes())?;
-
         let res_rows = sqlx::query(
             "SELECT resource_path, content_blob, digest \
              FROM skill_resources WHERE skill_id = $1 ORDER BY resource_path ASC",
@@ -714,37 +831,38 @@ impl super::PostgresStore {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| super::to_store_err("fetch pg export resources", e))?;
-        let mut written_files = vec!["SKILL.md".to_string()];
+
+        let mut resources = Vec::with_capacity(res_rows.len());
         for rr in res_rows {
             let rp: String = rr
                 .try_get(field_names::RESOURCE_PATH)
                 .map_err(|e| super::to_store_err(field_names::RESOURCE_PATH, e))?;
-            validate_rel_resource_path(&rp)?;
             let blob: Option<Vec<u8>> = rr
                 .try_get(COL_CONTENT_BLOB)
                 .map_err(|e| super::to_store_err(COL_CONTENT_BLOB, e))?;
             let exp: Option<Vec<u8>> = rr
                 .try_get("digest")
                 .map_err(|e| super::to_store_err("digest", e))?;
-            if let Some(b) = blob {
-                let raw = zstd_decompress_bounded(&b)?;
-                let actual = sha256_bytes(&raw);
-                if let Some(ref e_dig) = exp
-                    && e_dig != &actual
-                {
-                    return Err(StoreError::IntegrityFailed {
-                        detail: format!("resource '{rp}' digest mismatch during export"),
-                    });
-                }
-                let dst = out_dir.join("resources").join(&rp);
-                write_export_file_no_symlink(&out_dir, &dst, &raw)?;
-                written_files.push(format!("resources/{rp}"));
-            }
+            resources.push((rp, blob, exp));
         }
+
+        let skill_id_out = row.id.clone();
+        let skill_name_out = row.name.clone();
+        let target_owned = target_folder.to_string();
+        let fallback_owned = fallback_root.to_path_buf();
+
+        let (out_dir, written_files) = tokio::task::spawn_blocking(move || {
+            export_skill_to_disk_blocking(&row, resources, &target_owned, &fallback_owned)
+        })
+        .await
+        .map_err(|e| StoreError::IntegrityFailed {
+            detail: format!("pg_skill_export blocking worker failed: {e}"),
+        })??;
+
         Ok(json!({
             "exported": true,
-            "skill_id": row.id,
-            "name": row.name,
+            "skill_id": skill_id_out,
+            "name": skill_name_out,
             "target_folder": out_dir.display().to_string(),
             "files": written_files,
         }))
@@ -1463,5 +1581,69 @@ mod tests {
         write_export_file_no_symlink(&out, &ok_file, b"hello resource").expect("write ok");
         assert_eq!(std::fs::read(&ok_file).expect("read"), b"hello resource");
         assert!(write_export_file_no_symlink(&out, &tmp.path().join("escape.txt"), b"x").is_err());
+    }
+
+    #[test]
+    fn pg_skill_list_sql_uses_single_recursive_cte_and_omits_body_blob() {
+        assert!(SQL_PG_SKILL_LIST.contains("WITH RECURSIVE heads AS"));
+        assert!(SQL_PG_SKILL_LIST.contains("lineage AS"));
+        assert!(SQL_PG_SKILL_LIST.contains("NOT (s.id = ANY(l.visited))"));
+        assert!(SQL_PG_SKILL_LIST.contains("strpos(lower("));
+        assert!(SQL_PG_SKILL_LIST.contains("COALESCE(v.version, 1::BIGINT) AS version"));
+        assert!(
+            !SQL_PG_SKILL_LIST.contains("body_blob"),
+            "metadata-only skill list must not fetch body_blob"
+        );
+    }
+
+    #[test]
+    fn export_skill_to_disk_blocking_verifies_digests_and_writes_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("export-root");
+        let body = b"# Skill Body\nHello world";
+        let row = sample_skill_row(body, sha256_bytes(body));
+
+        let res_bytes = b"echo ok\n";
+        let res_blob = zstd_compress(res_bytes).expect("compress res");
+        let res_dig = sha256_bytes(res_bytes);
+
+        let (out_dir, files) = export_skill_to_disk_blocking(
+            &row,
+            vec![
+                (
+                    "scripts/run.sh".to_string(),
+                    Some(res_blob.clone()),
+                    Some(res_dig),
+                ),
+                ("docs/ref-only.md".to_string(), None, None),
+            ],
+            "my-skill-export",
+            &root,
+        )
+        .expect("blocking export ok");
+
+        assert_eq!(files, vec!["SKILL.md", "resources/scripts/run.sh"]);
+        assert_eq!(
+            std::fs::read(out_dir.join("SKILL.md")).expect("read md"),
+            body
+        );
+        assert_eq!(
+            std::fs::read(out_dir.join("resources/scripts/run.sh")).expect("read res"),
+            res_bytes
+        );
+
+        // Tampered resource digest fails closed.
+        let err = export_skill_to_disk_blocking(
+            &row,
+            vec![(
+                "scripts/bad.sh".to_string(),
+                Some(res_blob),
+                Some(vec![0u8; 32]),
+            )],
+            "my-skill-export-bad",
+            &root,
+        )
+        .expect_err("tampered resource digest must fail");
+        assert!(matches!(err, StoreError::IntegrityFailed { .. }));
     }
 }

@@ -525,7 +525,8 @@ pub fn seal_content_guarded_bound(
     agent_id: &str,
     memory_id: &str,
 ) -> Result<Option<(Vec<u8>, String)>> {
-    if crate::encryption::seal_would_mint(content, agent_id)? {
+    let preflight = crate::encryption::seal_preflight_bound(content, agent_id)?;
+    if preflight.would_mint() {
         let sealed_rows = sealed_row_count_for_agent(conn, agent_id)?;
         if sealed_rows > 0 {
             return Err(crate::encryption::seal_refusal_for_sealed_rows(
@@ -534,7 +535,7 @@ pub fn seal_content_guarded_bound(
             ));
         }
     }
-    crate::encryption::seal_content_bound(content, agent_id, memory_id)
+    crate::encryption::seal_content_with_preflight(preflight, content, agent_id, memory_id)
 }
 
 pub fn seal_content_guarded(
