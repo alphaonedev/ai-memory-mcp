@@ -1428,7 +1428,8 @@ mod tests {
 
         // File-not-dir collision refused.
         let blocker = out.join("not-a-dir");
-        std::fs::write(&blocker, b"x").expect("write file");
+        ai_memory_core::log_paths::write_file_replacing_nofollow(&blocker, b"x")
+            .expect("write file");
         assert!(resolve_export_jail("nested/sub/not-a-dir/child", &root).is_err());
 
         // Symlink component inside jail refused on Unix.

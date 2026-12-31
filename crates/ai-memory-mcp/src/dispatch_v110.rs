@@ -175,41 +175,77 @@ mod tests {
     use crate::profile::Profile;
     use serde_json::json;
 
-    fn make_ctx<'a>(
-        conn: &'a rusqlite::Connection,
-        arguments: &'a Value,
-        tier_config: &'a crate::config::TierConfig,
-        resolved_models: &'a ResolvedModels,
-        resolved_ttl: &'a ResolvedTtl,
-        resolved_scoring: &'a ResolvedScoring,
-        profile: &'a Profile,
-        authority: &'a Authority,
-    ) -> ToolDispatchCtx<'a> {
-        ToolDispatchCtx {
-            conn,
-            db_path: std::path::Path::new(":memory:"),
-            arguments,
-            embedder: None,
-            llm: None,
-            reranker: None,
-            tier_config,
-            resolved_models,
-            vector_index: None,
-            resolved_ttl,
-            resolved_scoring,
-            archive_on_gc: false,
-            autonomous_hooks: false,
-            mcp_client: Some("alice"),
-            profile,
-            mcp_config: None,
-            active_keypair: None,
-            harness: None,
-            federation_forward_url: None,
-            recall_scope: None,
-            atomise_handler: None,
-            atomise_queue: None,
-            ingest_multistep_handler: None,
-            authority,
+    struct TestFixture {
+        _dir: tempfile::TempDir,
+        conn: rusqlite::Connection,
+        tier_config: crate::config::TierConfig,
+        resolved_models: ResolvedModels,
+        resolved_ttl: ResolvedTtl,
+        resolved_scoring: ResolvedScoring,
+        profile: Profile,
+        authority: Authority,
+    }
+
+    impl TestFixture {
+        fn new() -> Self {
+            let dir = tempfile::TempDir::new().expect("tempdir");
+            let conn = crate::storage::open_armed(&dir.path().join("mcp_v110_test.db"))
+                .expect("open_armed");
+            conn.execute_batch(ai_memory_store_sqlite::storage::migrations::schema::SCHEMA)
+                .expect("schema");
+            conn.execute("DELETE FROM schema_version", [])
+                .expect("clear version");
+            conn.execute("INSERT INTO schema_version (version) VALUES (0)", [])
+                .expect("seed version");
+            crate::storage::migrations::migrate(&conn).expect("migrate");
+            conn.execute(
+                "INSERT INTO memories (id, tier, namespace, title, content, metadata, created_at, updated_at, sovereign_class) \
+                 VALUES ('m-mcp-1', 'long', 'default', 't', 'body', '{\"agent_id\":\"alice\"}', '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z', 'internal')",
+                [],
+            )
+            .expect("seed memory");
+
+            let tier_config = FeatureTier::Keyword.config();
+            let resolved_models = ResolvedModels::from_tier_preset(&tier_config);
+            Self {
+                _dir: dir,
+                conn,
+                tier_config,
+                resolved_models,
+                resolved_ttl: ResolvedTtl::default(),
+                resolved_scoring: ResolvedScoring::default(),
+                profile: Profile::full(),
+                authority: Authority::resolve_mcp(Some("alice")).expect("authority"),
+            }
+        }
+
+        fn ctx<'a>(&'a self, arguments: &'a Value) -> ToolDispatchCtx<'a> {
+            ToolDispatchCtx {
+                conn: &self.conn,
+                db_path: std::path::Path::new(":memory:"),
+                arguments,
+                embedder: None,
+                llm: None,
+                reranker: None,
+                tier_config: &self.tier_config,
+                resolved_models: &self.resolved_models,
+                vector_index: None,
+                resolved_ttl: &self.resolved_ttl,
+                resolved_scoring: &self.resolved_scoring,
+                archive_on_gc: false,
+                autonomous_hooks: false,
+                mcp_client: Some("alice"),
+                profile: &self.profile,
+                mcp_config: None,
+                active_keypair: None,
+                harness: None,
+                federation_forward_url: None,
+                recall_scope: None,
+                atomise_handler: None,
+                atomise_queue: None,
+                ingest_multistep_handler: None,
+                authority: &self.authority,
+            }
         }
     }
 
@@ -248,35 +284,11 @@ mod tests {
     #[test]
     fn v110_dispatch_adapters_cover_ok_and_error_paths() {
         let _agent_id_env_guard = crate::identity::agent_id_env_test_lock();
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let conn =
-            crate::storage::open_armed(&dir.path().join("mcp_v110_test.db")).expect("open_armed");
-        conn.execute_batch(ai_memory_store_sqlite::storage::migrations::schema::SCHEMA)
-            .expect("schema");
-        conn.execute("DELETE FROM schema_version", [])
-            .expect("clear version");
-        conn.execute("INSERT INTO schema_version (version) VALUES (0)", [])
-            .expect("seed version");
-        crate::storage::migrations::migrate(&conn).expect("migrate");
-        conn.execute(
-            "INSERT INTO memories (id, tier, namespace, title, content, metadata, created_at, updated_at, sovereign_class) \
-             VALUES ('m-mcp-1', 'long', 'default', 't', 'body', '{\"agent_id\":\"alice\"}', '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z', 'internal')",
-            [],
-        )
-        .expect("seed memory");
-
-        let tier = FeatureTier::Keyword.config();
-        let models = ResolvedModels::from_tier_preset(&tier);
-        let ttl = ResolvedTtl::default();
-        let scoring = ResolvedScoring::default();
-        let profile = Profile::full();
-        let auth = Authority::resolve_mcp(Some("alice")).expect("authority");
+        let fx = TestFixture::new();
 
         // Invalid args hit serde error path for every adapter.
         let bad_args = json!({ "unexpected": true });
-        let bad_ctx = make_ctx(
-            &conn, &bad_args, &tier, &models, &ttl, &scoring, &profile, &auth,
-        );
+        let bad_ctx = fx.ctx(&bad_args);
         for name in [
             TOOL_MEMORY_PAYLOAD_PUT,
             TOOL_MEMORY_PAYLOAD_GET,
@@ -296,17 +308,11 @@ mod tests {
             "text": "mcp payload body",
             "sovereign_class": "internal"
         });
-        let put_ctx = make_ctx(
-            &conn, &put_args, &tier, &models, &ttl, &scoring, &profile, &auth,
-        );
-        let put_res = dispatch_v110_memory_payload_put(&put_ctx).expect("payload put ok");
+        let put_res = dispatch_v110_memory_payload_put(&fx.ctx(&put_args)).expect("payload put ok");
         assert_eq!(put_res["ok"], json!(true));
 
         let get_args = json!({ "memory_id": "m-mcp-1" });
-        let get_ctx = make_ctx(
-            &conn, &get_args, &tier, &models, &ttl, &scoring, &profile, &auth,
-        );
-        let get_res = dispatch_v110_memory_payload_get(&get_ctx).expect("payload get ok");
+        let get_res = dispatch_v110_memory_payload_get(&fx.ctx(&get_args)).expect("payload get ok");
         assert_eq!(get_res["ok"], json!(true));
 
         let miss_put = json!({
@@ -315,16 +321,10 @@ mod tests {
             "text": "x",
             "sovereign_class": "internal"
         });
-        let miss_put_ctx = make_ctx(
-            &conn, &miss_put, &tier, &models, &ttl, &scoring, &profile, &auth,
-        );
-        assert!(dispatch_v110_memory_payload_put(&miss_put_ctx).is_err());
+        assert!(dispatch_v110_memory_payload_put(&fx.ctx(&miss_put)).is_err());
 
         let miss_get = json!({ "memory_id": "m-missing" });
-        let miss_get_ctx = make_ctx(
-            &conn, &miss_get, &tier, &models, &ttl, &scoring, &profile, &auth,
-        );
-        assert!(dispatch_v110_memory_payload_get(&miss_get_ctx).is_err());
+        assert!(dispatch_v110_memory_payload_get(&fx.ctx(&miss_get)).is_err());
 
         // Skill outcome + rollback refusal paths (unenrolled verifier / unknown skill).
         let out_args = json!({
@@ -341,16 +341,10 @@ mod tests {
             "created_at": "2026-12-22T00:00:00Z",
             "signature_hex": "bb".repeat(64)
         });
-        let out_ctx = make_ctx(
-            &conn, &out_args, &tier, &models, &ttl, &scoring, &profile, &auth,
-        );
-        assert!(dispatch_v110_skill_record_outcome(&out_ctx).is_err());
+        assert!(dispatch_v110_skill_record_outcome(&fx.ctx(&out_args)).is_err());
 
         let rb_args = json!({ "skill_id": "sk-none", "namespace": "default", "name": "s" });
-        let rb_ctx = make_ctx(
-            &conn, &rb_args, &tier, &models, &ttl, &scoring, &profile, &auth,
-        );
-        assert!(dispatch_v110_skill_rollback_v3(&rb_ctx).is_err());
+        assert!(dispatch_v110_skill_rollback_v3(&fx.ctx(&rb_args)).is_err());
 
         // Sovereign D11 + D12 verify refusal paths (empty trust context).
         let d11_args = json!({
@@ -363,10 +357,7 @@ mod tests {
             "op1": { "suite_tag": 1, "pubkey_hex": "11".repeat(32), "signature_hex": "22".repeat(64) },
             "op2": { "suite_tag": 1, "pubkey_hex": "33".repeat(32), "signature_hex": "44".repeat(64) }
         });
-        let d11_ctx = make_ctx(
-            &conn, &d11_args, &tier, &models, &ttl, &scoring, &profile, &auth,
-        );
-        assert!(dispatch_v110_sovereign_d11_verify(&d11_ctx).is_err());
+        assert!(dispatch_v110_sovereign_d11_verify(&fx.ctx(&d11_args)).is_err());
 
         let d12_args = json!({
             "receipt_id": "rc-1",
@@ -379,9 +370,6 @@ mod tests {
             "recorded_at": "2026-12-22T00:00:00Z",
             "signature_hex": "22".repeat(64)
         });
-        let d12_ctx = make_ctx(
-            &conn, &d12_args, &tier, &models, &ttl, &scoring, &profile, &auth,
-        );
-        assert!(dispatch_v110_sovereign_d12_verify(&d12_ctx).is_err());
+        assert!(dispatch_v110_sovereign_d12_verify(&fx.ctx(&d12_args)).is_err());
     }
 }
