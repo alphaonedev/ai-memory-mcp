@@ -220,6 +220,8 @@ crates/ai-memory-security/src/config/shape/detector.rs	PROMOTION_WARNED	atomic: 
 crates/ai-memory-security/src/config/unknown_keys.rs	KEYS	once: value computed once; no lock is held after init (Every accepted dotted key path (leaves only), derived from the schema.)
 crates/ai-memory-security/src/config/unknown_keys.rs	SCHEMA	once: value computed once; no lock is held after init (The parsed `AppConfig` schema, built once per process.)
 crates/ai-memory-security/src/effective_policy.rs	THREAD_POLICY_OVERRIDE	thread-local: thread-local state; orders nothing across threads (Test-only scoped EffectivePolicy override; restored on drop (#10749).)
+crates/ai-memory-security/src/encryption/mlkem_keypair.rs	CACHE	lock: shared state behind a lock; guards bounded ML-KEM-1024 secret key cache, not the process environment
+crates/ai-memory-security/src/encryption/mlkem_keypair.rs	CACHE	lock: shared state behind a lock; guards bounded ML-KEM-1024 public key cache, not the process environment
 crates/ai-memory-security/src/encryption/mod.rs	CONFIG_AT_REST	atomic: atomic value; single atomic operations, not a lock over the environment (Process-wide snapshot of `[encryption].at_rest = true` from config.toml, seeded at boot by ...)
 crates/ai-memory-security/src/governance/audit.rs	GENESIS_SKIP_BACKOFF_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment
 crates/ai-memory-security/src/governance/audit.rs	GENESIS_SKIP_TENTATIVE_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment

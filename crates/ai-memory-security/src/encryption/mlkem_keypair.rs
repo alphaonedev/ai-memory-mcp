@@ -81,23 +81,30 @@ fn file_stamp(meta: &std::fs::Metadata) -> KeyFileStamp {
     }
 }
 
-type SecretCacheMap = HashMap<PathBuf, (KeyFileStamp, MlKemSecretKey)>;
-type PublicCacheMap = HashMap<PathBuf, (KeyFileStamp, MlKemPublicKey)>;
-
-fn mlkem_secret_cache() -> &'static Mutex<SecretCacheMap> {
-    static CACHE: OnceLock<Mutex<SecretCacheMap>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+struct KeyCache<V> {
+    entries: HashMap<PathBuf, (KeyFileStamp, V)>,
+    #[cfg(test)]
+    thread_loads: HashMap<std::thread::ThreadId, u64>,
 }
 
-fn mlkem_public_cache() -> &'static Mutex<PublicCacheMap> {
-    static CACHE: OnceLock<Mutex<PublicCacheMap>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+impl<V> KeyCache<V> {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            #[cfg(test)]
+            thread_loads: HashMap::new(),
+        }
+    }
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(super) static MLKEM_PRIV_DISK_LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    pub(super) static MLKEM_PUB_DISK_LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+fn mlkem_secret_cache() -> &'static Mutex<KeyCache<MlKemSecretKey>> {
+    static CACHE: OnceLock<Mutex<KeyCache<MlKemSecretKey>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(KeyCache::new()))
+}
+
+fn mlkem_public_cache() -> &'static Mutex<KeyCache<MlKemPublicKey>> {
+    static CACHE: OnceLock<Mutex<KeyCache<MlKemPublicKey>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(KeyCache::new()))
 }
 
 /// Normalize `path` by canonicalizing its parent directory (never following the
@@ -111,19 +118,19 @@ fn canonical_cache_key(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn cache_evict<V>(cache: &Mutex<HashMap<PathBuf, (KeyFileStamp, V)>>, key: &Path) {
+fn cache_evict<V>(cache: &Mutex<KeyCache<V>>, key: &Path) {
     if let Ok(mut guard) = cache.lock() {
-        guard.remove(key);
+        guard.entries.remove(key);
     }
 }
 
 fn cache_get<V: Clone>(
-    cache: &Mutex<HashMap<PathBuf, (KeyFileStamp, V)>>,
+    cache: &Mutex<KeyCache<V>>,
     key: &Path,
     expected: KeyFileStamp,
 ) -> Option<V> {
     let guard = cache.lock().ok()?;
-    let (stamp, val) = guard.get(key)?;
+    let (stamp, val) = guard.entries.get(key)?;
     if *stamp == expected {
         Some(val.clone())
     } else {
@@ -131,21 +138,55 @@ fn cache_get<V: Clone>(
     }
 }
 
-fn cache_insert<V>(
-    cache: &Mutex<HashMap<PathBuf, (KeyFileStamp, V)>>,
-    key: PathBuf,
-    stamp: KeyFileStamp,
-    val: V,
-) {
+fn cache_insert<V>(cache: &Mutex<KeyCache<V>>, key: PathBuf, stamp: KeyFileStamp, val: V) {
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= MLKEM_CACHE_MAX_ENTRIES
-            && !guard.contains_key(&key)
-            && let Some(evict_key) = guard.keys().next().cloned()
+        if guard.entries.len() >= MLKEM_CACHE_MAX_ENTRIES
+            && !guard.entries.contains_key(&key)
+            && let Some(evict_key) = guard.entries.keys().next().cloned()
         {
-            guard.remove(&evict_key);
+            guard.entries.remove(&evict_key);
         }
-        guard.insert(key, (stamp, val));
+        guard.entries.insert(key, (stamp, val));
     }
+}
+
+#[cfg(test)]
+fn record_disk_load<V>(cache: &Mutex<KeyCache<V>>) {
+    if let Ok(mut guard) = cache.lock() {
+        let count = guard
+            .thread_loads
+            .entry(std::thread::current().id())
+            .or_insert(0);
+        *count = count.saturating_add(1);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn mlkem_priv_disk_loads() -> u64 {
+    mlkem_secret_cache()
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .thread_loads
+                .get(&std::thread::current().id())
+                .copied()
+        })
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+pub(super) fn mlkem_pub_disk_loads() -> u64 {
+    mlkem_public_cache()
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .thread_loads
+                .get(&std::thread::current().id())
+                .copied()
+        })
+        .unwrap_or(0)
 }
 
 /// Drop `agent_id`'s cached ML-KEM-1024 secret and public keys for `dir`.
@@ -229,7 +270,7 @@ fn load_pub_key_after_chain_check(pub_path: &Path) -> Result<MlKemPublicKey> {
         .with_context(|| format!("reading mlkem1024 public key {}", pub_path.display()))?;
     let public = MlKemPublicKey::from_bytes(&pub_bytes)?;
     #[cfg(test)]
-    MLKEM_PUB_DISK_LOADS.with(|c| c.set(c.get().saturating_add(1)));
+    record_disk_load(mlkem_public_cache());
     cache_insert(mlkem_public_cache(), cache_key, fd_stamp, public.clone());
     Ok(public)
 }
@@ -568,7 +609,7 @@ pub fn load_mlkem_secret_key_in(agent_id: &str, dir: &Path) -> Result<Option<MlK
         .with_context(|| format!("reading mlkem1024 private key {}", priv_path.display()))?;
     let secret = MlKemSecretKey::from_bytes(&priv_bytes)?;
     #[cfg(test)]
-    MLKEM_PRIV_DISK_LOADS.with(|c| c.set(c.get().saturating_add(1)));
+    record_disk_load(mlkem_secret_cache());
     cache_insert(mlkem_secret_cache(), cache_key, fd_stamp, secret.clone());
     Ok(Some(secret))
 }

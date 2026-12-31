@@ -36,7 +36,7 @@ mod security_and_crud_edge;
 #[path = "tests/subscriptions_and_inbox.rs"]
 mod subscriptions_and_inbox;
 
-pub(super) use harness::test_app_state;
+pub(super) use harness::{test_app_state, test_enrolled_identity_headers};
 
 #[allow(unused_imports)]
 use crate::handlers::*;

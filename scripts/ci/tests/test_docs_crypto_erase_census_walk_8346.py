@@ -1406,7 +1406,7 @@ LIB_KNOWN_MACROS = {
 LIB_MOD = "pubmodencryption;"
 # The names the census region resolves outside itself are DERIVED from the region text (`derive_external_names`);
 # only their count is pinned, so a region edit that adds or drops one is reviewed against the item names of mod.rs.
-EXTERNAL_NAMES_COUNT = 188 + len(("clippy", "disallowed_methods", "docs_census_8350_tests", "workspace_paths", "workspace_root"))
+EXTERNAL_NAMES_COUNT = 195 + len(("clippy", "disallowed_methods", "docs_census_8350_tests", "workspace_paths", "workspace_root"))
 # The one external name that is legitimately declared outside the region: the const the census reads.
 OUTSIDE_RESOLVED = ("CRYPTO_ERASABLE_ENVELOPE_VERSIONS",)
 # Attribute words that change how a name resolves or where a module's code comes from, in any spelling.
@@ -1434,10 +1434,10 @@ USE_SURFACE = (
     'usekeypair::{X25519_KEY_LEN,fingerprint_public_bytes,key_absent_error,keypair_persist_dir};',
     'usekeypair::{X25519_PRIV_SUFFIX,X25519_PUB_SUFFIX};',
     'pub(crate)usekeypair::{X25519_PRIVATE_WHAT,X25519_PUBLIC_WHAT,get_or_create_keypair_in,load_keypair_in,x25519_key_paths,};',
-    'pubusemlkem_keypair::{MLKEM1024_CT_LEN,MLKEM1024_PRIV_LEN,MLKEM1024_PRIV_SUFFIX,MLKEM1024_PUB_LEN,MLKEM1024_PUB_SUFFIX,MLKEM1024_SS_LEN,MlKemKeypair,MlKemPublicKey,MlKemSecretKey,get_or_create_mlkem_keypair,get_or_create_mlkem_keypair_in,load_mlkem_keypair,load_mlkem_keypair_in,mlkem_key_paths,};',
+    'pubusemlkem_keypair::{MLKEM1024_CT_LEN,MLKEM1024_PRIV_LEN,MLKEM1024_PRIV_SUFFIX,MLKEM1024_PUB_LEN,MLKEM1024_PUB_SUFFIX,MLKEM1024_SS_LEN,MlKemKeypair,MlKemPublicKey,MlKemSecretKey,evict_cached_mlkem_keypair,get_or_create_mlkem_keypair,get_or_create_mlkem_keypair_in,get_or_create_mlkem_public_key_in,load_mlkem_keypair,load_mlkem_keypair_in,load_mlkem_public_key_in,load_mlkem_secret_key_in,mlkem_key_paths,};',
     'pubusescope::{RecordBinding,SCOPE_ENVELOPE_VERSION};',
     'useseal::RECORD_DEK_LEN;',
-    'pubuseseal::{ENV_ENCRYPT_AT_REST,ENV_ENVELOPE_VERSION,active_envelope_v3_enabled,crypto_erasable_envelope_version_codes,encryption_enabled,envelope_is_erased,seal_content_bound,seal_content_per_record,seal_would_mint,};',
+    'pubuseseal::{ENV_ENCRYPT_AT_REST,ENV_ENVELOPE_VERSION,SealPreflight,active_envelope_v3_enabled,crypto_erasable_envelope_version_codes,encryption_enabled,envelope_is_erased,seal_content_bound,seal_content_per_record,seal_content_with_preflight,seal_preflight_bound,seal_would_mint,};',
     'pubuseseal::{open_content,seal_content};',
     'usesuper::*;',
     'usecrate::test_support::{EnvGuard,env_lock};',
@@ -3253,6 +3253,7 @@ IMPORT_KINDS = {
     "ENV_ENCRYPT_AT_REST": "const",
     "ENV_ENVELOPE_VERSION": "const",
     "RECORD_DEK_LEN": "const",
+    "SealPreflight": "enum",
     "active_envelope_v3_enabled": "fn",
     "crypto_erasable_envelope_version_codes": "fn",
     "encryption_enabled": "fn",
@@ -3261,6 +3262,8 @@ IMPORT_KINDS = {
     "seal_content": "fn",
     "seal_content_bound": "fn",
     "seal_content_per_record": "fn",
+    "seal_content_with_preflight": "fn",
+    "seal_preflight_bound": "fn",
     "seal_would_mint": "fn",
     # v1.1.0 #10521 Phase 2 — Envelope v3 (0x06), KemKeyStore, ML-KEM-1024 keypairs.
     "ENVELOPE_V3_LOGICAL_VERSION": "const",
@@ -3294,10 +3297,14 @@ IMPORT_KINDS = {
     "MlKemKeypair": "struct",
     "MlKemPublicKey": "struct",
     "MlKemSecretKey": "struct",
+    "evict_cached_mlkem_keypair": "fn",
     "get_or_create_mlkem_keypair": "fn",
     "get_or_create_mlkem_keypair_in": "fn",
+    "get_or_create_mlkem_public_key_in": "fn",
     "load_mlkem_keypair": "fn",
     "load_mlkem_keypair_in": "fn",
+    "load_mlkem_public_key_in": "fn",
+    "load_mlkem_secret_key_in": "fn",
     "mlkem_key_paths": "fn",
 }
 # Attribute heads a top-level item of a use-target file may carry: they do not change what a name means or where a

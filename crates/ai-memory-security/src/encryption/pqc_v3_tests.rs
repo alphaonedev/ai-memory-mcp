@@ -492,11 +492,11 @@ fn mlkem_keypair_cache_hits_selective_loads_and_invalidation() {
     evict_cached_mlkem_keypair(agent, dir.path());
 
     // 1. Encrypt-only path loads ONLY .pub (0 .priv disk reads), then hits cache.
-    let priv_before = mlkem_keypair::MLKEM_PRIV_DISK_LOADS.with(std::cell::Cell::get);
-    let pub_before = mlkem_keypair::MLKEM_PUB_DISK_LOADS.with(std::cell::Cell::get);
+    let priv_before = mlkem_keypair::mlkem_priv_disk_loads();
+    let pub_before = mlkem_keypair::mlkem_pub_disk_loads();
     let ct1 = seal_content_v3_with_store("payload-1", agent, "mem-1", &store).expect("seal 1");
-    let pub_after_first = mlkem_keypair::MLKEM_PUB_DISK_LOADS.with(std::cell::Cell::get);
-    let priv_after_seal = mlkem_keypair::MLKEM_PRIV_DISK_LOADS.with(std::cell::Cell::get);
+    let pub_after_first = mlkem_keypair::mlkem_pub_disk_loads();
+    let priv_after_seal = mlkem_keypair::mlkem_priv_disk_loads();
     assert_eq!(
         pub_after_first,
         pub_before + 1,
@@ -510,31 +510,28 @@ fn mlkem_keypair_cache_hits_selective_loads_and_invalidation() {
     // Second encrypt hits .pub cache (0 additional .pub or .priv disk reads).
     let ct2 = seal_content_v3_with_store("payload-2", agent, "mem-2", &store).expect("seal 2");
     assert_eq!(
-        mlkem_keypair::MLKEM_PUB_DISK_LOADS.with(std::cell::Cell::get),
+        mlkem_keypair::mlkem_pub_disk_loads(),
         pub_after_first,
         "warm seal must hit .pub cache"
     );
-    assert_eq!(
-        mlkem_keypair::MLKEM_PRIV_DISK_LOADS.with(std::cell::Cell::get),
-        priv_before
-    );
+    assert_eq!(mlkem_keypair::mlkem_priv_disk_loads(), priv_before);
 
     // 2. Decrypt-only path loads ONLY .priv (0 .pub disk reads), then hits cache.
     evict_cached_mlkem_keypair(agent, dir.path());
-    let pub_before_dec = mlkem_keypair::MLKEM_PUB_DISK_LOADS.with(std::cell::Cell::get);
-    let priv_before_dec = mlkem_keypair::MLKEM_PRIV_DISK_LOADS.with(std::cell::Cell::get);
+    let pub_before_dec = mlkem_keypair::mlkem_pub_disk_loads();
+    let priv_before_dec = mlkem_keypair::mlkem_priv_disk_loads();
     assert_eq!(
         open_content_v3_in(&ct1, agent, "mem-1", dir.path()).expect("open 1"),
         "payload-1"
     );
-    let priv_after_first_dec = mlkem_keypair::MLKEM_PRIV_DISK_LOADS.with(std::cell::Cell::get);
+    let priv_after_first_dec = mlkem_keypair::mlkem_priv_disk_loads();
     assert_eq!(
         priv_after_first_dec,
         priv_before_dec + 1,
         "cold decrypt must load .priv once"
     );
     assert_eq!(
-        mlkem_keypair::MLKEM_PUB_DISK_LOADS.with(std::cell::Cell::get),
+        mlkem_keypair::mlkem_pub_disk_loads(),
         pub_before_dec,
         "decrypt-only path must NOT touch .pub"
     );
@@ -544,7 +541,7 @@ fn mlkem_keypair_cache_hits_selective_loads_and_invalidation() {
         "payload-2"
     );
     assert_eq!(
-        mlkem_keypair::MLKEM_PRIV_DISK_LOADS.with(std::cell::Cell::get),
+        mlkem_keypair::mlkem_priv_disk_loads(),
         priv_after_first_dec,
         "warm decrypt must hit .priv cache"
     );
@@ -645,8 +642,8 @@ fn seal_preflight_bound_single_pass_v3_eliminates_double_load() {
     assert_eq!(sealed1[0], ENVELOPE_V3_VERSION);
 
     // Warm agent -> ReadyV3 with zero extra disk loads across preflight + seal.
-    let priv_before = mlkem_keypair::MLKEM_PRIV_DISK_LOADS.with(std::cell::Cell::get);
-    let pub_before = mlkem_keypair::MLKEM_PUB_DISK_LOADS.with(std::cell::Cell::get);
+    let priv_before = mlkem_keypair::mlkem_priv_disk_loads();
+    let pub_before = mlkem_keypair::mlkem_pub_disk_loads();
     let pre2 = super::seal::seal_preflight_v3_in("hello-v3-warm", agent, dir.path()).expect("warm");
     assert!(matches!(pre2, SealPreflight::ReadyV3(_)));
     // Empty memory_id fails closed even on ReadyV3.
@@ -656,14 +653,8 @@ fn seal_preflight_bound_single_pass_v3_eliminates_double_load() {
             .expect("seal warm")
             .expect("some");
     assert_eq!(placeholder2, "");
-    assert_eq!(
-        mlkem_keypair::MLKEM_PRIV_DISK_LOADS.with(std::cell::Cell::get),
-        priv_before
-    );
-    assert_eq!(
-        mlkem_keypair::MLKEM_PUB_DISK_LOADS.with(std::cell::Cell::get),
-        pub_before
-    );
+    assert_eq!(mlkem_keypair::mlkem_priv_disk_loads(), priv_before);
+    assert_eq!(mlkem_keypair::mlkem_pub_disk_loads(), pub_before);
     assert_eq!(
         open_content_v3_in(&sealed2, agent, "mem-p2", dir.path()).expect("open warm"),
         "hello-v3-warm"

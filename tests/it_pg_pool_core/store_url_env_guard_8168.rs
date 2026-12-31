@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 784;
+const STATICS_TABLE_ROWS: usize = 786;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -7150,6 +7150,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "crates/ai-memory-security/src/config/shape/detector.rs",
         "BOOT_ASSESSMENT",
     ),
+    (
+        "crates/ai-memory-security/src/encryption/mlkem_keypair.rs",
+        "CACHE",
+    ),
     ("crates/ai-memory-sal/src/sal_signals.rs", "BOOT_CONFIG"),
     (
         "crates/ai-memory-core/src/models/embedding_contract.rs",
@@ -8417,7 +8421,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 388, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 389, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

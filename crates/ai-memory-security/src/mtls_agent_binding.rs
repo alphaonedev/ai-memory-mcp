@@ -814,11 +814,13 @@ mod cov_tests {
     use axum::http::Request as HttpRequest;
 
     fn make_req(path: &str, binding: ClientCertAgentBinding, agent_hdr: Option<&str>) -> Request {
-        let mut builder = HttpRequest::builder().uri(path);
+        let mut req = HttpRequest::builder()
+            .uri(path)
+            .body(Body::empty())
+            .expect("build request");
         if let Some(a) = agent_hdr {
-            builder = builder.header(crate::HEADER_AGENT_ID, a);
+            set_agent_header(&mut req, a).expect("set agent header");
         }
-        let mut req = builder.body(Body::empty()).expect("build request");
         req.extensions_mut().insert(binding);
         req
     }
@@ -847,10 +849,9 @@ mod cov_tests {
         );
         bind_request(&mut req_rewrite).expect("warn rewrite succeeds");
         assert_eq!(
-            req_rewrite
-                .headers()
-                .get(crate::HEADER_AGENT_ID)
-                .and_then(|v| v.to_str().ok()),
+            parse_claimed_agent_header(req_rewrite.headers())
+                .expect("valid rewritten agent header")
+                .as_deref(),
             Some("ai:cert-agent")
         );
 

@@ -651,7 +651,6 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_memory_sqlite_runs_via_db_op_for_demote_and_archive() {
-        use axum::http::HeaderMap;
         use std::collections::HashMap;
         use std::sync::Arc;
 
@@ -689,10 +688,8 @@ mod tests {
         app.enrolled_agent_keys =
             Arc::new(crate::handlers::identity_binding::EnrolledAgentKeys::from_map(key_map));
 
-        let mut hm = HeaderMap::new();
-        hm.insert("x-api-key", "tok-alice-resolve".parse().unwrap());
-        hm.insert("x-agent-id", "alice".parse().unwrap());
-        let headers = IdentityHeaders::from(hm);
+        let headers =
+            crate::handlers::tests::test_enrolled_identity_headers("tok-alice-resolve", "alice");
 
         // 1. Demote mode executes asynchronously via db_op and returns 200.
         let resp = resolve_memory(

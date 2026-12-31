@@ -924,4 +924,14 @@ pub fn test_app_state(db: Db) -> AppState {
     }
 }
 
+pub(crate) fn test_enrolled_identity_headers(
+    api_key: &str,
+    agent: &str,
+) -> crate::handlers::identity_binding::IdentityHeaders {
+    let mut hm = axum::http::HeaderMap::new();
+    hm.insert("x-api-key", api_key.parse().expect("valid api key header"));
+    hm.insert("x-agent-id", agent.parse().expect("valid agent id header"));
+    crate::handlers::identity_binding::IdentityHeaders::from(hm)
+}
+
 pub use tests_3582_legacy_push::with_legacy_push_env;

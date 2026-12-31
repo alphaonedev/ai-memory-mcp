@@ -6,11 +6,13 @@
 
 use ai_memory::cost::{
     CostMetricsSummary, LlmSpendAttribution, MIGRATION_V93_SQLITE, SCOPE_LINEAGE, SCOPE_NAMESPACE,
-    all_namespace_rollups, attach_llm_spend_attribution, clamp_tokens_for_test, namespace_rollup,
-    publish_metrics_into, refresh_metrics_into,
+    all_namespace_rollups, attach_llm_spend_attribution, clamp_tokens_for_test,
+    lineage_nodes_rollup, namespace_rollup, publish_metrics_into, refresh_metrics_into,
+    refresh_metrics_sqlite,
 };
 use ai_memory::models::Memory;
 use rusqlite::{Connection, params};
+use std::collections::BTreeSet;
 
 fn open() -> Connection {
     let conn = Connection::open_in_memory().expect("open in-memory db");
@@ -188,4 +190,125 @@ fn isolated_metrics_refresh_publish_and_error_retention() {
     assert_eq!(m.cost_tokens_total.get(), 1000);
     assert_eq!(m.cost_advisory_micro_usd_total.get(), 10_000);
     assert_eq!(m.cost_gauge_refreshed_at.get(), 1_700_001_000);
+}
+
+#[test]
+fn sqlite_rollups_cover_ledger_recall_attribution_empty_lineage_and_missing_tables() {
+    // 1. Counter-only DB (missing `memories` and `recall_observations`) exercises
+    //    non-fatal derive_* fallback paths, and dropping `token_cost_counters`
+    //    exercises the refresh_metrics_sqlite error path.
+    let counter_only = open();
+    let empty_ids = BTreeSet::new();
+    let some_ids: BTreeSet<String> = ["m1".to_string()].into_iter().collect();
+    assert!(
+        namespace_rollup(&counter_only, "ns")
+            .expect("namespace_rollup fallback")
+            .is_none()
+    );
+    assert!(
+        all_namespace_rollups(&counter_only)
+            .expect("all_namespace_rollups fallback")
+            .is_empty()
+    );
+    let fallback_lin =
+        lineage_nodes_rollup(&counter_only, "m1", &some_ids).expect("lineage fallback");
+    assert_eq!(fallback_lin.tokens_total(), 0);
+    assert_eq!(fallback_lin.model, None);
+    assert_eq!(fallback_lin.estimated_usd_micros, None);
+    counter_only
+        .execute_batch("DROP TABLE token_cost_counters;")
+        .expect("drop counter table");
+    assert!(refresh_metrics_sqlite(&counter_only, 1_700_000_000).is_none());
+
+    // 2. Populated schema exercising recall-only namespace, attribution-only namespace,
+    //    tiebreak sorting, lineage empty/non-empty closure, and summarize_sqlite.
+    let conn = open();
+    conn.execute_batch(
+        "CREATE TABLE memories (
+            id TEXT PRIMARY KEY,
+            namespace TEXT NOT NULL,
+            content TEXT NOT NULL,
+            metadata TEXT NOT NULL
+         );
+         CREATE TABLE recall_observations (
+            memory_id TEXT NOT NULL
+         );",
+    )
+    .expect("create cost test schema");
+
+    conn.execute(
+        "INSERT INTO memories (id, namespace, content, metadata) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            "m-recall-only",
+            "ns/recall-only",
+            "hello world token content",
+            r#"{"cost_attribution":{"model":"claude","estimated_usd_micros":420}}"#
+        ],
+    )
+    .expect("insert recall-only memory");
+    conn.execute(
+        "INSERT INTO recall_observations (memory_id) VALUES (?1)",
+        params!["m-recall-only"],
+    )
+    .expect("insert recall observation");
+    conn.execute(
+        "INSERT INTO memories (id, namespace, content, metadata) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            "m-attr-only",
+            "ns/attr-only",
+            "other content",
+            r#"{"cost_attribution":{"model":"gemini","estimated_usd_micros":99}}"#
+        ],
+    )
+    .expect("insert attr-only memory");
+    conn.execute(
+        "INSERT INTO token_cost_counters (scope_kind, scope_key, tokens_written, tokens_recalled, write_events, recall_events, updated_at) \
+         VALUES ('namespace', 'ns/b-tie', 10, 0, 1, 0, ''), ('namespace', 'ns/a-tie', 10, 0, 1, 0, ''), ('lineage', 'm-recall-only', 5, 0, 1, 0, '')",
+        [],
+    )
+    .expect("insert counters");
+
+    // Namespace rollup without stored counter row derives from ledger + attribution.
+    let r_only = namespace_rollup(&conn, "ns/recall-only")
+        .expect("namespace_rollup")
+        .expect("some rollup");
+    assert_eq!(r_only.tokens_written, 0);
+    assert!(r_only.tokens_recalled > 0);
+    assert_eq!(r_only.recall_events, 1);
+    assert_eq!(r_only.model.as_deref(), Some("claude"));
+    assert_eq!(r_only.estimated_usd_micros, Some(420));
+
+    // Absent namespace with no recall or attribution returns None.
+    assert!(
+        namespace_rollup(&conn, "ns/ghost")
+            .expect("ghost")
+            .is_none()
+    );
+
+    // all_namespace_rollups merges recall-only + attr-only + tie-breaks by scope_key.
+    let all = all_namespace_rollups(&conn).expect("all_namespace_rollups");
+    assert_eq!(all.len(), 4);
+    let tie_keys: Vec<&str> = all
+        .iter()
+        .filter(|r| r.tokens_total() == 10)
+        .map(|r| r.scope_key.as_str())
+        .collect();
+    assert_eq!(tie_keys, vec!["ns/a-tie", "ns/b-tie"]);
+    assert!(
+        all.iter()
+            .any(|r| r.scope_key == "ns/attr-only" && r.estimated_usd_micros == Some(99))
+    );
+
+    // lineage_nodes_rollup with empty set returns zeroed rollup; non-empty merges recall+attr.
+    let empty_lin =
+        lineage_nodes_rollup(&conn, "m-recall-only", &empty_ids).expect("empty lineage rollup");
+    assert_eq!(empty_lin.tokens_total(), 0);
+    let lin_ids: BTreeSet<String> = ["m-recall-only".to_string()].into_iter().collect();
+    let lin = lineage_nodes_rollup(&conn, "m-recall-only", &lin_ids).expect("lineage rollup");
+    assert_eq!(lin.tokens_written, 5);
+    assert!(lin.tokens_recalled > 0);
+    assert_eq!(lin.estimated_usd_micros, Some(420));
+
+    // summarize_sqlite + refresh_metrics_sqlite succeed on populated schema.
+    assert!(refresh_metrics_sqlite(&conn, 1_700_000_000).is_some());
 }
