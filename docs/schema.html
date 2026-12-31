@@ -10,7 +10,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <title>ai-memory · Schema — every table, every column</title>
-<meta name="description" content="ai-memory v1.1.0 SQL schema reference (schema v112 lockstep SQLite + PostgreSQL 19.0). Memories (32 fields), links, archived, namespace_meta, pending_actions, sync_state, subscriptions, entity_aliases, actions, signals, checkpoints, routines, a2a_delivery_events, BLOB/Arrow/Evolution tables, schema_version.">
+<meta name="description" content="ai-memory v1.1.0 SQL schema reference (schema v113 lockstep SQLite + PostgreSQL 19.0). Memories (32 fields), links, archived, namespace_meta, pending_actions, sync_state, subscriptions, entity_aliases, actions, signals, checkpoints, routines, a2a_delivery_events, BLOB/Arrow/Evolution tables, schema_version.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/schema.html">
 <style>
 :root{--bg:#f4f0e8;--bg-raised:#0a0a0a;--bg-card:#111;--bg-elev:#161616;--bg-code:#1a1a1a;--border:#262626;--border-hl:#3d3d3d;--text:#fff;--text-muted:#999;--text-dim:#666;--p1:var(--accent);--p2:#ffb86b;--p3:var(--teal);--good:var(--accent);--bad:#ff6b9d;--gold:#ffd700;--font-mono:'SF Mono','Cascadia Code','Fira Code',Consolas,monospace;--font-sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;--max-w:1280px}
@@ -264,7 +264,7 @@ footer a{color:var(--text-muted)}
 <section>
   <div class="container">
     <span class="eyebrow">Table-relationship map</span>
-    <h2 style="font-family:var(--font-sans);font-size:1.75rem">Core &amp; v1.1.0 schema tables (v112).</h2>
+    <h2 style="font-family:var(--font-sans);font-size:1.75rem">Core &amp; v1.1.0 schema tables (v113).</h2>
     <p class="lede">Every relation flows from the central <code>memories</code> table. Foreign-key cascade-on-delete protects against orphan rows. <code>memory_links</code> is the KG primitive; <code>pending_actions</code> is the governance queue; <code>sync_state</code> is the federation cursor table; <code>audit_log</code> + <code>signed_events</code> are the V-4 tamper-evident chain; <code>signed_events_dlq</code> + <code>federation_push_dlq</code> are the reliability DLQs (Track D #933). The v0.8.0 Pillar-1 distributed-coordination substrate adds <code>actions</code> / <code>action_edges</code> / <code>leases</code> (state machine + typed DAG + lease/heartbeat), <code>signals</code> (Ed25519-signed inter-agent messages), <code>checkpoints</code> (attested coordination gates), and <code>routines</code> / <code>routine_runs</code> (scheduled coordination); <code>archived_memory_links</code> snapshots KG edges for lossless archive→restore (#1771). Table list authoritative against <code>src/storage/migrations.rs</code> CREATE TABLE statements at <code>CURRENT_SCHEMA_VERSION = 113</code>.</p>
 
     <svg class="relations-svg" viewBox="0 0 1280 760" xmlns="http://www.w3.org/2000/svg">

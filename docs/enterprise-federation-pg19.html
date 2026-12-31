@@ -248,7 +248,7 @@ footer a{color:var(--ink-mid)}
   <div class="container">
     <span class="eyebrow">1. Certified Data Tier &amp; Build</span>
     <h2>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</h2>
-    <p class="lede">Build <code>ai-memory</code> on Rust 1.100.1 with <code>--features sal,sal-postgres</code> (109 CLI subcommands including <code>migrate</code>, <code>schema-init</code>, <code>witness</code>, and <code>cost</code>). On PostgreSQL, agents never connect directly to the database: every request terminates at <code>ai-memory serve</code> over HTTPS (with optional v1.1.0 PQC <code>[tls].profile = "cnsa2"</code>), where <code>postgres_route_gate</code> serves PostgreSQL-supported routes across the 124 route registrations / 109 unique paths and fails closed with <code>501 NOT IMPLEMENTED</code> on SQLite-only paths.</p>
+    <p class="lede">Build <code>ai-memory</code> on Rust 1.100.1 with <code>--features sal,sal-postgres</code> (105 CLI subcommands including <code>migrate</code>, <code>schema-init</code>, <code>witness</code>, and <code>cost</code>). On PostgreSQL, agents never connect directly to the database: every request terminates at <code>ai-memory serve</code> over HTTPS (with optional v1.1.0 PQC <code>[tls].profile = "cnsa2"</code>), where <code>postgres_route_gate</code> serves PostgreSQL-supported routes across the 124 route registrations / 109 unique paths and fails closed with <code>501 NOT IMPLEMENTED</code> on SQLite-only paths.</p>
 
     <div class="cards">
       <div class="card cyan">
@@ -257,7 +257,7 @@ footer a{color:var(--ink-mid)}
         <p>Also inspect the reproducible container build recipe in <a href="compliance/enterprise-federation-repro.html">compliance/enterprise-federation-repro.html</a> (AGE 1.7.0 for PG 19 built from upstream PG19 branch commit <code>c6b043d</code> + fix <code>06ce678d</code>).</p>
       </div>
       <div class="card">
-        <h4>Initialize Schema v112</h4>
+        <h4>Initialize Schema v113</h4>
 <pre><code># Store DSN inside a mode-0400 file (never on argv!)
 chmod 400 /etc/ai-memory/secrets/store-url.txt
 export AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/secrets/store-url.txt

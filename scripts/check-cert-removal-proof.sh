@@ -425,7 +425,7 @@ MAP=(
   # unregistered consume return true => `assert!(!consume(...))` goes RED. Pure
   # process-global registry (no I/O, no backend) — both backends' approve
   # funnels + the producer consult this ONE fn, so it is composite-covered.
-  "consume_execution_exemption|return|return true;|src/approvals.rs|r40_approval_chokepoint|exemption_discriminates_unregistered_cid"
+  "consume_execution_exemption|return|return true;|crates/ai-memory-security/src/approvals.rs|r40_approval_chokepoint|exemption_discriminates_unregistered_cid"
   # #3472 (EPIC #3466) — the WAKE-PLANE REMOVABILITY row, and the only row here
   # that runs in the OPPOSITE direction to the others. Every row above proves a
   # control the certification COVERS is load-bearing. This one proves that a
@@ -600,7 +600,7 @@ list_map() {
 # --self-test — prove ALL THREE mutation grammars rewrite Rust source as intended,
 # WITHOUT compiling anything. Mirrors the plant-a-violation discipline the repo's
 # other gates carry; the cargo RED/GREEN acceptance run below exercises the shipped
-# MAP (all 15 shipped rows across the three shapes — return/body/subst), so this is
+# MAP (all 18 shipped rows across the three shapes — return/body/subst), so this is
 # the mechanical, compile-free proof that each grammar — including the PR-0 `body`
 # grammar and the 2x7 `subst` grammar — rewrites exactly what it claims to.
 self_test() {

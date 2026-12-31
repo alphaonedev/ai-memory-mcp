@@ -9,10 +9,10 @@ layout: doc
 > production storage backend — `ai-memory serve --store-url postgres://…`
 > is the supported deployment shape.
 >
-> **It is not a parity backend, and this guide does not claim it is.** At
-> v1.0.5 postgres serves **95 of the 104** unique production HTTP paths
-> (`109` of `124` route registrations);
-> the other **8 return `501 NOT IMPLEMENTED`**, and the **stdio MCP path
+> **Backend scope.** At
+> v1.1.0 postgres serves **109 of the 109** unique production HTTP paths
+> (`124` of `124` route registrations; `0` paths return `501 NOT IMPLEMENTED`),
+> while the **stdio MCP path
 > is SQLite-only** (`ai-memory mcp` always opens a local rusqlite
 > connection, so a postgres deployment serves MCP clients through the
 > HTTP daemon instead). Read "The 8 fully-501 paths" and
@@ -52,17 +52,14 @@ choice. Switch to postgres+AGE when one or more of these is true:
   sharing the same store. Postgres is the supported topology;
   sqlite-over-NFS is not.
 
-The two backends are at **schema parity at v110**
+The two backends are at **schema parity at v113**
 (`CURRENT_SCHEMA_VERSION = 113` on both ladders — the postgres upgrade
 ladder ends at `migrate_v113()`).
 
-**Schema parity is NOT feature parity.** Some postgres ladder arms are
-version-stamp no-ops rather than real DDL, so a matching version number
-does not mean a matching set of tables: postgres ships no `skills` table
-(`migrate_v82` is a no-op). Concretely,
-**95 of the 104 unique production HTTP paths (109 of 124 route registrations)
-are served on postgres and 8 paths return a uniform `501 NOT IMPLEMENTED`**
-(fail-closed — never a silent read/write against the wrong database), and
+**HTTP route parity vs. stdio scope.** At `v1.1.0`,
+**109 of the 109 unique production HTTP paths (124 of 124 route registrations)
+are served on postgres with `0` fail-closed `501 NOT IMPLEMENTED` paths**
+(including Agent Skills parity), while
 the **stdio MCP path is SQLite-only**. All 5 `#10646` Boid Poisoning routes
 (`GET /api/v1/cost`, `POST /api/v1/memories/detect-contradiction`,
 `POST /api/v1/memories/{id}/corroborate`,

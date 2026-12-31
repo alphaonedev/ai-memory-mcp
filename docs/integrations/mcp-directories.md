@@ -12,10 +12,10 @@ This page is the single source of truth for external directory, package-registry
 | Field | Canonical Value |
 |---|---|
 | **Package / Registry ID** | `io.github.alphaonedev/ai-memory` (`server.json`, MCP schema `2025-12-11`) |
-| **Version** | `1.1.0` (schema `v112` lockstep SQLite + PostgreSQL 19.0) |
+| **Version** | `1.1.0` (schema `v113` lockstep SQLite + PostgreSQL 19.0) |
 | **License** | `Apache-2.0` (confirmed in root `LICENSE`) |
 | **MCP Surface** | `8` advertised entries at `--profile core` (`7` core + `memory_capabilities`), `107` advertised entries at `--profile full` (`106` callable + `memory_capabilities`) |
-| **HTTP / CLI / Doctor Surface** | `118` HTTP routes (`104` unique paths), `104` `sal` / `102` default CLI subcommands, `29` `doctor` sections, `25` Enterprise Federation posture checks, `41` `asi-hard` pinned knobs, `197` `config.toml` leaf keys, `32` `Memory` fields |
+| **HTTP / CLI / Doctor Surface** | `124` HTTP routes (`109` unique paths, `109/109` PG-supported), `105` `sal` / `103` default CLI subcommands, `29` `doctor` sections, `25` Enterprise Federation posture checks, `18` cert-removal controls, `41` `asi-hard` pinned knobs, `199` `config.toml` leaf keys, `32` `Memory` fields |
 | **Canonical Benchmark Citation** | **`96.4%` Recall@5 (`482/500`)** on LongMemEval-S (binary-faithful keyword tier, `benchmarks/longmemeval/results.md`); **`77.33%` (`464/600`)** official `--check` validated on DolphinBench (`$0` memory-layer spend) |
 | **TOON Wire-Format Wording** | Compact pipe-delimited TOON (`toon_compact`, mechanically held `< 65%` of JSON bytes on the pinned 5-memory fixture in `crates/ai-memory-core/src/toon/tests.rs`) |
 
@@ -24,7 +24,7 @@ This page is the single source of truth for external directory, package-registry
 - **Short tagline (144 chars):**
   > Persistent, cryptographically attested local-first & federated memory substrate for AI agents over MCP, HTTP, CLI & Native A2A 1.0 (Apache-2.0).
 - **Full directory summary:**
-  > **ai-memory (`v1.1.0`, Apache-2.0)** — Persistent, cryptographically attested local-first & federated memory substrate for AI agents over MCP (`107` full / `8` core advertised entries), HTTP (`118` routes / `104` paths), CLI (`104`/`102` subcommands), and Native A2A 1.0 SSE push + JCS+JWS AgentCard. Zero memory content in context until recall; compact pipe-delimited TOON output (`toon_compact`); `96.4%` Recall@5 (`482/500`) on LongMemEval-S (binary-faithful keyword tier); PQC Phases 1–4 (`ML-KEM-1024`, `ML-DSA-87`, CNSA 2.0 TLS); M-13 anti-echo/Sybil quorum; supports singleton SQLite and Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0.
+  > **ai-memory (`v1.1.0`, Apache-2.0)** — Persistent, cryptographically attested local-first & federated memory substrate for AI agents over MCP (`107` full / `8` core advertised entries), HTTP (`124` routes / `109` paths), CLI (`105`/`103` subcommands), and Native A2A 1.0 SSE push + JCS+JWS AgentCard. Zero memory content in context until recall; compact pipe-delimited TOON output (`toon_compact`); `96.4%` Recall@5 (`482/500`) on LongMemEval-S (binary-faithful keyword tier); PQC Phases 1–4 (`ML-KEM-1024`, `ML-DSA-87`, CNSA 2.0 TLS); M-13 anti-echo/Sybil quorum; supports singleton SQLite and Enterprise Federation on PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector 1.0.0.
 
 ---
 

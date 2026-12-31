@@ -4,13 +4,13 @@ layout: doc
 # Epoch-Based Continuous-Agent Reference Architecture (`#10819`, `v1.1.0`)
 
 > **HTML visual companion:** [`docs/unbounded-continuity.html`](../unbounded-continuity.html)
-> **Scope discipline:** This reference architecture documents the production epoch-based operating model powered by `ai-memory v1.1.0` (schema `v112`). The four net-new `v1.2.0` subsystems tracked under `#10819` remain cleanly split into the `v1.2.0` roadmap below.
+> **Scope discipline:** This reference architecture documents the production epoch-based operating model powered by `ai-memory v1.1.0` (schema `v113`). The four net-new `v1.2.0` subsystems tracked under `#10819` remain cleanly split into the `v1.2.0` roadmap below.
 
 ## 1. Core Thesis: Short Clean Context Epochs Over Durable External State
 
 Compressing a single conversation transcript indefinitely degrades reasoning quality and instruction fidelity over 24–72+ hour runs. Running autonomous AI agents as **clean, bounded context epochs** (~1–4 hours or per milestone) backed by cryptographically attested external state in `ai-memory` eliminates context-window rot while preserving auditability and multi-generation continuity.
 
-## 2. Shipped `v1.1.0` Continuity Enablers (Schema `v112`)
+## 2. Shipped `v1.1.0` Continuity Enablers (Schema `v113`)
 
 Every primitive below is implemented and verified on `ai-memory v1.1.0`:
 
@@ -37,7 +37,7 @@ Cryptographic write attestation (`Ed25519` / `ML-DSA-87`) proves **who wrote a m
 
 ## 5. Honest `v1.1.0` vs. `v1.2.0` Scope Split (`#10819`)
 
-- **Shipped in `v1.1.0`:** All continuity primitives in §2, `107` MCP tools (`--profile full`), `118` HTTP routes / `104` paths, `104`/`102` CLI subcommands, PQC Phases 1–4 (`#10521`), and this reference architecture.
+- **Shipped in `v1.1.0`:** All continuity primitives in §2, `107` MCP tools (`--profile full`), `124` HTTP routes / `109` paths, `105`/`103` CLI subcommands, PQC Phases 1–4 (`#10521`), and this reference architecture.
 - **Scoped for `v1.2.0` (explicitly tracked under `#10819`):**
   1. Full PostgreSQL/HTTP coordination & `offloaded_blobs` SAL parity (`memory_offload`/`memory_deref` + action/lease HTTP routes).
   2. Deterministic content-addressed recall-snapshot ("Frame") API with `snapshot_seq` watermark.

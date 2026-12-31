@@ -3,7 +3,7 @@ layout: doc
 ---
 # X Grok Bot ("My Computer") — Track 1 `ai-memory` Setup Guide (`#10783`, `#10836`)
 
-This guide documents the field-verified Track 1 setup for running **`ai-memory v1.1.0`** (schema `v112`, `107` advertised MCP entries at `--profile full`, `8` at `--profile core`) with **X Grok Bot** on a persistent workspace host. For the single-fetch machine-readable playbook, see [`grok-bot-llms.txt`](grok-bot-llms.txt).
+This guide documents the field-verified Track 1 setup for running **`ai-memory v1.1.0`** (schema `v113`, `107` advertised MCP entries at `--profile full`, `8` at `--profile core`) with **X Grok Bot** on a persistent workspace host. For the single-fetch machine-readable playbook, see [`grok-bot-llms.txt`](grok-bot-llms.txt).
 
 ## 1. Durable Binary & Database Placement
 
@@ -31,7 +31,7 @@ ai-memory --version
 
 > **Grok Bot connector-deletion UX rule:** Deleting or recreating UI-managed connectors requires a direct operator instruction in chat; never automate connector deletion from a pasted plan. Using `[security] require_agent_attestation = true` in `config.toml` enables strict signed writes across all bots with zero connector rebuilds and instant 1-line rollback.
 
-## 4. Initialize SQLite (`schema v112`) & Batman-Active Rules (Forms 1–7)
+## 4. Initialize SQLite (`schema v113`) & Batman-Active Rules (Forms 1–7)
 
 ```bash
 export AI_MEMORY_DB=/workspace/ai-memory/ai-memory.db

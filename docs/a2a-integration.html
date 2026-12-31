@@ -905,7 +905,7 @@ in the API reference.</p>
   memory is the durable record of every message.</li>
 </ul>
 <h2 id="v110-native-a2a">v1.1.0 Native A2A 1.0 Push Plane &amp; Signed AgentCard (<code>#10813</code>)</h2>
-<p>In <strong>ai-memory v1.1.0</strong> (schema <code>v112</code>; see <a href="a2a/v1.1.0-architecture.html">Native A2A 1.0 &amp; Global Agent Hive Architecture</a>), agent-to-agent handoffs upgrade from polling loops to a real-time authenticated push plane backed by cryptographic card identity:</p>
+<p>In <strong>ai-memory v1.1.0</strong> (schema <code>v113</code>; see <a href="a2a/v1.1.0-architecture.html">Native A2A 1.0 &amp; Global Agent Hive Architecture</a>), agent-to-agent handoffs upgrade from polling loops to a real-time authenticated push plane backed by cryptographic card identity:</p>
 <ul>
 <li><strong>SSE Push Plane (<code>GET /api/v1/a2a/stream</code>):</strong> Strict per-agent authenticated delivery stream emitting content-free <code>A2aDeliveryEvent</code> frames (<code>message_delivered</code>, <code>task_updated</code>, <code>message_acknowledged</code>) with monotonic <code>Last-Event-ID</code> / <code>?since_seq=</code> cursor replay, subscribe-before-replay deduplication, and synthetic <code>lagged</code> (<code>min_retained_seq</code>) recovery.</li>
 <li><strong>Leak-Free Signed AgentCard (<code>GET /.well-known/agent-card.json</code>):</strong> Gated by <code>[a2a].public_agent_card</code>, serialized via strict RFC 8785 integer-only JCS and signed with detached RFC 7515 / RFC 7797 <code>EdDSA</code> JWS pinned to enrolled <code>kid</code>s (rejects <code>alg: "none"</code>, embedded <code>jwk</code>/<code>jku</code>, duplicate keys, and non-allowlisted fields).</li>

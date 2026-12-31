@@ -67,7 +67,7 @@ cargo build --release --locked --features sal,sal-postgres,sqlcipher
 install -m 0755 target/release/ai-memory /usr/local/bin/ai-memory
 ```
 
-Confirm compiled features and CLI subcommand surface (`101` CLI subcommands under `--features sal`, adding `migrate` and `schema-init` over the `99` default subcommands):
+Confirm compiled features and CLI subcommand surface (`105` CLI subcommands under `--features sal`, adding `migrate` and `schema-init` over the `103` default subcommands):
 
 ```bash
 ai-memory --version

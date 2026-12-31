@@ -1,6 +1,6 @@
 # ai-memory — X Grok Bot Single-Fetch Setup & Operating Playbook (`#10836`, `#10783`)
 
-> Machine-readable onboarding recipe for singleton or multi-bot **X Grok Bot** deployments running `ai-memory v1.1.0` (schema `v112`, `107` advertised MCP entries at `--profile full` / `8` at `--profile core`, `118` HTTP routes / `104` paths, `104` `sal` / `102` default CLI subcommands, `29` `doctor` sections, `41` `asi-hard` knobs, `197` `config.toml` leaves, `32` `Memory` fields).
+> Machine-readable onboarding recipe for singleton or multi-bot **X Grok Bot** deployments running `ai-memory v1.1.0` (schema `v113`, `107` advertised MCP entries at `--profile full` / `8` at `--profile core`, `124` HTTP routes / `109` paths, `105` `sal` / `103` default CLI subcommands, `29` `doctor` sections, `41` `asi-hard` knobs, `199` `config.toml` leaves, `32` `Memory` fields).
 
 ## 0. 1-Minute Quick-Start Preset Playbook (Copy-Execute)
 
@@ -10,7 +10,7 @@ mkdir -p /workspace/ai-memory/bin ~/.config/ai-memory ~/.local/bin
 # Place verified ai-memory binary at /workspace/ai-memory/bin/ai-memory and symlink:
 ln -sf /workspace/ai-memory/bin/ai-memory ~/.local/bin/ai-memory
 
-# 2. Initialize DB (schema v112) + operator-signed Batman Forms 1-7
+# 2. Initialize DB (schema v113) + operator-signed Batman Forms 1-7
 export AI_MEMORY_DB=/workspace/ai-memory/ai-memory.db
 ai-memory --db "$AI_MEMORY_DB" stats
 ai-memory --db "$AI_MEMORY_DB" rules keygen
