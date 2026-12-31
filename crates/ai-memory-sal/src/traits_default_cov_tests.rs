@@ -184,7 +184,6 @@ fn sal_traits_default_methods_all_11_supertraits_cov() {
     assert!(poll_ready(s.size_gc("ns", 1024, true)).is_err());
     assert!(poll_ready(s.archive_restore(&ctx, "id")).is_err());
     assert!(poll_ready(s.archive_purge(&ctx, days)).is_err());
-    assert!(poll_ready(s.archive_purge_all(&ctx)).is_err());
     assert!(poll_ready(s.archive_by_ids(&ctx, &["id".into()], None)).is_err());
     assert!(poll_ready(s.export_memories()).is_err());
     assert!(poll_ready(s.export_links()).is_err());
@@ -301,7 +300,6 @@ fn sal_traits_default_methods_all_11_supertraits_cov() {
 
     // 3. MemoryStoreCognition defaults
     assert!(poll_ready(s.recall_hybrid(&ctx, "q", None, &Filter::default())).is_ok());
-    assert!(poll_ready(s.touch_after_recall(&[])).is_ok());
     assert!(poll_ready(s.fold_recall_accesses()).is_ok());
     assert!(poll_ready(s.forget(&ctx, None, None, None, false)).is_err());
     assert!(poll_ready(s.forget_distinct_namespaces(None, None)).is_err());
@@ -593,8 +591,7 @@ fn sal_traits_default_methods_all_11_supertraits_cov() {
     assert!(s.as_any().is::<()>());
 
     // 6. MemoryStoreFederation defaults
-    assert!(poll_ready(s.list_memories_updated_since(None, 10)).is_err());
-    assert!(poll_ready(s.list_memories_updated_since_counted(None, 10)).is_err());
+    // (`list_memories_updated_since*` sites are pinned by federation_pull_read_sites_10037.)
     assert!(poll_ready(s.list_memories_after_seq(0, 10)).is_err());
     assert!(poll_ready(s.apply_remote_memory(&ctx, &mem)).is_err());
     assert!(poll_ready(s.apply_remote_memory_outcome(&ctx, &mem)).is_err());

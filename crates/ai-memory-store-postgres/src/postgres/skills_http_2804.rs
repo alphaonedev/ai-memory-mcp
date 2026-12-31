@@ -277,7 +277,6 @@ fn parse_inline_skill_doc(raw: &str) -> StoreResult<(String, String, Option<Stri
 /// along intermediate components or the leaf file, verifying the canonicalized
 /// parent stays strictly inside `out_dir`.
 fn write_export_file_no_symlink(out_dir: &Path, dst: &Path, data: &[u8]) -> StoreResult<()> {
-    use std::io::Write as _;
     let canon_root = std::fs::canonicalize(out_dir)
         .map_err(|e| invalid_input(format!("canonicalize export root failed: {e}")))?;
     let rel = dst
@@ -326,9 +325,7 @@ fn write_export_file_no_symlink(out_dir: &Path, dst: &Path, data: &[u8]) -> Stor
             final_path.display()
         )));
     }
-    let mut f = ai_memory_core::log_paths::open_write_truncate_nofollow(&final_path)
-        .map_err(|e| invalid_input(format!("open export file failed: {e}")))?;
-    f.write_all(data)
+    ai_memory_core::log_paths::write_file_replacing_nofollow(&final_path, data)
         .map_err(|e| invalid_input(format!("write export file failed: {e}")))?;
     Ok(())
 }

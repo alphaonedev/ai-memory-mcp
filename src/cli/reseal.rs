@@ -29,8 +29,8 @@ pub struct ReSealArgs {
     /// Target envelope version (`v3` / `0x06` — ML-KEM-1024 + AES-256-GCM).
     #[arg(long = "target-version", default_value = "v3")]
     pub target_version: String,
-    /// Optional agent-id filter (re-seal only rows owned by this agent).
-    #[arg(long = "agent-id", value_name = "AGENT")]
+    /// Optional agent filter (re-seal only rows owned by this agent).
+    #[arg(long, value_name = "AGENT")]
     pub agent_id: Option<String>,
     /// Override key directory (defaults to `AI_MEMORY_KEY_DIR` / platform dir).
     #[arg(long = "key-dir", value_name = "DIR")]

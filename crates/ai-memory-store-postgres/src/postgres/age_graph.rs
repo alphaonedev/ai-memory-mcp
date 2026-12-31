@@ -953,14 +953,14 @@ mod age_graph_unit_cov_tests {
             warn_age_fallback_pair("find_paths", "m-src", "m-dst", err);
         }
 
-        let ctx = CallerContext::for_agent("ctx-agent");
+        let ctx = CallerContext::for_agent("caller-agent");
         assert_eq!(
             resolve_quota_agent_id(&ctx, &serde_json::json!({"agent_id": "meta-agent"})),
             "meta-agent"
         );
         assert_eq!(
             resolve_quota_agent_id(&ctx, &serde_json::json!({})),
-            "ctx-agent"
+            "caller-agent"
         );
         let mut m = Memory::default();
         m.title = "abc".into();

@@ -356,21 +356,73 @@ pub(crate) fn open_dir_readonly(dir: &Path) -> std::io::Result<std::fs::File> {
         .open(dir)
 }
 
-/// Open `path` for write+create+truncate, refusing to follow a symlink on Unix
-/// via `O_NOFOLLOW | O_CLOEXEC` (M-3 export symlink containment).
+/// Atomically write `data` to `dest` via a fresh sibling stage file
+/// (`create_new(true)`, `O_NOFOLLOW | O_CLOEXEC`, `sync_all`, atomic `rename`),
+/// refusing to follow or overwrite a symlink at `dest` (M-3 export symlink
+/// containment + `#10257` no-truncating-write durability).
 ///
 /// # Errors
-/// Propagates any `std::fs::OpenOptions::open` I/O error (including `ELOOP`
-/// when `path` is a symlink on Unix).
-pub fn open_write_truncate_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+/// Returns an I/O error if `dest` is a symlink, lacks a parent directory, or
+/// if staging, writing, syncing, or renaming fails.
+pub fn write_file_replacing_nofollow(dest: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    if let Ok(meta) = std::fs::symlink_metadata(dest)
+        && meta.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to overwrite symlink {}", dest.display()),
+        ));
+    }
+    let parent = dest.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("destination has no parent directory: {}", dest.display()),
+        )
+    })?;
+    let leaf = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let stage = parent.join(format!(
+        ".{leaf}.stage.{stamp}.{}",
+        STAGE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        opts.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    opts.open(path)
+    let mut file = opts.open(&stage)?;
+    let write_res = file.write_all(data).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&stage);
+        return Err(e);
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(dest)
+        && meta.file_type().is_symlink()
+    {
+        let _ = std::fs::remove_file(&stage);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to overwrite symlink {}", dest.display()),
+        ));
+    }
+    if let Err(e) = std::fs::rename(&stage, dest) {
+        let _ = std::fs::remove_file(&stage);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Test-seam errno constants shared with unit-test modules (#10355).

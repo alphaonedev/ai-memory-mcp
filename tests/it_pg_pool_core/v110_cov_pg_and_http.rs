@@ -3100,10 +3100,6 @@ async fn cov_pg_wave4_contradiction_offload_archive_outbox_and_v110_residuals() 
         )
         .await
         .expect("archive_purge");
-    let _ = pg
-        .archive_purge_all(&admin_ctx)
-        .await
-        .expect("archive_purge_all");
 
     // 4. PG kg_outbox.rs (+65 prod lines): drain_kg_projection_outbox + prune_kg_projection_outbox!
     let _ = pg

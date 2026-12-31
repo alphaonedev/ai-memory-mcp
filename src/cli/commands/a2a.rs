@@ -466,16 +466,12 @@ fn save_persisted_cursor(path: &Path, seq: i64) -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create cursor dir {}", parent.display()))?;
     }
-    let sibling = path.with_extension("cursor.tmp");
-    std::fs::write(&sibling, format!("{seq}\n"))
-        .with_context(|| format!("write cursor temp file {}", sibling.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&sibling, path)
-        .with_context(|| format!("commit cursor file {}", path.display()))?;
+    let _ = crate::storage::snapshot_file::write_replacing(
+        path,
+        "a2a watch cursor",
+        format!("{seq}\n").as_bytes(),
+    )
+    .with_context(|| format!("commit cursor file {}", path.display()))?;
     Ok(())
 }
 
@@ -926,7 +922,7 @@ mod tests {
         let db_path = dir.path().join("a2a_cli.db");
         let conn = crate::db::open(&db_path).expect("open db");
         let now = now_timestamp();
-        let agent = crate::identity::resolve_agent_id(Some("alice"), None).expect("agent");
+        let agent = crate::identity::resolve_agent_id(Some("alice"), None).expect("resolve alice");
         crate::storage::a2a_tasks::a2a_task_insert(
             &conn,
             &crate::storage::a2a_tasks::A2aTaskRow {
