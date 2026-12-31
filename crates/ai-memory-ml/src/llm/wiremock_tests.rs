@@ -930,14 +930,14 @@ async fn build_for_init_legacy_arm_when_env_unset_1143() {
 #[tokio::test(flavor = "multi_thread")]
 async fn cov_llm_root_branches_backend_name_pinned_generate_and_budget_none() {
     // 1. `with_backend_name` non-empty and whitespace-only + `backend_name`.
-    let base = OllamaClient::new_for_tests_without_probe("http://127.0.0.1:11434", "m").unwrap();
+    let base = OllamaClient::new_with_url_no_health_check("http://127.0.0.1:11434", "m").unwrap();
     let renamed = base.with_backend_name("openrouter");
     assert_eq!(renamed.backend_name(), "openrouter");
     let unchanged = renamed.with_backend_name("   ");
     assert_eq!(unchanged.backend_name(), "openrouter");
 
     // 2. `check_outbound` fallback when `base_url` is unparseable as a URL.
-    let bad_url_client = OllamaClient::new_for_tests_without_probe("not a url", "m").unwrap();
+    let bad_url_client = OllamaClient::new_with_url_no_health_check("not a url", "m").unwrap();
     let _ = bad_url_client.check_outbound();
 
     // 3. `new_with_url_async_pinned` success path against a MockServer.
@@ -977,7 +977,7 @@ async fn cov_llm_root_branches_backend_name_pinned_generate_and_budget_none() {
         .expect("local_addr")
         .port();
     let dead_client =
-        OllamaClient::new_for_tests_without_probe(&format!("http://127.0.0.1:{closed_port}"), "m")
+        OllamaClient::new_with_url_no_health_check(&format!("http://127.0.0.1:{closed_port}"), "m")
             .unwrap();
     let transport_err = dead_client
         .generate_with_body_async(&json!({"model": "m", "prompt": "hi", "stream": false}))
@@ -993,7 +993,7 @@ async fn cov_llm_root_branches_backend_name_pinned_generate_and_budget_none() {
     // 6. `embed_text_with_budget` with `budget = None` delegates to `embed_text`.
     let uri = server.uri();
     let vec = bridge_call(move || {
-        let c = OllamaClient::new_for_tests_without_probe(&uri, "m").unwrap();
+        let c = OllamaClient::new_with_url_no_health_check(&uri, "m").unwrap();
         c.embed_text_with_budget("hello world", "nomic-embed-text", None)
             .expect("embed_text_with_budget(None) succeeds")
     })
