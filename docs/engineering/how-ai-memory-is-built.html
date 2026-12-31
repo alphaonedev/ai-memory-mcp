@@ -14,11 +14,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>How ai-memory Is Built — engineering methodology</title>
-<meta name="description" content="How ai-memory is built: the AI-agent graph-engineering pipeline, a written Rust standard, the 3x7 adversarial voting scheme, and a testing gauntlet that ends on real certified databases and a cloud agent swarm. Adversarially engineered, not vibe-coded.">
+<meta name="description" content="How ai-memory v1.1.0 is built: the 7-stage AI NHI engineering scheme, 4-layer jev_airlock triage isolation, Rust 1.100.1 / edition-2024 standard, parallel Quad-Lens adversarial review, Consolidated Wave-Rollup + Solo Fast CI, and 3-continent chaos qualification.">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/engineering/how-ai-memory-is-built.html">
 <meta name="theme-color" content="#0c0b08">
 <meta property="og:title" content="How ai-memory Is Built — engineering methodology">
-<meta property="og:description" content="Adversarially engineered, not vibe-coded — the pipeline, standard, adversarial review, and testing gauntlet behind ai-memory v1.0.0.">
+<meta property="og:description" content="Adversarially engineered, not vibe-coded — the 7-stage AI NHI engineering scheme, Quad-Lens review, Consolidated Wave-Rollup CI, and 3-continent chaos gauntlet behind ai-memory v1.1.0.">
 <style>
 :root{
   /* chrome tokens mirror the landing page (assets/site-theme.css, linked last,
@@ -220,7 +220,7 @@ code{font-family:var(--mono);font-size:.86em;background:var(--panel-2);padding:1
 </head>
 <body>
 
-<div class="am-banner"><span><i></i><b>LIVE</b> v1.0.0 acceptance testing &rarr; <a href="https://test.agenticmem.co" target="_blank" rel="noopener">test.agenticmem.co</a></span><span class="am-banner-sep">|</span><span>Reproducible results for peer review &rarr; <a href="../testing/">testing methodology &amp; outcomes</a></span></div>
+<div class="am-banner"><span><i></i><b>LIVE</b> v1.1.0 qualification &amp; testing &rarr; <a href="https://test.agenticmem.co" target="_blank" rel="noopener">test.agenticmem.co</a></span><span class="am-banner-sep">|</span><span>Animated architecture &amp; diagrams &rarr; <a href="./engineering-scheme.html">7-stage engineering scheme</a></span></div>
 
 <div class="nav"><div class="nav-in">
   <a class="brand" href="../index.html">
@@ -238,7 +238,9 @@ code{font-family:var(--mono);font-size:.86em;background:var(--panel-2);padding:1
     <div class="dropdown">
       <button aria-haspopup="true">Engineering ▾</button>
       <div class="dropdown-menu">
+        <a href="./engineering-scheme.html">7-stage engineering scheme<span>16 animated SVG diagrams &amp; live metrics</span></a>
         <a href="../index.html#engineering">The engineering system<span>How it's built — on the landing page</span></a>
+        <a href="https://github.com/alphaonedev/jev-engineering-kit" target="_blank" rel="noopener">jev-engineering-kit (Apache-2.0)<span>11 zero-dep triage helpers + jev_airlock</span></a>
         <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub repository<span>github.com/alphaonedev/ai-memory-mcp</span></a>
         <a class="current" href="./how-ai-memory-is-built.html">How ai-memory is built<span>Engineering methodology</span></a>
         <a href="../architectures.html">Supported architectures<span>Tiers T1–T5</span></a>
@@ -250,9 +252,9 @@ code{font-family:var(--mono);font-size:.86em;background:var(--panel-2);padding:1
 </div></div>
 
 <div class="hero"><div class="wrap hero-inner">
-  <div class="h-tag"><span class="h-dot"></span> ai-memory · v1.0.0 · <b>Engineering Methodology</b></div>
+  <div class="h-tag"><span class="h-dot"></span> ai-memory · v1.1.0 · <b>7-Stage AI NHI Engineering Methodology</b></div>
   <h1 class="hero-h">Adversarially engineered.<br><span class="neg">Not vibe-coded.</span></h1>
-  <p class="hero-sub">ai-memory is the endpoint memory substrate for AI agent <b>clusters, swarms, and hives</b>. It is built to a single standard: that a Fortune&nbsp;500 or a Federal, State, County, or Municipal government would stake <b>mission-critical processes</b> on it. This is how that standard is enforced — the AI-agent graph-engineering pipeline, the adversarial review, and the testing gauntlet that stand between a proposed change and the release branch.</p>
+  <p class="hero-sub">ai-memory is the endpoint memory substrate for AI agent <b>clusters, swarms, and hives</b>. It is built to a single standard: that a Fortune&nbsp;500 or a Federal, State, County, or Municipal government can evaluate and operate <b>mission-critical processes</b> on it with full engineering transparency. This is how that standard is enforced in <b>v1.1.0</b> — a <b>7-stage AI NHI engineering scheme</b> combining 4-layer airlocked triage, parallel <b>Quad-Lens</b> adversarial review, Consolidated Wave-Rollup + Solo Fast CI, and a 3-continent chaos qualification gauntlet. See the full <a href="./engineering-scheme.html">animated 16-diagram engineering scheme</a>.</p>
   <div class="glyphstrip">
     <div class="glyph"><span class="g">◆</span><b>Data integrity</b></div>
     <div class="glyph"><span class="g">●</span><b>Security</b></div>
@@ -266,73 +268,70 @@ code{font-family:var(--mono);font-size:.86em;background:var(--panel-2);padding:1
 <!-- NORTH STAR -->
 <section id="northstar">
   <div class="northstar reveal">
-    <div class="ns-eyebrow">Aggregate North Star · the entire epic</div>
+    <div class="ns-eyebrow">Aggregate North Star · v1.1.0 Engineering Standard</div>
     <div class="ns-h">Endpoint memory for AI agent clusters, swarms &amp; hives</div>
-    <div class="ns-line">One bar governs every gate, every issue, every test.</div>
-    <div class="ns-bar"><b>Adoption bar:</b> a Fortune&nbsp;500, Federal, State, County, or Municipal government must be willing to stake <b>mission-critical processes</b> on ai-memory v1.0.0 as a reliable endpoint memory substrate. Rock-solid on all four pillars — no exceptions, across every gate, issue, and test.</div>
+    <div class="ns-line">One bar governs every stage, every wave, every gate, every test.</div>
+    <div class="ns-bar"><b>Engineering bar:</b> a Fortune&nbsp;500 or public-sector engineering team must be able to audit every invariant, reproduce every benchmark, and rely on ai-memory v1.1.0 as a rock-solid endpoint memory substrate across all four pillars — no exceptions, zero dropped findings, and zero silent regressions.</div>
     <div class="pillars">
-      <div class="pillar"><div class="pg">◆</div><h4>Data integrity</h4><p>No silent loss, no partial or unsigned commit, no permanently-broken row.</p></div>
-      <div class="pillar"><div class="pg">●</div><h4>Security</h4><p>Operator permission rules never bypassed; no fail-open, no privilege or tenant leak.</p></div>
-      <div class="pillar"><div class="pg">▲</div><h4>Performance</h4><p>Write-plane liveness under contention; bounded, non-DoS-able paths.</p></div>
-      <div class="pillar"><div class="pg">■</div><h4>Reliability</h4><p>Cross-backend parity, recoverability, no fleet kill-switch, no silent-wrong-result.</p></div>
+      <div class="pillar"><div class="pg">◆</div><h4>Data integrity</h4><p>No silent loss, no partial or unsigned commit, no permanently-broken row, lossless N-1 → N upgrades.</p></div>
+      <div class="pillar"><div class="pg">●</div><h4>Security</h4><p>Operator permission rules never bypassed; 4-layer untrusted-input airlock; PQC CNSA 2.0 opt-in profiles; no fail-open.</p></div>
+      <div class="pillar"><div class="pg">▲</div><h4>Performance</h4><p>Dedicated 100% frontier-model Lens 4 full-suite profiler; write-plane liveness under contention; bounded, non-DoS-able paths.</p></div>
+      <div class="pillar"><div class="pg">■</div><h4>Reliability</h4><p>Cross-backend SQLite/PG 19 parity, proven DR restore, 3-continent chaos convergence, no fleet kill-switch.</p></div>
     </div>
-    <div class="ns-mandate"><b>Binding GA mandate:</b> v1.0.0 ships a <b>100%-certified AI-NHI enterprise-federation configuration</b> — PostgreSQL + Apache AGE + pgvector, encrypted in transit, encrypted attestation, Batman mode. At mission-critical government/enterprise stakes, tolerance for any integrity, security, performance, or reliability defect is <b>effectively zero</b> — the default triage posture across the epic is <span class="freeze">FREEZE</span> unless a defect is strictly fail-closed with the North Star fully intact.</div>
+    <div class="ns-mandate"><b>Binding v1.1.0 mandate:</b> v1.1.0 advances the <b>100%-verified AI-NHI enterprise-federation configuration</b> — native PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0, TLS 1.3 with opt-in CNSA 2.0 (<code>ML-KEM-1024</code>) &amp; Envelope v3 (<code>0x06</code>), <code>ML-DSA-87</code> signatures &amp; audit re-anchor, Batman-Active Mode Forms 1–7, and 107 verified MCP tools. Every defect discovered anywhere follows our <b>Zero-Drop See-It / Track-It / 100%-Fix-It</b> policy — default triage posture is <span class="freeze">FREEZE</span> unless strictly fail-closed with the North Star intact.</div>
   </div>
 </section>
 
 <!-- 01 GRAPH ENGINEERING -->
 <section id="graph">
-  <div class="sec-head reveal"><div class="sec-num">§01</div><div><div class="eyebrow">The development organism</div><h2 class="sec-title">AI-agent graph engineering</h2><p class="sec-kicker">ai-memory is built by a structured organization of AI agents with an enforced separation of powers. The agent that writes code is never the agent that reviews it, and never the agent that merges it. No single agent can push an unreviewed change to the release branch.</p></div></div>
+  <div class="sec-head reveal"><div class="sec-num">§01</div><div><div class="eyebrow">Stage 0 &amp; Stage 1 · The development organism</div><h2 class="sec-title">AI-agent graph engineering &amp; 4-layer airlock</h2><p class="sec-kicker">ai-memory is built by a structured organization of AI agents with strict separation of powers and untrusted-input isolation. The agent that writes code is never the agent that reviews it, and triage routing never adjudicates code, security, requirements, or merges.</p></div></div>
   <div class="cols reveal">
-    <div class="card"><h4><span class="k">Conductor · Gatekeeper</span>The orchestrator writes no production code</h4><p>A single conductor decomposes the epic, dispatches work, performs security &amp; code review, and is the <b>only</b> actor permitted to merge. It holds the release protocol: signed merges, branch-protection lifts that are always re-armed, and the verify-at-tip discipline. Its job is judgment, not authorship.</p></div>
-    <div class="card"><h4><span class="k">Coders · Isolated worktrees</span>Top-tier reasoning models, one problem each</h4><p>Implementation is dispatched to strong coding agents, each in its own <b>isolated git worktree</b> so parallel work never collides. Difficult, security-critical, cross-cutting problems go to the top tier; mechanical work to a lighter tier. Every coder loads the Rust engineering standard and the code graph before writing a line.</p></div>
-    <div class="card"><h4><span class="k">Test swarms · Verification only</span>Cheap agents, massive breadth</h4><p>A swarm of lightweight agents (routed via OpenRouter) is a pure <b>verification workload</b> — never coding. Because they are inexpensive, they scale to dozens or hundreds of concurrent non-human identities (NHIs) to stress agent-to-agent flows, clusters, and hives against the real running system.</p></div>
-    <div class="card"><h4><span class="k">Separation of powers</span>Author ≠ reviewer ≠ merger</h4><p>This is the core anti-vibe-code control. A change is authored by one agent, adversarially reviewed by others, and admitted by a gatekeeper that re-runs the gates itself. Convenient self-approval — the failure mode of most AI-assisted codebases — is structurally impossible.</p></div>
+    <div class="card"><h4><span class="k">Stage 0 · Triage &amp; Untrusted Input Isolation</span>Value-Only TypeSafe Jev + 4-Layer <code>jev_airlock</code></h4><p>Eleven standalone, zero-dependency, Apache-2.0 helpers in <a href="https://github.com/alphaonedev/jev-engineering-kit" target="_blank" rel="noopener"><code>alphaonedev/jev-engineering-kit</code></a> (<a href="https://alphaonedev.github.io/jev-engineering-kit/" target="_blank" rel="noopener">docs</a>, 2×–20× optimized) route inbox batches, deduplicate issues, and classify CI logs through a <b>4-layer <code>jev_airlock</code> defense-in-depth boundary</b>: (1) deterministic prescreen, (2) zero-capability sandbox, (3) closed <code>airlock.v1</code> tainted envelope, and (4) <code>ai-memory</code> sticky <code>AuthorityOrigin::ExternalUntrusted</code> taint. <b>Jev NEVER adjudicates correctness, security, requirements, performance, or merges.</b></p></div>
+    <div class="card"><h4><span class="k">Conductor · Gatekeeper</span>The orchestrator writes no production code</h4><p>A single conductor decomposes milestones, dispatches isolated lanes, tracks wave rollups, and admits merges only via plain <code>gh pr merge --merge</code> once every required check and Quad-Lens verdict is green — <b>never</b> bypassing branch protection with <code>--admin</code>.</p></div>
+    <div class="card"><h4><span class="k">Stage 1 · Isolated Coder Lanes</span>60s ADR-Lite, Red-First &amp; formal checks</h4><p>Every scoped feature or fix runs in an <b>isolated git worktree</b> on its own SSH-signed branch: a 60-second inline ADR-Lite, Red-First unit and integration tests, property testing (<code>proptest</code>), mutation testing (<code>cargo-mutants</code>), and Kani trust-kernel verification before review.</p></div>
+    <div class="card"><h4><span class="k">Separation of powers</span>Author ≠ Quad-Lens ≠ Merger</h4><p>No agent grades its own work. Every consolidated wave passes four independent adversarial lenses in parallel <b>before</b> touching CI, and lightweight OpenRouter AI NHI test swarms execute verification only — they never write production code or open PRs.</p></div>
   </div>
 </section>
 
 <!-- 02 CODEGRAPH -->
 <section id="codegraph">
-  <div class="sec-head reveal"><div class="sec-num">§02</div><div><div class="eyebrow">Navigation as ground truth</div><h2 class="sec-title">CodeGraph</h2><p class="sec-kicker">Every coding agent reasons over a real knowledge graph of the codebase before it touches a file — not a guess, not a grep, a graph.</p></div></div>
+  <div class="sec-head reveal"><div class="sec-num">§02</div><div><div class="eyebrow">Navigation as ground truth</div><h2 class="sec-title">CodeGraph across the modular workspace</h2><p class="sec-kicker">Every coding and review agent queries a real symbol-and-edge graph of the <code>v1.1.0</code> modular Rust workspace before reading or editing files — not a guess, not a text grep, a graph.</p></div></div>
   <div class="cols reveal">
-    <div class="card"><p>CodeGraph is a queryable graph of the codebase's symbols, edges, and files. One call returns the verbatim, line-numbered source of the relevant symbols <b>plus the call paths between them</b> — including dynamic-dispatch hops that a text search can never follow — and a blast-radius summary of what a change touches.</p><p>It is pinned to the live release-development index, mechanically enforced, so an agent can never reason against a stale or wrong-branch view of the code.</p></div>
+    <div class="card"><p>CodeGraph indexes every crate, symbol, trait implementation, and call edge across the refactored workspace (<code>crates/ai-memory-*</code> and <code>src/</code>). One query returns verbatim line-numbered source <b>plus dynamic-dispatch call paths</b> and an exact blast-radius map before a single line changes.</p><p>It is pinned to the live development index so neither coders nor Quad-Lens reviewers can reason over a stale branch view.</p></div>
     <div class="card"><h4>Why it matters for the pillars</h4><ul class="tight">
-      <li><b>Reliability:</b> a change's blast radius is known <i>before</i> it is written, not discovered in production.</li>
-      <li><b>Security:</b> every caller of a sensitive funnel is enumerable, so an authz gate can be proven to cover all paths.</li>
-      <li><b>Integrity:</b> cross-backend twins (SQLite / PostgreSQL) are located together, so parity gaps surface at design time.</li>
+      <li><b>Reliability:</b> a change's cross-crate blast radius is known <i>before</i> it is written, not discovered in production.</li>
+      <li><b>Security:</b> every caller of an authz, signing, or encryption funnel is enumerable so fail-closed coverage is proven across all paths.</li>
+      <li><b>Integrity:</b> SQLite and PostgreSQL 19 backend twins are inspected side-by-side so parity gaps surface at design time.</li>
     </ul></div>
   </div>
 </section>
 
 <!-- 03 RUST STANDARD -->
 <section id="rust">
-  <div class="sec-head reveal"><div class="sec-num">§03</div><div><div class="eyebrow">A written standard, not taste</div><h2 class="sec-title">The Rust&nbsp;1.98 engineering standard</h2><p class="sec-kicker">Every coding agent works to a prioritized, versioned rulebook — hundreds of rules with stable IDs, each cited by number in review. Correctness and safety are gated before anything else.</p></div></div>
+  <div class="sec-head reveal"><div class="sec-num">§03</div><div><div class="eyebrow">A written standard, not taste</div><h2 class="sec-title">Rust&nbsp;1.100.1 · Edition&nbsp;2024 · MSRV&nbsp;1.98</h2><p class="sec-kicker">Every coding agent works to a prioritized, versioned rulebook with stable rule IDs cited directly in review — reinforced by <code>proptest</code>, <code>cargo-mutants</code>, and Kani trust-kernel verification.</p></div></div>
   <div class="cols reveal">
     <div class="card"><h4><span class="k">P0 — safety &amp; correctness</span>Gated before any other concern</h4><ul class="tight">
       <li><b>Ownership &amp; aliasing</b> — single owner; many <code>&amp;T</code> XOR one <code>&amp;mut T</code>; never return a dangling reference.</li>
       <li><b>Errors as values</b> — recoverable failure returns <code>Result</code>; no <code>unwrap</code> in production; <b>make illegal states unrepresentable</b> and fail closed.</li>
-      <li><b>Concurrency</b> — global lock order; publish with Release/Acquire; never hold a blocking guard across an <code>.await</code>.</li>
-      <li><b>Unsafe</b> — every <code># Safety</code> contract documented; no UB reachable from safe callers.</li>
-      <li><b>Numeric</b> — no implicit overflow; <code>TryFrom</code> for narrowing; never float-compare for logic.</li>
+      <li><b>Concurrency</b> — global lock order; Release/Acquire publication; never hold a blocking guard across an <code>.await</code>; serialized SQLite <code>BEGIN IMMEDIATE</code> write transactions.</li>
+      <li><b>Unsafe &amp; crypto</b> — documented <code># Safety</code> contracts; zero silent cryptographic downgrade (H-6/H-7 invariants).</li>
+      <li><b>Verification</b> — <code>proptest</code> invariants, <code>cargo-mutants</code> kill ratios, and Kani trust-kernel proofs on critical state machines.</li>
     </ul></div>
-    <div class="card"><h4><span class="k">The discipline</span>Rules are cited, not vibed</h4><p>A reviewer writes "per <code>ERRORS-09</code>" or "flag <code>OWNERSHIP-10</code>." The standard also encodes the Edition-2024 migration hazards that silently change drop and lock behaviour — the traps that quietly corrupt a less rigorous codebase.</p><p>The result: the fail-closed, make-illegal-states-unrepresentable posture that the North Star demands is not a hope. It is a <b>checklist an agent must satisfy</b> and a reviewer verifies by rule number.</p></div>
+    <div class="card"><h4><span class="k">The discipline</span>Rules are cited, not vibed</h4><p>Reviewers cite stable rule IDs (such as <code>ERRORS-09</code> or <code>OWNERSHIP-10</code>) alongside exact <code>file:line</code> evidence. Edition-2024 drop-order and lock-lifetime hazards are checked explicitly across every crate.</p><p>In <code>v1.1.0</code>, the former 43k-line monolith was decomposed into focused workspace crates whose largest production file is now under 2,800 lines — enforced continuously by the <code>layering_lint.py</code> DAG ratchet.</p></div>
   </div>
 </section>
 
-<!-- 04 ADVERSARIAL VOTE -->
+<!-- 04 QUAD-LENS ADVERSARIAL REVIEW & CROSSROADS VOTING -->
 <section id="vote">
-  <div class="sec-head reveal"><div class="sec-num">§04</div><div><div class="eyebrow">Decisions are earned, not asserted</div><h2 class="sec-title">The 3×7 adversarial voting scheme</h2><p class="sec-kicker">When a judgment call matters — does this defect block the release, or can it wait? — it is not made by one opinion. It is put to a panel of 21 independent jurors: 7 distinct adversarial lenses, 3 rounds each, every one judging on the merits under the North Star.</p></div></div>
+  <div class="sec-head reveal"><div class="sec-num">§04</div><div><div class="eyebrow">Stage 2 · Before Push · Decisions earned, not asserted</div><h2 class="sec-title">Parallel Quad-Lens Adversarial Review &amp; Crossroads Votes</h2><p class="sec-kicker">Every wave-rollup PR passes <b>four parallel, independent adversarial lenses BEFORE pushing to CI</b>. Irreversible choices (persisted or signed formats, public contracts, security posture, roadmap planning) additionally go through script-tallied <code>1×3</code> / <code>3×3</code> / <code>3×7</code> crossroads votes.</p></div></div>
   <div class="lenses reveal">
-    <div class="lens"><div class="ln">LENS 01</div><h4>Data-integrity hawk</h4><p>Hunts silent loss, partial or unsigned commits, permanently-broken rows.</p></div>
-    <div class="lens"><div class="ln">LENS 02</div><h4>Certified-federation guardian</h4><p>Protects the certified pg + AGE + pgvector attestation chain.</p></div>
-    <div class="lens"><div class="ln">LENS 03</div><h4>Security / authz adversary</h4><p>Fail-open gates, privilege bypass, "rules never bypassed by AI."</p></div>
-    <div class="lens"><div class="ln">LENS 04</div><h4>Cross-backend parity auditor</h4><p>SQLite vs PostgreSQL divergence and silent-wrong-result.</p></div>
-    <div class="lens"><div class="ln">LENS 05</div><h4>Availability / DoS engineer</h4><p>Write-plane liveness, fleet kill-switches, recoverability.</p></div>
-    <div class="lens"><div class="ln">LENS 06</div><h4>Scope disciplinarian</h4><p>Argues ruthlessly for defer — resists scope creep, concedes only to the mandate.</p></div>
-    <div class="lens"><div class="ln">LENS 07</div><h4>Operator / upgrade-safety</h4><p>Real blast radius on deployed NHIs, migration &amp; fresh-install safety.</p></div>
+    <div class="lens"><div class="ln">LENS 01 · PRE-PUSH</div><h4>Adversarial Code Review</h4><p>Hunts logic bugs, edge cases, Edition-2024 drop/lock hazards, SQLite/PG 19 parity drift, and fail-open error paths.</p></div>
+    <div class="lens"><div class="ln">LENS 02 · PRE-PUSH</div><h4>Adversarial Security Review</h4><p>Audits authz funnels, PQC/CNSA 2.0 anti-downgrade (H-6/H-7), <code>asi-hard</code> pins, taint isolation, and NSA CSI MCP controls.</p></div>
+    <div class="lens"><div class="ln">LENS 03 · 100% NEON · ZERO JEV</div><h4>Requirements Traceability Auditor</h4><p><b>100% Frontier Gemini NEON + deterministic gates (ZERO Jev).</b> Verifies every spec requirement, CLI/MCP contract, and issue acceptance criterion maps 1:1 to code and executed tests.</p></div>
+    <div class="lens"><div class="ln">LENS 04 · 100% NEON · ZERO JEV</div><h4>Full-Suite Performance Profiler</h4><p><b>100% Frontier Gemini NEON + deterministic benchmarks (ZERO Jev).</b> Profiles hot paths, lock contention, query plans, allocations, and p95/p99 latency budgets before merge and before tag.</p></div>
   </div>
   <div class="votebox reveal">
-    <div class="vh"><b>Worked example — a live 6-issue docket</b><span>21 jurors · verdict + confidence + rationale · aggregated by a panel chair</span></div>
+    <div class="vh"><b>Crossroads voting · reserved for irreversible decisions</b><span>1×3 / 3×3 / 3×7 secret-ballot panels · mechanical script tally · split stays NO-CONSENSUS</span></div>
     <div class="vrow"><span class="vid">#3191</span><span class="vt">Coordination-plane atomicity — unsigned resolve, action TOCTOU</span><span class="vv freeze">FREEZE</span><span class="vm">20–0</span></div>
     <div class="vrow"><span class="vid">#2555</span><span class="vt">Unconstrained migration-version fleet kill-switch</span><span class="vv freeze">FREEZE</span><span class="vm">19–1</span></div>
     <div class="vrow"><span class="vid">#3111</span><span class="vt">Capability token flips an explicit operator Deny → Allow</span><span class="vv freeze">FREEZE</span><span class="vm">20–0</span></div>
@@ -340,35 +339,36 @@ code{font-family:var(--mono);font-size:.86em;background:var(--panel-2);padding:1
     <div class="vrow"><span class="vid">#3125</span><span class="vt">Ungoverned-namespace posture — ship as opt-in knob</span><span class="vv defer">DEFER</span><span class="vm">0–20</span></div>
     <div class="vrow"><span class="vid">#3305</span><span class="vt">Fail-closed read-parity nit, North Star intact</span><span class="vv defer">DEFER</span><span class="vm">0–20</span></div>
   </div>
-  <p class="sec-kicker reveal" style="margin-top:22px">An issue's own author calling it "deferrable" does not settle it — the panel overruled self-assessments in <i>both</i> directions. A defect that lands on the certified-federation config freezes the release even when it looked minor; a defect that is strictly fail-closed with the North Star intact defers even when it was labeled a blocker.</p>
+  <p class="sec-kicker reveal" style="margin-top:22px">An author's self-assessment never settles a gate: Quad-Lens findings must reach <code>LAND</code> across all four lenses before CI burns runner minutes, and crossroads ballots are tallied by a deterministic script — never rounded up by a model.</p>
 </section>
 
 <!-- 05 TESTING CASCADE -->
 <section id="cascade">
-  <div class="sec-head reveal"><div class="sec-num">§05</div><div><div class="eyebrow">Cheap → exhaustive, nothing skipped</div><h2 class="sec-title">The testing gauntlet</h2><p class="sec-kicker">A change earns the release branch by surviving a cascade that widens at every step — from a source-scanning invariant check, to real dual-OS certified database tiers, to a cloud swarm of hundreds of agents on the running system.</p></div></div>
+  <div class="sec-head reveal"><div class="sec-num">§05</div><div><div class="eyebrow">Stage 3 &amp; Stage 4 · Cheap → exhaustive, nothing skipped</div><h2 class="sec-title">Consolidated Wave-Rollup CI &amp; 3-Continent Qualification</h2><p class="sec-kicker">Instead of running redundant serial full CI passes for multi-branch waves, ready SSH-signed branches fold into <b>one consolidated wave-rollup PR</b> (<code>git merge --no-ff -S</code>), pass Quad-Lens review, and run <b>one serialized solo Fast CI + Coverage + CodeQL wave</b> — followed by live upgrade, 107-tool MCP, and 3-continent chaos qualification.</p></div></div>
   <div class="cascade reveal">
-    <div class="rung"><div class="lvl">L1</div><div class="rc"><h4>Continuous integration</h4><p>Self-hosted CI on every push: compile, clippy at pedantic denial, format, and per-module coverage floors that are <b>never lowered</b> — a floor is a ratchet, not a suggestion.</p><div class="tags"><span>clippy -D pedantic</span><span>coverage floors</span><span>fmt</span></div></div></div>
-    <div class="rung"><div class="lvl">L2</div><div class="rc"><h4>Structural invariant suites</h4><p>Source-scanning gates that fail the build on architectural drift: every write-path SQL is record-stop-gated or reviewed-allowlisted; the append-only spine is guarded; module-size and error-funnel ceilings are pinned; MCP parameter names and attestation strings are invariant.</p><div class="tags"><span>record-stop gate</span><span>append-only spine</span><span>funnel ceilings</span></div></div></div>
-    <div class="rung"><div class="lvl">L3</div><div class="rc"><h4>Native dual-OS certified tier</h4><p>The real enterprise data tier — <b>PostgreSQL + Apache AGE + pgvector</b> — exercised natively on both <b>Linux</b> and <b>macOS</b> hosts. Cross-backend parity between SQLite and PostgreSQL is asserted test-by-test, so the two backends can never silently diverge.</p><div class="tags"><span>postgres + AGE + pgvector</span><span>Linux + macOS</span><span>sqlite/pg parity</span></div></div></div>
-    <div class="rung"><div class="lvl">L4</div><div class="rc"><h4>AI-NHI acceptance matrix</h4><p>Five deployment configurations — from a single SQLite node to encrypted certified federation — each run across five architecture tiers (single agent → many agents → multi-node swarm → data-center swarm → global hive), plus full <b>agent-to-agent</b> multi-NHI testing against the live daemon.</p><div class="tags"><span>5 configs × T1–T5</span><span>A2A multi-NHI</span><span>at-rest machine-proof</span></div></div></div>
-    <div class="rung"><div class="lvl">L5</div><div class="rc"><h4>DigitalOcean final-final</h4><p>The whole matrix re-run on cloud infrastructure, with a <b>lightweight OpenRouter test-agent swarm</b> scaled to dozens–hundreds of concurrent NHIs to stress the data-center and global-hive tiers. Nothing ships until the entire cloud matrix is green.</p><div class="tags"><span>cloud multi-arch</span><span>swarm at scale</span><span>final gate</span></div></div></div>
+    <div class="rung"><div class="lvl">L1</div><div class="rc"><h4>Stage 3 · Consolidated Wave-Rollup + Solo Fast CI</h4><p>One serialized solo CI pass executes <b>93 checks</b> (including <b>43 branch-protection required contexts</b>): pedantic <code>clippy</code>, MSRV <code>1.98</code>, non-decreasing global line coverage (<b>90.21%</b> on <code>v1.1.0</code> RC vs <code>&gt;= 90.0%</code> floor, <b>180/180</b> per-module floors, zero lowered floors), <code>CodeQL</code> (0 alerts), <code>cargo-audit</code> / OSV / CycloneDX 1.6 SBOM &amp; CBOM / SLSA, and <code>check-docs-vs-ssot.sh</code>. Verified docs-only PRs short-circuit in ~5 minutes.</p><div class="tags"><span>93 CI checks (43 required)</span><span>90.21% cov · 180/180 floors</span><span>CodeQL 0 · SBOM/SLSA</span></div></div></div>
+    <div class="rung"><div class="lvl">L2</div><div class="rc"><h4>Structural invariants, property &amp; formal proofs</h4><p>Deterministic source-scanning gates block architectural drift on every push: crate DAG layering, SQLite <code>BEGIN IMMEDIATE</code> write-txn checks, record-stop gating, argv-secret bans, docs-vs-SSOT pins, <code>proptest</code> invariants, <code>cargo-mutants</code>, and Kani trust-kernel verification.</p><div class="tags"><span>proptest</span><span>cargo-mutants</span><span>Kani trust-kernel</span><span>SSOT ratchets</span></div></div></div>
+    <div class="rung"><div class="lvl">L3</div><div class="rc"><h4>Native dual-OS certified enterprise data tier</h4><p>Native <b>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0</b> exercised on both self-hosted <b>Linux</b> and <b>macOS</b> build nodes with per-binary isolated databases (never overlapping two heavy Linux PG CI runs so connection pools never contend). SQLite and PG 19 parity is asserted test-by-test.</p><div class="tags"><span>PG 19.0 + AGE 1.7.0 + pgvector 1.0.0</span><span>Linux + macOS</span><span>per-binary PG isolation</span></div></div></div>
+    <div class="rung"><div class="lvl">L4</div><div class="rc"><h4>Stage 4a · Live upgrade, DR drill, 107-tool MCP &amp; MemTrapBench</h4><p>Before any release tag: live <b><code>N-1 → N</code> in-place upgrade</b>, full <b>backup → wipe → restore → <code>verify-audit-trail</code></b> disaster-recovery drill, automated <b>107-tool live MCP sandbox sweep</b>, and <b>MemTrapBench</b> cognitive/poisoning evaluation.</p><div class="tags"><span>N-1 → N upgrade</span><span>DR restore + audit verify</span><span>107-tool MCP sweep</span><span>MemTrapBench</span></div></div></div>
+    <div class="rung"><div class="lvl">L5</div><div class="rc"><h4>Stage 4b · 15-droplet 3-continent DigitalOcean chaos soak</h4><p>Clean-room bring-up across <b>15 DigitalOcean droplets on 3 continents</b> (<code>nyc1</code> US-East, <code>ams3</code> Europe, <code>sgp1</code> Asia-SE) with <code>kill -9</code> and network-partition chaos injection, convergence verification, OpenRouter AI NHI swarms, and guaranteed <b><code>$0.00/hr</code> post-test teardown</b>.</p><div class="tags"><span>15 droplets · nyc1/ams3/sgp1</span><span>kill-9 + partition chaos</span><span>$0.00/hr teardown</span></div></div></div>
   </div>
 </section>
 
-<!-- 06 MERGE GAUNTLET -->
+<!-- 06 MERGE GAUNTLET & FEEDBACK LOOP -->
 <section id="merge">
-  <div class="sec-head reveal"><div class="sec-num">§06</div><div><div class="eyebrow">Trust nothing; prove everything</div><h2 class="sec-title">Verify-at-tip &amp; the signed chain</h2><p class="sec-kicker">The last mile — admitting a verified change to the release branch — is itself a hardened protocol, because "the tests passed on the branch" is not the same as "the fix is present and correct at the tip."</p></div></div>
+  <div class="sec-head reveal"><div class="sec-num">§06</div><div><div class="eyebrow">Stage 5 &amp; Stage 6 · Trust nothing; prove everything</div><h2 class="sec-title">Gate 2, Signed Release Ship &amp; Defect-Escape Loop</h2><p class="sec-kicker">Passing CI is necessary, not sufficient. Every release crosses Gate 2 traceability, full-suite performance sign-off, cryptographic attestation, and a continuous defect-escape feedback loop.</p></div></div>
   <div class="cols reveal">
-    <div class="card"><h4><span class="k">The verify-at-tip rule</span>Merge ancestry is not trusted</h4><p>A fix that "merged" once was later silently dropped in a rebase. So no issue closes on the claim that a PR merged. The gate is stricter: the fix must be <b>present in the tip's code</b> and demonstrated by a <b>live regression test</b> run against the merged tree — the full structural suite, the affected backend tests, and pedantic lint, re-run at the tip before the merge is admitted.</p></div>
-    <div class="card"><h4><span class="k">The signed spine</span>Every commit &amp; record attested</h4><p>Commits are cryptographically signed. Merges use a controlled admin-lift that is <b>always re-armed and confirmed</b> — branch protection can never be left open. At runtime, the product writes to an <b>append-only, signed event chain</b>; the certified tier machine-verifies its at-rest encryption and signs that proof into the chain. Attestation is proven, not asserted.</p></div>
+    <div class="card"><h4><span class="k">Stage 5 · Gate 2 &amp; Signed Release Ship</span>Human-gated tag with cryptographic provenance</h4><p>Before tagging: <b>Pre-tag Gate 2 Requirements Traceability (<code>100% MET</code>)</b>, <b>Lens 4 Phase 2 performance sign-off</b>, <code>#9941</code> Big 5 + <b>AI NHI Existence-Bet</b> qualification, and SSH-signed <code>signoff-&lt;sha&gt;.json/.sig</code>. PRs merge via plain <code>gh pr merge --merge</code> (never <code>--admin</code> bypass); the human operator signs the release tag, triggering human-gated <code>release.yml</code>, SDK publishing, and <code>ai-memory-cloud</code> digest sync.</p></div>
+    <div class="card"><h4><span class="k">Stage 6 · Defect-Escape Feedback Loop</span>See-It / Track-It / 100%-Fix-It</h4><p>Zero dropped findings: every defect discovered in review, CI, chaos testing, or dogfooding is either <b>100% fixed and verified immediately</b> or <b>filed as a deduplicated, leak-scanned GitHub issue</b> and scheduled for verified closure. Weekly recursive self-improvement converts every escaped defect class into a new deterministic CI ratchet so it can never recur.</p></div>
   </div>
   <div class="pipe reveal" style="margin-top:16px">
-    <div class="step"><div class="sn">01</div><h4>Issue</h4><p>Triaged against the four pillars.</p><span class="step-arrow">→</span></div>
-    <div class="step"><div class="sn">02</div><h4>Graph + standard</h4><p>CodeGraph + Rust rulebook loaded.</p><span class="step-arrow">→</span></div>
-    <div class="step"><div class="sn">03</div><h4>Implement</h4><p>Isolated worktree, one problem.</p><span class="step-arrow">→</span></div>
-    <div class="step"><div class="sn">04</div><h4>Adversarial review</h4><p>Independent lenses; vote if contested.</p><span class="step-arrow">→</span></div>
-    <div class="step"><div class="sn">05</div><h4>Verify-at-tip</h4><p>Live regression at the merged tree.</p><span class="step-arrow">→</span></div>
-    <div class="step"><div class="sn">06</div><h4>Signed merge</h4><p>Gatekeeper only; protection re-armed.</p></div>
+    <div class="step"><div class="sn">STAGE 0</div><h4>Airlock &amp; Triage</h4><p>11 Jev helpers + 4-layer <code>jev_airlock</code> + sticky taint.</p><span class="step-arrow">→</span></div>
+    <div class="step"><div class="sn">STAGE 1</div><h4>Design &amp; Build</h4><p>60s ADR-Lite, Red-First, proptest/mutants/Kani.</p><span class="step-arrow">→</span></div>
+    <div class="step"><div class="sn">STAGE 2</div><h4>Quad-Lens Review</h4><p>Code · Security · 100% NEON Req · 100% NEON Perf.</p><span class="step-arrow">→</span></div>
+    <div class="step"><div class="sn">STAGE 3</div><h4>Wave + Solo CI</h4><p>Signed <code>--no-ff</code> rollup · 93 checks · 90.21% cov.</p><span class="step-arrow">→</span></div>
+    <div class="step"><div class="sn">STAGE 4</div><h4>Qual &amp; Chaos</h4><p>N-1→N · DR · 107 MCP · 15-droplet 3-continent.</p><span class="step-arrow">→</span></div>
+    <div class="step"><div class="sn">STAGE 5</div><h4>Gate 2 &amp; Ship</h4><p>100% MET · signoff sig · human-gated release.</p><span class="step-arrow">→</span></div>
+    <div class="step"><div class="sn">STAGE 6</div><h4>Escape Loop</h4><p>Zero-drop 100% fix + weekly CI ratchets.</p></div>
   </div>
 </section>
 
@@ -376,29 +376,29 @@ code{font-family:var(--mono);font-size:.86em;background:var(--panel-2);padding:1
 <section id="thesis">
   <div class="pullwrap reveal">
     <p class="pull">Most open-source AI code is written to <span class="em">look</span> right. This is written to <span class="em">be</span> proven right.</p>
-    <div class="pside"><p>The difference is not effort — it is <b>structure</b>. Separation of powers so no agent grades its own work. A written standard so correctness is cited, not felt. An adversarial panel so hard calls are earned. A cascade of tests that ends on real certified databases and a cloud swarm of hundreds of agents. And a merge gate that trusts the tip's code, never the story of how it got there.</p><p>That is the machinery behind a memory substrate an enterprise or a government can stake a mission-critical process on.</p></div>
+    <div class="pside"><p>The difference is not effort — it is <b>structure</b>. Airlocked untrusted inputs so triage can never hijack execution. Parallel Quad-Lens adversarial review — with 100% frontier-model requirements and performance auditing — before CI ever runs. One consolidated solo CI wave holding 90%+ coverage and 180/180 module floors. And a 3-continent chaos and Gate 2 release pipeline that converts every escaped bug into a permanent ratchet.</p><p>Explore the full <a href="./engineering-scheme.html">16-diagram engineering scheme</a> or inspect the standalone <a href="https://github.com/alphaonedev/jev-engineering-kit" target="_blank" rel="noopener"><code>jev-engineering-kit</code></a>.</p></div>
   </div>
 </section>
 
 <!-- 07 GUARANTEES -->
 <section id="guarantees">
-  <div class="sec-head reveal"><div class="sec-num">§07</div><div><div class="eyebrow">What the process buys you</div><h2 class="sec-title">The guarantees, tied to the pillars</h2></div></div>
+  <div class="sec-head reveal"><div class="sec-num">§07</div><div><div class="eyebrow">What the 7 stages buy you</div><h2 class="sec-title">The guarantees, tied to the pillars</h2></div></div>
   <div class="guars reveal">
-    <div class="guar"><div class="gi">◆</div><h4>Integrity, proven</h4><p>Append-only signed chain; fail-closed writes; cross-backend parity asserted per test. No silent loss.</p></div>
-    <div class="guar"><div class="gi">●</div><h4>Security, gated</h4><p>Operator Deny is terminal; authz funnels proven to cover all callers; pedantic lint denies the footguns.</p></div>
-    <div class="guar"><div class="gi">▲</div><h4>Performance, bounded</h4><p>Recursive and bulk paths are budgeted and non-DoS-able; write-plane liveness tested under contention.</p></div>
-    <div class="guar"><div class="gi">■</div><h4>Reliability, machine-checked</h4><p>No fleet kill-switch, recoverable state, at-rest encryption machine-verified and attested on the certified tier.</p></div>
+    <div class="guar"><div class="gi">◆</div><h4>Integrity, proven</h4><p>Append-only signed chain, atomic <code>BEGIN IMMEDIATE</code> writes, lossless N-1 → N upgrades, and verified backup/wipe/restore drills.</p></div>
+    <div class="guar"><div class="gi">●</div><h4>Security, gated</h4><p>4-layer untrusted-input airlock, operator Deny is terminal, opt-in CNSA 2.0 / FIPS 203+204 controls, zero CodeQL alerts, zero <code>--admin</code> merges.</p></div>
+    <div class="guar"><div class="gi">▲</div><h4>Performance, profiled</h4><p>100% frontier-model Lens 4 full-suite profiling before merge and tag; budgeted bulk/recursive paths; write-plane liveness under contention.</p></div>
+    <div class="guar"><div class="gi">■</div><h4>Reliability, chaos-tested</h4><p>Dual-OS native PG 19.0 + AGE 1.7.0 + pgvector 1.0.0 parity, 107-tool live MCP sweep, and 15-droplet 3-continent kill-9/partition soak.</p></div>
   </div>
 </section>
 
 <!-- CLOSE -->
 <section class="close reveal">
   <h2>This is the standard.</h2>
-  <p>ai-memory v1.0.0 is not a demo and not a vibe. It is an endpoint memory substrate engineered — pillar by pillar, gate by gate, vote by vote — to be trusted with the work that cannot fail.</p>
+  <p>ai-memory v1.1.0 is not a demo and not a vibe. It is an endpoint memory substrate engineered across seven verifiable stages — pillar by pillar, lens by lens, ratchet by ratchet — to be trusted with the work that cannot fail.</p>
   <div class="sig">◆ Data integrity &nbsp;·&nbsp; ● Security &nbsp;·&nbsp; ▲ Performance &nbsp;·&nbsp; ■ Reliability</div>
 </section>
 
-<div class="foot">ai-memory · v1.0.0 GA engineering methodology · AI-agent graph engineering · adversarial review · certified enterprise federation</div>
+<div class="foot">ai-memory · v1.1.0 7-stage AI NHI engineering methodology · Quad-Lens adversarial review · Consolidated Wave-Rollup CI · 3-continent chaos qualification<br><span class="age-provenance" style="font-size:0.9em;opacity:0.85;"><strong>Certified data-tier provenance:</strong> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</span></div>
 </div>
 
 <div class="footbar">

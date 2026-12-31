@@ -3,12 +3,17 @@
 # Post-Quantum Cryptography (PQC) & CNSA 2.0 Architecture (`#10521`)
 
 > **Claims discipline (rule C45 — read first):** `ai-memory` does **not** claim
-> to be "quantum-ready" or full CNSA 2.0 conformant yet. This document records
-> what is shipped and test-verified in **Phases 1 & 2** (`#10521`), and states
-> honestly what remains for **Phases 3 & 4** (ML-DSA-87 application signatures,
-> re-anchor ceremony runtime, hash-tagged audit chains, and CBOM automation) as
-> well as upstream library limits (`rustls` X.509 ML-DSA certificate
-> verification). Ed25519 remains the present operational signature suite.
+> to be "quantum-ready", FIPS 140-3 / NIAP-validated, or endorsed or certified
+> by any government agency. This document records what is shipped and
+> test-verified across **Phases 1–4** (`#10521`) in `v1.1.0` — PQ TLS 1.3
+> profiles (`interop` / `cnsa2`), Envelope v3 (`0x06`, `ML-KEM-1024`),
+> `ML-DSA-87` application/federation signatures and audit `re-anchor`
+> ceremonies, algorithm-tagged `SHA-384`/`SHA-512` chains/MACs, and
+> deterministic CycloneDX 1.6 CBOM generation — and states honestly what
+> classical touchpoints remain for `v1.2.0` and upstream libraries (`rustls`
+> X.509 ML-DSA certificate verification). Ed25519 remains the default
+> operational signature suite unless operators opt into `mldsa87` or
+> `hybrid-ed25519-mldsa87`.
 
 ---
 
@@ -152,3 +157,165 @@ legacy SHA-256-only manifests restorable.
   - `pgcrypto` is **not** recommended as the primary control because the
     database server would observe plaintext and key material, defeating the
     per-agent envelope trust boundary.
+
+---
+
+## 3. Day-1 CNSA 2.0 / FIPS 203+204 Hardening Guide (Zero-Ed25519 / Zero-P-256 Posture)
+
+On **December 30, 2026**, U.S. interagency partners (**ODNI, ONCD, NSA, CISA,
+and NIST**) issued a joint post-quantum cryptography follow-up statement
+underscoring accelerated migration away from classical `Ed25519` and `P-256`
+primitives toward NIST **FIPS 203 (`ML-KEM`)**, **FIPS 204 (`ML-DSA`)**,
+**FIPS 205 (`SLH-DSA`)**, and machine-readable cryptographic inventories
+(**CBOM**).
+
+> **No government endorsement or certification:** Referencing the December 30,
+> 2026 interagency statement, NIST FIPS 203/204/205, or NSA CNSA 2.0 describes
+> engineering alignment targets only. `ai-memory` claims **zero** government
+> endorsement, certification, accreditation, or FIPS 140-3 / NIAP module
+> validation.
+
+Operators deploying `ai-memory v1.1.0` can opt into a strict Day-1 CNSA 2.0 /
+FIPS 203+204 posture today using four verified steps.
+
+### Step 1 — Transport Hardening (`[tls] profile = "cnsa2"`)
+
+Enforce **TLS 1.3 ONLY**, **`ML-KEM-1024` ONLY**, **`TLS_AES_256_GCM_SHA384`
+ONLY**, and mandatory **`sha384:<96-hex>`** certificate pins (SHA-256-only pins
+fail closed):
+
+```toml
+# config.toml
+[tls]
+profile = "cnsa2"
+```
+
+Or override via environment variable (fails closed on unrecognized or empty
+values):
+
+```bash
+export AI_MEMORY_TLS_PROFILE=cnsa2
+```
+
+Generate `sha384:` fingerprints for `--mtls-allowlist` and
+`AI_MEMORY_FED_PEER_FINGERPRINTS` (never classical SHA-256 pins under `cnsa2`):
+
+```bash
+openssl x509 -in /etc/ai-memory/tls/peer.crt -outform DER \
+  | openssl dgst -sha384 -hex \
+  | awk '{print "sha384:" $NF}'
+```
+
+### Step 2 — At-Rest Post-Quantum Envelope v3 (`0x06`) & Legacy Row Migration
+
+Enable at-rest content sealing and select Envelope v3 (`0x06`: `ML-KEM-1024` +
+`HKDF-SHA-384` + `AES-256-GCM`):
+
+```toml
+# config.toml
+[encryption]
+at_rest = true
+```
+
+```bash
+export AI_MEMORY_ENCRYPT_AT_REST=1
+export AI_MEMORY_ENVELOPE_VERSION=v3
+```
+
+Migrate existing classical `0x02`/`0x03` encrypted rows in place with
+`ai-memory re-seal` (uses the configured key directory or `--key-dir`, runs
+atomically inside `BEGIN IMMEDIATE` on SQLite with H-7 `row_attestations`
+re-sealing, and skips crypto-erased `0x04` rows cleanly):
+
+```bash
+# 1. Dry-run audit (read-only; reports eligible 0x02/0x03 rows)
+ai-memory re-seal --target-version v3 --dry-run --json
+
+# 2. Execute atomic SQLite re-seal to Envelope v3 (0x06)
+ai-memory re-seal --target-version v3 --json
+```
+
+For PostgreSQL 19 builds compiled with `--features sal-postgres`, pass the
+non-credential connection target via `--store-url` (for example using
+`.pgpass` or TLS client certificate authentication so no password ever appears
+on process argv). Pair Envelope v3 with whole-volume encryption (LUKS2 AES-256
+or SQLCipher `--features sqlcipher`) to cover metadata, titles, tags, and
+embeddings.
+
+### Step 3 — FIPS 204 `ML-DSA-87` Signatures, `SHA-384` Floors & Audit Re-Anchor
+
+Switch active federation/application signatures to pure **`ML-DSA-87`** (or
+`hybrid-ed25519-mldsa87` during a rolling fleet upgrade) and raise hash/MAC
+floors to `SHA-384` (or `SHA-512`):
+
+```bash
+export AI_MEMORY_SIGNATURE_SUITE=mldsa87
+export AI_MEMORY_HASH_ALGORITHM=sha384
+export AI_MEMORY_FED_TRUST_BUNDLE_DIR=/etc/ai-memory/trust-bundle
+```
+
+**H-6 fail-closed anti-downgrade:** When `AI_MEMORY_SIGNATURE_SUITE` is
+`mldsa87` or `hybrid-ed25519-mldsa87`, senders **never** silently downgrade to
+classical `ed25519=` if the local `ML-DSA-87` private key is absent or
+public-only; signing fails closed.
+
+Countersign the existing audit trail at checkpoint granularity (zero row
+rewrites; verifies the full chain before signing; monotonic rank prevents any
+future downgrade back to Ed25519):
+
+```bash
+# SQLite store
+AI_MEMORY_WITNESS_KEY_DIR=/etc/ai-memory/witness-keys \
+  ai-memory audit re-anchor --suite mldsa87 --json
+
+# PostgreSQL 19 store (read DSN from file; never pass credentials on argv)
+AI_MEMORY_WITNESS_KEY_DIR=/etc/ai-memory/witness-keys \
+  AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/pg-url \
+  ai-memory audit re-anchor --suite mldsa87 --json
+```
+
+See [`docs/security/pqc-nss-profile-guide.md`](pqc-nss-profile-guide.md) for
+full parallel-PKI enrollment, `AI_MEMORY_WITNESS_MLDSA87_PUBKEY` K1 pinning,
+and measured ML-DSA-87 latencies.
+
+### Step 4 — Cryptographic Inventory (CBOM) & Live Posture Verification
+
+Generate a deterministic **CycloneDX 1.6 CBOM** anchored to exact `Cargo.lock`
+crate versions (note: `v1.1.0` exposes CBOM generation via
+`scripts/ci/generate_cbom.py` rather than a standalone `ai-memory cbom` CLI
+subcommand; see [`docs/security/cbom.md`](cbom.md)):
+
+```bash
+python3 -I scripts/ci/generate_cbom.py --verify-required \
+  --output .local-runs/ai-memory.cbom.json
+```
+
+Verify active runtime posture on every node:
+
+```bash
+# Reports Transit encryption (#3705) tls_profile and Key posture (#3717)
+# crypto_signature_suites + crypto_hash_algorithm
+ai-memory doctor --json
+
+# Live TLS 1.3 + PQ key-exchange group probe against a running endpoint
+python3 -I scripts/ci/check_tls_posture.py --profile cnsa2 --require-pq-group \
+  --host 127.0.0.1 --port 9077
+```
+
+MCP clients and operators can also inspect live `tls_profile` and
+`crypto_posture` (including `active_signature_suite`, `cbom_format:
+"CycloneDX-1.6"`, and Envelope v3 support) via `memory_capabilities` or HTTP
+`GET /capabilities`.
+
+### Remaining Classical Touchpoints & `v1.2.0` PQC-Mandatory Roadmap
+
+To maintain strict honesty under rule C45, the following classical surfaces
+remain in `v1.1.0` even with all Day-1 opt-in controls enabled:
+
+| Touchpoint | `v1.1.0` Status | Planned `v1.2.0` / Upstream Resolution |
+|---|---|---|
+| **TLS X.509 certificate authentication (`rustls`)** | Classical X.509 certificate signatures (`ECDSA P-384` + `sha384:` pins recommended); key exchange is pure `ML-KEM-1024` under `cnsa2`. | Tracks upstream `rustls` ML-DSA X.509 certificate verification support; switch peer certificates as soon as upstream lands. |
+| **A2A AgentCard JWS (`#10813`) & per-row `row_attestations`** | Detached RFC 8785 JCS + RFC 7515/7797 `EdDSA` (`Ed25519`) JWS for AgentCards; `Ed25519` session signer for `row_attestations`. | Upgrade both AgentCard JWS and `row_attestations` to optional/mandatory `ML-DSA-87` (`FIPS 204`) in `v1.2.0`. |
+| **Default posture (`interop` / `ed25519` / `0x03`)** | Opt-in in `v1.1.0` to guarantee lossless zero-downtime `v1.0.x -> v1.1.0` upgrades. | Flip `v1.2.0` defaults from opt-in to **PQC-Mandatory** (retiring classical-only defaults while preserving bounded legacy read/migration paths). |
+| **Long-lived release & archive signatures** | SSH/Ed25519 operator release sign-offs and `SHA-384` backup manifests. | Evaluate **NIST FIPS 205 (`SLH-DSA`)** stateless hash-based signatures for long-lived release artifacts, archives, and cold-storage checkpoints. |
+| **Database driver TLS group narrowing (`sqlx`)** | Inherits process-default `aws-lc-rs` provider (`X25519MLKEM768` when PG/PgBouncer runs OpenSSL 3.5+); `sqlx` does not expose per-connection `cnsa2` group narrowing yet. | Enforce `ML-KEM-1024` / TLS 1.3 policy at the PostgreSQL / PgBouncer TLS terminator and track upstream `sqlx` custom `ClientConfig` hooks. |
