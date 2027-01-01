@@ -94,7 +94,10 @@ pub(super) fn persist_notify(
     // signer OR already cryptographically verified via `X-A2A-Attestation` on the
     // server-owned `system_metadata` stamp) and ALWAYS stamp `metadata.attest_level`.
     let a2a_verified_attested = system_metadata.is_some_and(|stamp| {
-        stamp.get("a2a_attestation").and_then(|v| v.as_str()) == Some("attested")
+        stamp
+            .get(crate::models::field_names::A2A_ATTESTATION)
+            .and_then(|v| v.as_str())
+            == Some("attested")
             && stamp
                 .get(crate::models::field_names::ATTEST_LEVEL)
                 .and_then(|v| v.as_str())

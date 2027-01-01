@@ -105,7 +105,7 @@ pub(crate) const fn is_supported_version_bytes(raw: &[u8]) -> bool {
 }
 
 pub fn check_version(header: Option<&str>) -> Result<(), A2aError> {
-    match header.map(str::trim) {
+    match header.map(str::trim_ascii) {
         None => Ok(()),
         Some(v) if is_supported_version_bytes(v.as_bytes()) => Ok(()),
         Some(_) => Err(A2aError::version_not_supported()),

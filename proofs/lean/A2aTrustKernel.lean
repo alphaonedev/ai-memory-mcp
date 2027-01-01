@@ -331,12 +331,14 @@ theorem jws_alg_pinning_fail_closed (raw : String) (a : JwsAlg)
 theorem jws_alg_none_rejected : classifyJwsAlg "none" = none := by rfl
 
 def checkSelectiveCardVerified (requireEd requirePq : Bool) (verifiedEd verifiedPq : Nat) : Bool :=
-  (!requireEd || verifiedEd ≥ 1) && (!requirePq || verifiedPq ≥ 1)
+  (requireEd || requirePq) && (!requireEd || verifiedEd ≥ 1) && (!requirePq || verifiedPq ≥ 1)
 
-/-- Theorem 11 (Selective PQC Card Pin Soundness):
-    Selective verification succeeds iff every required algorithm verified at least once. -/
+/-- Theorem 11 (Selective PQC Card Pin Soundness — Fail-Closed on `(false, false)`):
+    Selective verification succeeds iff at least one algorithm is required AND
+    every required algorithm verified at least once. -/
 theorem jws_selective_pin_soundness (requireEd requirePq : Bool) (vEd vPq : Nat) :
     checkSelectiveCardVerified requireEd requirePq vEd vPq = true ↔
+      (requireEd = true ∨ requirePq = true) ∧
       (requireEd = true → vEd ≥ 1) ∧ (requirePq = true → vPq ≥ 1) := by
   cases requireEd <;> cases requirePq <;> simp [checkSelectiveCardVerified]
 
@@ -369,7 +371,7 @@ private theorem filterSseStream_all_gt (lastSeq : Int) (xs : List Int) :
         omega
     · exact ih lastSeq y hy
 
-/-- Theorem 12 (Unbounded SSE Gapless Monotonicity & Zero Duplicates):
+/-- Theorem 12 (Unbounded SSE Strict Monotonicity & Zero Duplicates):
     For ANY finite stream of arbitrary `Int` sequence numbers, `filterSseStream`
     produces a strictly increasing sequence (`List.Pairwise (· < ·)`) — hence
     zero duplicates and zero cursor regressions. -/
@@ -391,8 +393,9 @@ def maxSkewSecs : Nat := 300
 def isTimestampWithinSkew (nowSecs envSecs : Int) : Bool :=
   (nowSecs - envSecs).natAbs ≤ maxSkewSecs
 
-/-- Theorem 12b (Symmetric Overflow-Free Timestamp Skew Window):
-    `isTimestampWithinSkew` is symmetric and exact across all unbounded `Int`. -/
+/-- Theorem 12b (Unbounded `Int` Timestamp Skew Symmetry):
+    `isTimestampWithinSkew` is symmetric across all unbounded `Int` (bounded
+    Rust `i64` overflow-freedom is proved separately by Kani `kani_t12`). -/
 theorem timestamp_skew_symmetric (nowSecs envSecs : Int) :
     isTimestampWithinSkew nowSecs envSecs = isTimestampWithinSkew envSecs nowSecs := by
   simp only [isTimestampWithinSkew]
@@ -459,25 +462,31 @@ theorem validRegName_rejects_hostile_bytes (bs : List UInt8)
     fun hbad => by subst hbad; simp at hmem,
     fun hbad => by subst hbad; simp at hmem⟩
 
-/-- Theorem 13b (Canonical Port Bounds):
+/-- Theorem 13b (Canonical Port Bounds & ASCII-Digit Soundness):
     Any accepted port byte list is 1..5 ASCII digits with no leading zero
     and represents a port in `1..=65535`. -/
 theorem validPort_sound (bs : List UInt8) (h : validPortBytes bs = true) :
     1 ≤ bs.length ∧ bs.length ≤ 5 ∧
+    (∀ b ∈ bs, isAsciiDigit b = true) ∧
     (∃ b0 rest, bs = b0 :: rest ∧ b0 ≠ 0x30 ∧
       1 ≤ parsePortAcc bs 0 ∧ parsePortAcc bs 0 ≤ 65535) := by
   cases bs with
   | nil => simp [validPortBytes] at h
   | cons b0 rest =>
     simp [validPortBytes] at h
-    rcases h with ⟨hlen, hlead, _hdig, hge, hle⟩
+    rcases h with ⟨hlen, hlead, hdig, hge, hle⟩
     have hb0 : b0 ≠ 0x30 := by
       intro heq
       subst heq
       rcases hlead with rfl | hne
       · simp [parsePortAcc] at hge
       · exact hne rfl
-    exact ⟨by simp, by simp; omega, ⟨b0, rest, rfl, hb0, hge, hle⟩⟩
+    have hall : ∀ b ∈ (b0 :: rest), isAsciiDigit b = true := by
+      intro b hb
+      rcases List.mem_cons.mp hb with rfl | hmem
+      · exact hdig.1
+      · exact hdig.2 b hmem
+    exact ⟨by simp, by simp; omega, hall, ⟨b0, rest, rfl, hb0, hge, hle⟩⟩
 
 def historyLength (raw : Option Int) : Except Int (Option Nat) :=
   match raw with
@@ -518,12 +527,17 @@ def httpStatusFor (code : Int) : Nat :=
   else if code == -32603 || code == -32006 then 500
   else 400
 
-/-- Theorem 16 (Closed HTTP Status Range Across All Unbounded `Int`):
+/-- Theorem 16 (Closed HTTP Status Range & Exact Spec Code Pinning Across All `Int`):
     For EVERY integer error code `c : Int`, `httpStatusFor c` is strictly in
-    `{200, 400, 404, 500}` and pins every spec code exactly. -/
+    `{200, 400, 404, 500}` AND pins every A2A/JSON-RPC spec code exactly. -/
 theorem httpStatusFor_closed_range (c : Int) :
-    httpStatusFor c = 200 ∨ httpStatusFor c = 400 ∨
-    httpStatusFor c = 404 ∨ httpStatusFor c = 500 := by
+    (httpStatusFor c = 200 ∨ httpStatusFor c = 400 ∨
+     httpStatusFor c = 404 ∨ httpStatusFor c = 500) ∧
+    httpStatusFor (-32700) = 200 ∧ httpStatusFor (-32600) = 200 ∧
+    httpStatusFor (-32001) = 404 ∧ httpStatusFor (-32601) = 404 ∧
+    httpStatusFor (-32603) = 500 ∧ httpStatusFor (-32006) = 500 ∧
+    httpStatusFor (-32602) = 400 ∧ httpStatusFor (-32009) = 400 := by
+  refine ⟨?_, by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
   unfold httpStatusFor
   by_cases h1 : (c == -32700 || c == -32600) = true
   · simp [h1]

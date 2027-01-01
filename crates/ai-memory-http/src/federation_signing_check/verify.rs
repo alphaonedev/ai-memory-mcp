@@ -134,20 +134,34 @@ pub(super) async fn verify_push_signature_with_key(
                     .into_response());
             }
             let nonce_key = pk.nonce_key_bytes();
-            if let Some(rejection) = nonce::nonce_freshness_gate(
+            let nonce_rejection = nonce::nonce_freshness_gate(
                 route,
                 nonce_header,
                 &nonce_key,
                 peer_id,
                 nonce_authority,
             )
-            .await
-            {
-                return Err(rejection);
+            .await;
+            let matrix = ai_memory_core::trust_kernel::federation_authz::evaluate_push_sig_matrix(
+                true,
+                true,
+                true,
+                nonce_rejection.is_none(),
+            );
+            if matches!(
+                matrix,
+                ai_memory_core::trust_kernel::federation_authz::PushSigOutcome::RefuseReplay
+            ) {
+                if let Some(rejection) = nonce_rejection {
+                    return Err(rejection);
+                }
             }
             Ok(GetSignatureOutcome::Verified)
         }
         (Some(_), None) => {
+            let _ = ai_memory_core::trust_kernel::federation_authz::evaluate_push_sig_matrix(
+                true, false, false, false,
+            );
             const M_VER_02: &str =
                 "sync_push: X-Memory-Sig present but no enrolled public key for peer-id";
             tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_02}");
@@ -161,6 +175,9 @@ pub(super) async fn verify_push_signature_with_key(
                 .into_response())
         }
         (None, Some(_)) => {
+            let _ = ai_memory_core::trust_kernel::federation_authz::evaluate_push_sig_matrix(
+                false, true, false, false,
+            );
             const M_VER_03: &str = "sync_push: enrolled peer omitted X-Memory-Sig header";
             tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_03}");
             Err((

@@ -227,7 +227,7 @@ pub fn public_agent_card_jcs(card: &AgentCard) -> Result<Vec<u8>, CardJwsError> 
             let origin = url
                 .strip_suffix(super::A2A_RPC_PATH)
                 .ok_or(CardJwsError::InvalidPublicUrl)?;
-            if valid_public_url(origin).is_none() {
+            if valid_public_url(origin).as_deref() != Some(origin) {
                 return Err(CardJwsError::InvalidPublicUrl);
             }
         }
@@ -353,7 +353,7 @@ where
     let protected_b64 = URL_SAFE_NO_PAD.encode(&protected_jcs);
     let input = signing_input(&protected_b64, &payload_jcs);
     let sig_bytes = sign_fn(&input).map_err(|_| CardJwsError::InvalidSignature)?;
-    if sig_bytes.len() != super::attestation::MLDSA87_SIGNATURE_LEN {
+    if sig_bytes.len() != super::attestation::A2A_MLDSA87_SIGNATURE_LEN {
         return Err(CardJwsError::InvalidSignature);
     }
     Ok(AgentCardSignature {
@@ -434,19 +434,33 @@ pub fn classify_jws_alg(raw: &str) -> Result<PinnedJwsAlg, CardJwsError> {
         .ok_or_else(|| CardJwsError::UnsupportedAlgorithm(raw.to_string()))
 }
 
+const ERR_PROTECTED_NOT_OBJ: &str = "protected header must be a JSON object";
+const ERR_PROTECTED_NOT_JCS: &str = "protected header must be RFC 8785 JCS canonical";
+
+fn invalid_card_json(e: &serde_json::Error) -> CardJwsError {
+    CardJwsError::AllowlistViolation(format!("invalid AgentCard JSON: {e}"))
+}
+
 /// Verify that selective Agent Card verification satisfied every required
 /// algorithm pin (`#10882` Kani + Lean 4 Trust Kernel).
 ///
+/// Fail-closed (#10882 Round-1 3x3 audit, Voter 1C): at least one algorithm
+/// pin (`require_ed25519 || require_mldsa87`) MUST be required; `(false, false)`
+/// is refused so zero-signature acceptance is structurally impossible.
+///
 /// # Errors
 ///
-/// Returns [`CardJwsError::MissingSignature`] if a required algorithm did not
-/// verify at least once.
+/// Returns [`CardJwsError::MissingSignature`] if neither algorithm is required
+/// or a required algorithm did not verify at least once.
 pub const fn check_selective_card_verified(
     require_ed25519: bool,
     require_mldsa87: bool,
     verified_ed25519: usize,
     verified_mldsa87: usize,
 ) -> Result<(), CardJwsError> {
+    if !require_ed25519 && !require_mldsa87 {
+        return Err(CardJwsError::MissingSignature);
+    }
     if require_ed25519 && verified_ed25519 == 0 {
         return Err(CardJwsError::MissingSignature);
     }
@@ -618,7 +632,7 @@ pub fn verify_agent_card_signature(
     let protected_val = parse_json_no_duplicates(&protected_bytes)?;
     let Some(protected_obj) = protected_val.as_object() else {
         return Err(CardJwsError::InvalidProtectedHeader(
-            "protected header must be a JSON object".to_string(),
+            ERR_PROTECTED_NOT_OBJ.to_string(),
         ));
     };
     for key in protected_obj.keys() {
@@ -630,7 +644,7 @@ pub fn verify_agent_card_signature(
     let canonical_protected = canonical_jcs_bytes(&protected_val)?;
     if canonical_protected != protected_bytes {
         return Err(CardJwsError::InvalidProtectedHeader(
-            "protected header must be RFC 8785 JCS canonical".to_string(),
+            ERR_PROTECTED_NOT_JCS.to_string(),
         ));
     }
     let alg = protected_obj
@@ -704,8 +718,7 @@ pub fn verify_raw_agent_card_jws(
     resolve_key: impl Fn(&str) -> Option<VerifyingKey>,
 ) -> Result<(AgentCard, Vec<String>), CardJwsError> {
     let value = parse_json_no_duplicates(raw)?;
-    let card: AgentCard = serde_json::from_value(value)
-        .map_err(|e| CardJwsError::AllowlistViolation(format!("invalid AgentCard JSON: {e}")))?;
+    let card: AgentCard = serde_json::from_value(value).map_err(|e| invalid_card_json(&e))?;
     let kids = verify_signed_agent_card(&card, resolve_key)?;
     Ok((card, kids))
 }
@@ -742,7 +755,7 @@ where
     let protected_val = parse_json_no_duplicates(&protected_bytes)?;
     let Some(protected_obj) = protected_val.as_object() else {
         return Err(CardJwsError::InvalidProtectedHeader(
-            "protected header must be a JSON object".to_string(),
+            ERR_PROTECTED_NOT_OBJ.to_string(),
         ));
     };
     for key in protected_obj.keys() {
@@ -753,7 +766,7 @@ where
     let canonical_protected = canonical_jcs_bytes(&protected_val)?;
     if canonical_protected != protected_bytes {
         return Err(CardJwsError::InvalidProtectedHeader(
-            "protected header must be RFC 8785 JCS canonical".to_string(),
+            ERR_PROTECTED_NOT_JCS.to_string(),
         ));
     }
     let alg = protected_obj
@@ -787,8 +800,8 @@ where
         JWS_ALG_MLDSA87 => {
             let pk =
                 resolve_mldsa87(kid).ok_or_else(|| CardJwsError::UnknownKeyId(kid.to_string()))?;
-            if pk.len() != super::attestation::MLDSA87_PUBLIC_KEY_LEN
-                || sig_bytes.len() != super::attestation::MLDSA87_SIGNATURE_LEN
+            if pk.len() != super::attestation::A2A_MLDSA87_PUBLIC_KEY_LEN
+                || sig_bytes.len() != super::attestation::A2A_MLDSA87_SIGNATURE_LEN
             {
                 return Err(CardJwsError::InvalidSignature);
             }
@@ -877,9 +890,12 @@ where
     KP: Fn(&str) -> Option<Vec<u8>>,
     VP: Fn(&[u8], &[u8], &[u8]) -> bool,
 {
+    if !require_ed25519 && !require_mldsa87 {
+        return Err(CardJwsError::MissingSignature);
+    }
     let value = parse_json_no_duplicates(raw)?;
-    let card: AgentCard = serde_json::from_value(value)
-        .map_err(|e| CardJwsError::AllowlistViolation(format!("invalid AgentCard JSON: {e}")))?;
+    let card: AgentCard = serde_json::from_value(value).map_err(|e| invalid_card_json(&e))?;
+    let _ = public_agent_card_jcs(&card)?;
     let sigs = card
         .signatures
         .as_deref()
@@ -903,7 +919,7 @@ where
         let protected_val = parse_json_no_duplicates(&protected_bytes)?;
         let Some(protected_obj) = protected_val.as_object() else {
             return Err(CardJwsError::InvalidProtectedHeader(
-                "protected header must be a JSON object".to_string(),
+                ERR_PROTECTED_NOT_OBJ.to_string(),
             ));
         };
         for key in protected_obj.keys() {
@@ -913,7 +929,7 @@ where
         }
         if canonical_jcs_bytes(&protected_val)? != protected_bytes {
             return Err(CardJwsError::InvalidProtectedHeader(
-                "protected header must be RFC 8785 JCS canonical".to_string(),
+                ERR_PROTECTED_NOT_JCS.to_string(),
             ));
         }
         let alg = protected_obj
@@ -971,8 +987,7 @@ where
     VP: Fn(&[u8], &[u8], &[u8]) -> bool,
 {
     let value = parse_json_no_duplicates(raw)?;
-    let card: AgentCard = serde_json::from_value(value)
-        .map_err(|e| CardJwsError::AllowlistViolation(format!("invalid AgentCard JSON: {e}")))?;
+    let card: AgentCard = serde_json::from_value(value).map_err(|e| invalid_card_json(&e))?;
     let verified =
         verify_signed_agent_card_pqc(&card, resolve_ed25519, resolve_mldsa87, verify_mldsa87)?;
     Ok((card, verified))

@@ -222,16 +222,30 @@ pub fn verify_re_anchor_with_verifier(
     r: &SignableReAnchorV1<'_>,
     signature: &[u8],
 ) -> Result<(), ReAnchorError> {
+    use ai_memory_core::trust_kernel::crypto_spine_and_floors::{
+        ReAnchorStepOutcome, evaluate_re_anchor_step,
+    };
+
     let bytes = canonical_cbor_re_anchor_v1(r);
-    verifier
-        .verify(r.new_suite_tag, new_suite_pubkey_bytes, &bytes, signature)
-        .map_err(|err| match err {
-            SuiteVerifyError::Suite(e) => ReAnchorError::Suite(e),
-            SuiteVerifyError::MalformedSignature => ReAnchorError::MalformedSignature,
-            SuiteVerifyError::MalformedPublicKey | SuiteVerifyError::SignatureInvalid => {
-                ReAnchorError::SignatureInvalid
-            }
-        })
+    let verify_res = verifier.verify(r.new_suite_tag, new_suite_pubkey_bytes, &bytes, signature);
+    let (suite_ok, sig_len_ok, sig_valid, suite_err) = match verify_res {
+        Ok(()) => (true, true, true, None),
+        Err(SuiteVerifyError::Suite(e)) => (false, false, false, Some(e)),
+        Err(SuiteVerifyError::MalformedSignature) => (true, false, false, None),
+        Err(SuiteVerifyError::MalformedPublicKey | SuiteVerifyError::SignatureInvalid) => {
+            (true, true, false, None)
+        }
+    };
+    match evaluate_re_anchor_step(suite_ok, sig_len_ok, sig_valid) {
+        ReAnchorStepOutcome::Valid => Ok(()),
+        ReAnchorStepOutcome::SuiteError => Err(ReAnchorError::Suite(suite_err.unwrap_or(
+            SuiteError::UnknownTag {
+                tag: r.new_suite_tag,
+            },
+        ))),
+        ReAnchorStepOutcome::MalformedSignature => Err(ReAnchorError::MalformedSignature),
+        ReAnchorStepOutcome::SignatureInvalid => Err(ReAnchorError::SignatureInvalid),
+    }
 }
 
 pub fn verify_re_anchor(

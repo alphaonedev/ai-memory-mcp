@@ -104,21 +104,24 @@ impl AgentBindingMode {
     /// # Errors
     /// An empty or unrecognised token.
     pub fn resolve(raw: Option<&str>, map_configured: bool) -> Result<Self> {
-        let Some(raw) = raw else {
-            return Ok(if map_configured {
-                Self::Enforce
-            } else {
-                Self::Off
-            });
+        use ai_memory_core::trust_kernel::authority_rbac::{
+            MtlsBindingModeKind, resolve_mtls_binding_mode_bytes,
         };
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "off" => Ok(Self::Off),
-            "warn" => Ok(Self::Warn),
-            "enforce" => Ok(Self::Enforce),
-            other => bail!(
-                "unrecognised {MTLS_AGENT_BINDING_ENV} value {other:?} \
-                 (expected \"off\", \"warn\", or \"enforce\")"
-            ),
+        let (has_raw, bytes) = match raw {
+            Some(s) => (true, s.as_bytes()),
+            None => (false, &[][..]),
+        };
+        match resolve_mtls_binding_mode_bytes(has_raw, bytes, map_configured) {
+            Some(MtlsBindingModeKind::Off) => Ok(Self::Off),
+            Some(MtlsBindingModeKind::Warn) => Ok(Self::Warn),
+            Some(MtlsBindingModeKind::Enforce) => Ok(Self::Enforce),
+            None => {
+                let other = raw.unwrap_or_default().trim().to_ascii_lowercase();
+                bail!(
+                    "unrecognised {MTLS_AGENT_BINDING_ENV} value {other:?} \
+                     (expected \"off\", \"warn\", or \"enforce\")"
+                )
+            }
         }
     }
 }

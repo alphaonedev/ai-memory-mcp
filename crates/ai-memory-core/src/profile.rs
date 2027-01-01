@@ -560,6 +560,19 @@ impl Profile {
         self.families.contains(&family)
     }
 
+    /// 8-bit family bitmask delegated directly to the Kani/Lean-proved Trust
+    /// Kernel (`family_bit` + `normalize_profile_mask`, `Family::Core` bit 0
+    /// always set, `0xFF` for `Profile::full()`).
+    #[must_use]
+    pub fn family_bitmask(&self) -> u8 {
+        use crate::trust_kernel::global_posture_and_tools::{family_bit, normalize_profile_mask};
+        let mut raw = 0u8;
+        for &f in &self.families {
+            raw |= family_bit(f);
+        }
+        normalize_profile_mask(raw)
+    }
+
     /// Sum of expected tool counts. v0.6.4-002 will assert that the
     /// runtime registration matches.
     #[must_use]

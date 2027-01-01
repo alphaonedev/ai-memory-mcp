@@ -38,10 +38,12 @@ pub const META_A2A_ATTEST_KID: &str = "a2a_attest_kid";
 /// System metadata key storing the verified attestation signature suite
 /// (`ed25519`, `hybrid-ed25519-mldsa87`, or `mldsa87`).
 pub const META_A2A_ATTEST_SUITE: &str = "a2a_attest_suite";
-/// Raw FIPS 204 ML-DSA-87 public-key byte length (CNSA 2.0).
-pub const MLDSA87_PUBLIC_KEY_LEN: usize = 2592;
-/// Raw FIPS 204 ML-DSA-87 signature byte length (CNSA 2.0).
-pub const MLDSA87_SIGNATURE_LEN: usize = 4627;
+/// Raw FIPS 204 ML-DSA-87 public-key byte length (CNSA 2.0) for A2A envelopes.
+pub const A2A_MLDSA87_PUBLIC_KEY_LEN: usize = 2592;
+/// Raw FIPS 204 ML-DSA-87 signature byte length (CNSA 2.0) for A2A envelopes.
+pub const A2A_MLDSA87_SIGNATURE_LEN: usize = 4627;
+/// Canonical wire/metadata name for the hybrid Ed25519 + ML-DSA-87 suite.
+pub const SUITE_NAME_HYBRID_PQC: &str = "hybrid-ed25519-mldsa87";
 /// Maximum allowed clock skew (in seconds) between an attestation envelope
 /// RFC 3339 timestamp and server UTC time.
 pub const MAX_ATTESTATION_SKEW_SECS: i64 = 300;
@@ -64,7 +66,7 @@ impl A2aAttestationSuite {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ed25519 => "ed25519",
-            Self::HybridEd25519MlDsa87 => "hybrid-ed25519-mldsa87",
+            Self::HybridEd25519MlDsa87 => SUITE_NAME_HYBRID_PQC,
             Self::MlDsa87 => "mldsa87",
         }
     }
@@ -74,7 +76,7 @@ impl A2aAttestationSuite {
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "ed25519" | "ed25519-sha256" => Some(Self::Ed25519),
-            "hybrid-ed25519-mldsa87" | "ed25519+mldsa87" => Some(Self::HybridEd25519MlDsa87),
+            SUITE_NAME_HYBRID_PQC | "ed25519+mldsa87" => Some(Self::HybridEd25519MlDsa87),
             "mldsa87" | "ml-dsa-87" | "mldsa87-sha384" => Some(Self::MlDsa87),
             _ => None,
         }
@@ -280,10 +282,15 @@ impl A2aAttestationVerifyingKeys {
         min_suite: A2aAttestationSuite,
     ) -> Result<A2aAttestationSuite, A2aAttestationError> {
         let has_ed = self.ed25519.is_some();
-        let has_pq = self
-            .mldsa87
-            .as_deref()
-            .is_some_and(|pk| pk.len() == MLDSA87_PUBLIC_KEY_LEN);
+        // Fail closed (#10882 Round-1 3x3 audit, Voter 1C): if an ML-DSA-87
+        // key is enrolled (`Some`), a corrupted/wrong-length key MUST fail
+        // closed instead of silently setting `has_pq = false` and downgrading
+        // to classical Ed25519.
+        let has_pq = match self.mldsa87.as_deref() {
+            None => false,
+            Some(pk) if pk.len() == A2A_MLDSA87_PUBLIC_KEY_LEN => true,
+            Some(_) => return Err(A2aAttestationError::SuiteDowngrade),
+        };
         resolve_required_suite_flags(has_ed, has_pq, min_suite)
     }
 }
@@ -554,7 +561,7 @@ fn decode_pq_sig(b64: &str) -> Result<Vec<u8>, A2aAttestationError> {
         .decode(b64)
         .or_else(|_| B64_STANDARD.decode(b64))
         .map_err(|_| A2aAttestationError::Malformed)?;
-    if bytes.len() != MLDSA87_SIGNATURE_LEN {
+    if bytes.len() != A2A_MLDSA87_SIGNATURE_LEN {
         return Err(A2aAttestationError::Malformed);
     }
     Ok(bytes)
@@ -701,7 +708,7 @@ where
             let pq_pk = keys
                 .mldsa87
                 .as_deref()
-                .filter(|pk| pk.len() == MLDSA87_PUBLIC_KEY_LEN)
+                .filter(|pk| pk.len() == A2A_MLDSA87_PUBLIC_KEY_LEN)
                 .ok_or(A2aAttestationError::UnknownKey)?;
             let msg = canonical_attestation_bytes_v2(
                 &env.agent_id,
@@ -724,7 +731,7 @@ where
             let pq_pk = keys
                 .mldsa87
                 .as_deref()
-                .filter(|pk| pk.len() == MLDSA87_PUBLIC_KEY_LEN)
+                .filter(|pk| pk.len() == A2A_MLDSA87_PUBLIC_KEY_LEN)
                 .ok_or(A2aAttestationError::UnknownKey)?;
             let msg = canonical_attestation_bytes_v2(
                 &env.agent_id,
@@ -976,8 +983,8 @@ mod tests {
     fn pqc_hybrid_and_mldsa87_strict_and_and_anti_downgrade() {
         let policy = A2aAttestationPolicy::resolve(true, false);
         let (sk, vk) = test_key(55);
-        let pq_pk = vec![0xA5u8; MLDSA87_PUBLIC_KEY_LEN];
-        let pq_sig_good = vec![0x5Au8; MLDSA87_SIGNATURE_LEN];
+        let pq_pk = vec![0xA5u8; A2A_MLDSA87_PUBLIC_KEY_LEN];
+        let pq_sig_good = vec![0x5Au8; A2A_MLDSA87_SIGNATURE_LEN];
         let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let payload = br#"{"jsonrpc":"2.0","method":"SendMessage"}"#;
 
@@ -995,7 +1002,7 @@ mod tests {
             kid: "alice".to_string(),
             timestamp: ts.clone(),
             signature_b64: B64_URL_NO_PAD.encode(ed_sig.to_bytes()),
-            suite: Some("hybrid-ed25519-mldsa87".to_string()),
+            suite: Some(SUITE_NAME_HYBRID_PQC.to_string()),
             pq_signature_b64: Some(B64_URL_NO_PAD.encode(&pq_sig_good)),
         };
 
@@ -1213,7 +1220,12 @@ mod tests {
                     assert_eq!(
                         st.is_terminal().to_string(),
                         cols[2],
-                        "TASK_STATE mismatch on {line}"
+                        "TASK_STATE is_terminal mismatch on {line}"
+                    );
+                    assert_eq!(
+                        crate::can_cas_transition_state(&st).to_string(),
+                        cols[3],
+                        "TASK_STATE can_cas_transition mismatch on {line}"
                     );
                 }
                 "JWS_ALG" => {
@@ -1323,8 +1335,8 @@ mod tests {
             checked += 1;
         }
         assert_eq!(
-            checked, 168,
-            "all 168 exhaustive Lean 4 oracle rows across all 13 A2A subsystems must be verified"
+            checked, 169,
+            "all 169 exhaustive Lean 4 oracle rows across all 13 A2A subsystems must be verified"
         );
     }
 }

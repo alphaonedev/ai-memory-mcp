@@ -21,13 +21,26 @@ pub enum VisScopeArm {
 }
 
 impl VisScopeArm {
+    /// Canonicalize any out-of-range `Subtree(idx)` (`idx == 0 || idx > 3`) to
+    /// fail-closed `OwnerPrivate`, ensuring `(VisScopeArm, meet)` is a genuine
+    /// commutative, associative, idempotent lattice meet.
+    #[must_use]
+    pub const fn canonical(self) -> Self {
+        match self {
+            Self::Subtree(1) => Self::Subtree(1),
+            Self::Subtree(2) => Self::Subtree(2),
+            Self::Subtree(3) => Self::Subtree(3),
+            Self::Broad => Self::Broad,
+            Self::OwnerPrivate | Self::Subtree(_) => Self::OwnerPrivate,
+        }
+    }
+
     /// Monotonic breadth rank: `OwnerPrivate (0) < Team (1) < Unit (2) < Org (3) < Broad (255)`.
     #[must_use]
     pub const fn breadth_rank(self) -> u8 {
-        match self {
+        match self.canonical() {
             Self::OwnerPrivate => 0,
-            Self::Subtree(idx) if idx >= 1 && idx <= 3 => idx,
-            Self::Subtree(_) => 0,
+            Self::Subtree(idx) => idx,
             Self::Broad => u8::MAX,
         }
     }
@@ -35,13 +48,20 @@ impl VisScopeArm {
     /// Lattice meet (narrowest scope between two source rows, `#8850`).
     #[must_use]
     pub const fn meet(self, other: Self) -> Self {
-        if self.breadth_rank() <= other.breadth_rank() {
-            self
+        let a = self.canonical();
+        let b = other.canonical();
+        if a.breadth_rank() <= b.breadth_rank() {
+            a
         } else {
-            other
+            b
         }
     }
 }
+
+/// Canonical byte slice for `"collective"` sourced directly from `MemoryScope`.
+pub(crate) const SCOPE_BYTES_COLLECTIVE: &[u8] = crate::models::namespace::MemoryScope::Collective
+    .as_str()
+    .as_bytes();
 
 /// Exact zero-allocation byte classifier for `metadata.scope` (`#2633`):
 /// - `"collective"` or `"shared"` (closed legacy set) -> `Broad`
@@ -62,7 +82,7 @@ pub const fn classify_scope_bytes(raw: &[u8]) -> VisScopeArm {
         }
         true
     }
-    if eq(raw, b"collective") || eq(raw, b"shared") {
+    if eq(raw, SCOPE_BYTES_COLLECTIVE) || eq(raw, b"shared") {
         VisScopeArm::Broad
     } else if eq(raw, b"team") {
         VisScopeArm::Subtree(1)

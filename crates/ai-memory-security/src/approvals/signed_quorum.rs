@@ -227,14 +227,26 @@ pub fn enrolled_approver_keys() -> Vec<VerifyingKey> {
     keys
 }
 
-/// Resolve the m-of-n threshold from `AI_MEMORY_APPROVAL_THRESHOLD`
-/// (default 1, clamped to at least 1).
+/// Resolve the m-of-n threshold from `AI_MEMORY_APPROVAL_THRESHOLD`.
+///
+/// - When unset or blank: defaults to `1`.
+/// - When explicitly set to `"0"`, a negative value, or any unparseable string:
+///   returns `0` (fail-closed sentinel rejected by `evaluate_m_of_n_threshold`
+///   as `MofNQuorumOutcome::InvalidThreshold`, never silently downgraded to `1`,
+///   #10874 audit).
 #[must_use]
 pub fn approval_threshold() -> usize {
-    std::env::var(APPROVAL_THRESHOLD_ENV)
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .map_or(1, |n| n.max(1))
+    match std::env::var(APPROVAL_THRESHOLD_ENV) {
+        Err(_) => 1,
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                1
+            } else {
+                trimmed.parse::<usize>().unwrap_or(0)
+            }
+        }
+    }
 }
 
 /// Verify an m-of-n signed-approval quorum over `(pending_id, decision)`.

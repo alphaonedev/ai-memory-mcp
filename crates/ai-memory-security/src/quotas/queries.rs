@@ -116,7 +116,11 @@ pub fn check_memory_quota(
             defaults.max_storage_bytes,
         ),
     };
-    if memories_today.saturating_add(additional_count) > max_memories {
+    if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+        memories_today,
+        additional_count,
+        max_memories,
+    ) {
         return Err(QuotaCheckError::Quota(QuotaError {
             agent_id: agent_id.to_string(),
             namespace: namespace.to_string(),
@@ -125,7 +129,11 @@ pub fn check_memory_quota(
             max: max_memories,
         }));
     }
-    if current_bytes.saturating_add(additional_bytes) > max_bytes {
+    if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+        current_bytes,
+        additional_bytes,
+        max_bytes,
+    ) {
         return Err(QuotaCheckError::Quota(QuotaError {
             agent_id: agent_id.to_string(),
             namespace: namespace.to_string(),

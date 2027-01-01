@@ -64,9 +64,9 @@ def main : IO Unit := do
       | some lvl => s!"OK:{syncLevelMeetsFloor lvl}"
     IO.println s!"SYNC,{v},{s}"
 
-  -- P3: SWARM_ADM (12 rows) & SWARM_THRESH (8 rows)
+  -- P3: SWARM_ADM (16 rows — includes now=60 < 50+30 unexpired-lease HalfOpen denial!) & SWARM_THRESH (6 rows)
   for (stTag, st) in [("closed", SwarmFsmState.closed), ("tripped:100", .tripped 100), ("ho:true:50", .halfOpen true 50), ("ho:false:50", .halfOpen false 50)] do
-    for (batch, now) in [(1, 80), (1, 100), (2, 120)] do
+    for (batch, now) in [(1, 60), (1, 80), (1, 100), (2, 120)] do
       let res := match evalSwarmAdmission st batch now 30 with
         | .allowClosed => "ALLOW_CLOSED"
         | .allowHalfOpenProbe _ => "ALLOW_HO"
@@ -98,8 +98,8 @@ def main : IO Unit := do
       IO.println s!"SUITE_DOWN,{suiteStr fl},{suiteStr ca},{res}"
   for p in [TlsProfile.interop, .cnsa2, .classical] do
     let pName := match p with | .interop => "interop" | .cnsa2 => "cnsa2" | .classical => "classical"
-    let (a, b, c, d) := tlsProfileCnsa2Strict p
-    IO.println s!"TLS,{pName},{a},{b},{c},{d}"
+    let (a, b, c, d, e) := tlsProfileCnsa2Strict p
+    IO.println s!"TLS,{pName},{a},{b},{c},{d},{e}"
 
   -- P5: CLASS_LATTICE (16 rows) & SOVEREIGN_EXPORT (16 representative edge rows)
   let classes := [ClassLevel.pub, .internal, .confidential, .restricted]
@@ -163,16 +163,16 @@ def main : IO Unit := do
           | .rejectKeepBase _ => "REJECT"
         IO.println s!"CAP,{baseStr b},{en},true,true,{ver},{res}"
 
-  -- P8: GLOBAL_CONFIG (Local MCP/SQLite + Enterprise PG+AGE+pgvector+full+asi-hard+PQC+Batman)
+  -- P8: GLOBAL_CONFIG (Composed Local MCP/SQLite + Enterprise PG+AGE+pgvector+full+asi-hard+PQC+Batman)
   for (mask, bm) in [(0, false), (0, true), (1, false), (255, true)] do
     let p := evalLocalMcpSqlite mask bm
-    IO.println s!"GLOBAL_LOCAL,{mask},{bm},{p.toolMask},{p.sameFamCollapse},{p.auditV2},{p.sovereignFailClosed},{p.batman}"
+    IO.println s!"GLOBAL_LOCAL,{mask},{bm},{p.toolMask},{p.sameFamCollapse},{p.cryptoEgressClosed},{p.auditV2},{p.sovereignFailClosed},{p.batman}"
   for s in suites do
     for t in [TlsProfile.interop, .cnsa2, .classical] do
       let tName := match t with | .interop => "interop" | .cnsa2 => "cnsa2" | .classical => "classical"
       for eh in bools do
         let res := match evalEnterprisePgAgeBatman s t true eh with
-          | .ok p => s!"OK:{p.toolMask}:{p.asiHard}:{p.hardBoid}:{p.swarmArmed}:{p.cnsa2}:{p.batman}"
+          | .ok p => s!"OK:{p.toolMask}:{p.asiHard}:{p.hardBoid}:{p.cryptoEgressClosed}:{p.cnsa2}:{p.batman}"
           | .error .asiHardEscapeHatchRefused => "ERR:EscapeHatch"
           | .error .classicalSuiteRefused => "ERR:ClassicalSuite"
           | .error .nonCnsa2TlsRefused => "ERR:NonCnsa2Tls"
@@ -209,3 +209,147 @@ def main : IO Unit := do
     ("org/a", "org/a/b/c")
   ] do
     IO.println s!"VIS_SUB,{pfx},{ns},{subtreeContainsBytes pfx.toUTF8.toList ns.toUTF8.toList}"
+
+  -- P9b: VIS_MEET (canonical lattice meet incl. out-of-range Subtree(0/4))
+  let visArms := [("PRIV", VisScopeArm.ownerPrivate), ("SUB0", .subtree 0), ("SUB1", .subtree 1), ("SUB2", .subtree 2), ("SUB3", .subtree 3), ("BROAD", .broad)]
+  let armStr : VisScopeArm → String
+    | .ownerPrivate => "PRIV" | .subtree k => s!"SUB{k}" | .broad => "BROAD"
+  for (atag, a) in visArms do
+    for (btag, b) in [("PRIV", VisScopeArm.ownerPrivate), ("SUB1", .subtree 1), ("BROAD", .broad)] do
+      IO.println s!"VIS_MEET,{atag},{btag},{armStr (a.meet b)}"
+
+  -- P10: PUBKEY_BIND (16 exhaustive rows) & MTLS_MODE (10 rows)
+  for kb in bools do
+    for ht in bools do
+      for rr in bools do
+        for rh in bools do
+          let res := match evalPubkeyBindAdmission kb ht rr rh with
+            | .admit => "ADMIT"
+            | .refuseClaimedAdmin => "CLAIMED"
+            | .refuseRegistryEnrolled => "ENROLLED"
+            | .refuseRegistryUnreadable => "UNREADABLE"
+          IO.println s!"PUBKEY_BIND,{kb},{ht},{rr},{rh},{res}"
+  for (hasRaw, tok, mapCfg) in [
+    (false, "", false), (false, "", true), (true, "off", true), (true, "WARN", false),
+    (true, " enforce ", false), (true, "", true), (true, "strict", true), (true, "none", false)
+  ] do
+    let opt := if hasRaw then some tok else none
+    let res := match resolveMtlsMode opt mapCfg with
+      | some .off => "OFF" | some .warn => "WARN" | some .enforce => "ENFORCE" | none => "ERR"
+    IO.println s!"MTLS_MODE,{hasRaw},{tok},{mapCfg},{res}"
+
+  -- P11: ENV_VER (8 rows) & ENV_V3_HDR (7 rows)
+  for (tag, ob) in [("NONE", none), ("02", some 0x02), ("03", some 0x03), ("04", some 0x04), ("05", some 0x05), ("06", some 0x06), ("07", some 0x07), ("FF", some 0xFF)] do
+    let d := classifyEnvelopeVer ob
+    let dStr := match d with
+      | .legacyAgent => "LEG" | .perRecord => "REC" | .erased => "ERASED"
+      | .scopeBound => "SCOPE" | .pqcV3 => "V3" | .reservedPqc => "RES" | .unknown => "UNK"
+    IO.println s!"ENV_VER,{tag},{dStr},{unboundOpenAdmitted d},{boundOpenAdmitted d}"
+  for (tl, v, sid, kl) in [(3,6,1,1568),(1660,5,1,1568),(1660,6,2,1568),(1660,6,1,100),(1659,6,1,1568),(1660,6,1,1568),(2048,6,1,1568)] do
+    let res := match validateEnvV3Header tl v sid kl with
+      | .valid => "VALID" | .tooShortPrefix => "SHORT" | .wrongVersion => "VER"
+      | .unsupportedSuite => "SUITE" | .invalidKemLen => "KEM" | .truncatedBody => "TRUNC"
+    IO.println s!"ENV_V3_HDR,{tl},{v},{sid},{kl},{res}"
+
+  -- P12: INBOUND_TAINT (8 rows), PUSH_SIG (16 rows), REMOTE_TRANS (12 rows)
+  for (tag, lc) in [("NORM", TaintLifecycle.normal), ("CONT", .contaminated), ("QUAR", .quarantined), ("TOMB", .tombstoned)] do
+    for hm in bools do
+      let res := match evalInboundTaint lc hm with
+        | .noOp => "NOOP" | .keepQuarantinedStampMarker => "KEEP_QUAR" | .transitionToContaminated => "TO_CONT"
+      IO.println s!"INBOUND_TAINT,{tag},{hm},{res}"
+  for sp in bools do
+    for ke in bools do
+      for sv in bools do
+        for nf in bools do
+          let res := match evalPushSigMatrix sp ke sv nf with
+            | .verified => "VERIFIED" | .refuseInvalidSig => "BAD_SIG" | .refuseReplay => "REPLAY"
+            | .refuseNoEnrolledKey => "NO_KEY" | .refuseMissingSig => "NO_SIG" | .degradedAllowUnenrolled => "DEGRADED"
+          IO.println s!"PUSH_SIG,{sp},{ke},{sv},{nf},{res}"
+  for (lc, sp, ke, sv, rs) in [
+    (true,true,true,true,false), (false,false,true,true,true), (false,false,true,true,false),
+    (false,true,false,true,true), (false,true,false,true,false), (false,true,true,false,false),
+    (false,true,true,false,true), (false,true,true,true,true), (false,true,true,true,false)
+  ] do
+    let res := match evalRemoteTransitionAuthz lc sp ke sv rs with
+      | .accept => "ACC" | .acceptUnverified => "ACC_UNV" | .rejectLeaseConflict => "LEASE"
+      | .rejectUnsigned => "UNSIG" | .rejectNotEnrolled => "NOT_ENR" | .rejectForged => "FORGED"
+    IO.println s!"REMOTE_TRANS,{lc},{sp},{ke},{sv},{rs},{res}"
+
+  -- P13: NONCE_LEAVE (6 rows), AUTH_BACKOFF (6 rows), QUOTA_ADM (7 rows)
+  for cur in [0, 1, 2, 5] do
+    let (rem, pr) := evalNonceLeave cur
+    IO.println s!"NONCE_LEAVE,{cur},{rem},{pr},{evalHasOtherInFlight cur true},{evalHasOtherInFlight cur false}"
+  for (f, b, md, ms) in [(0,1,10,300),(1,2,10,300),(10,2,8,300),(100,2,63,300),(0,0,5,0),(5,1,2,10)] do
+    IO.println s!"AUTH_BACKOFF,{f},{b},{md},{ms},{computeAuthBackoffSecs f b md ms}"
+  for (u, d, l) in [(-1,1,10),(0,-1,10),(0,1,-1),(5,5,10),(5,6,10),(0,0,0),(100,0,100)] do
+    IO.println s!"QUOTA_ADM,{u},{d},{l},{evalQuotaAdmission u d l}"
+
+  -- P14: GOV_COMBINE (10 rows) & ACTION_STEP (12 rows)
+  for (mo, rd, hd, hm, nc, dd) in [
+    (true,true,true,true,true,true), (false,true,false,true,false,false), (false,false,true,true,false,false),
+    (false,false,false,true,true,true), (false,false,false,true,true,false), (false,false,false,true,false,true),
+    (false,false,false,false,false,false)
+  ] do
+    let res := match combineGovDecisions mo rd hd hm nc dd with
+      | .allow => "ALLOW" | .modify => "MODIFY" | .deny => "DENY"
+    IO.println s!"GOV_COMBINE,{mo},{rd},{hd},{hm},{nc},{dd},{res}"
+  for (stTag, st) in [("APP", RuleMatcherStatus.applies), ("NO", .doesNotApply), ("INERT", .inert)] do
+    for (svTag, sv) in [("REF", RuleSeverity.refuse), ("ESC", .escalate), ("WARN", .warn), ("LOG", .log)] do
+      let res := match evalAgentActionStep st sv with
+        | .refuse => "REF" | .escalate => "ESC" | .warn => "WARN" | .cont => "CONT"
+      IO.println s!"ACTION_STEP,{stTag},{svTag},{res}"
+
+  -- P15: EGRESS_POL (12 rows)
+  for (mTag, m) in [("ALLOW", EgressPolicyMode.allow), ("DENY", .deny), ("LOOP", .loopbackOnly)] do
+    for hp in bools do
+      for lb in bools do
+        IO.println s!"EGRESS_POL,{mTag},{hp},{lb},{evalEgressPolicy m hp lb}"
+
+  -- P16: LINEAGE (10 rows) & D11_GATE (10 rows)
+  for (em, req, fg, rv) in [
+    (true,false,false,false), (true,true,false,false), (false,true,true,true),
+    (false,false,true,false), (false,true,false,true), (false,false,false,false)
+  ] do
+    let res := match evalLineagePrecedence em req fg rv with
+      | .unknown => "UNK" | .missing => "MISS" | .forged => "FORGED" | .revoked => "REV" | .notDetected => "OK"
+    IO.println s!"LINEAGE,{em},{req},{fg},{rv},{res}"
+  for (ex, bl, so, dk, o1, o2, su, s1, s2) in [
+    (true,false,false,false,true,true,true,true,true),
+    (false,true,false,false,true,true,true,true,true),
+    (false,false,true,false,true,true,true,true,true),
+    (false,false,false,true,true,true,true,true,true),
+    (false,false,false,false,false,true,true,true,true),
+    (false,false,false,false,true,true,false,true,true),
+    (false,false,false,false,true,true,true,false,true),
+    (false,false,false,false,true,true,true,true,true)
+  ] do
+    let res := match evalD11Gate ex bl so dk o1 o2 su s1 s2 with
+      | .valid => "VALID" | .expired => "EXP" | .invalidField => "BLANK" | .selfOrg => "SELF"
+      | .duplicateOperatorKey => "DUP" | .operatorNotEnrolled => "UNENR"
+      | .suiteMismatch => "SUITE" | .signatureInvalid => "SIG"
+    IO.println s!"D11_GATE,{ex},{bl},{so},{dk},{o1},{o2},{su},{s1},{s2},{res}"
+
+  -- P17: EQUIV (7 rows), SUBKEY_WIN (6 rows), REANCHOR (8 rows), FLOOR_GRAMMAR (10 rows)
+  for (s, su, ep, sq, hd, ec) in [
+    (false,true,true,true,true,true), (true,false,true,true,true,true),
+    (true,true,false,true,true,true), (true,true,true,false,true,true),
+    (true,true,true,true,false,true), (true,true,true,true,true,false),
+    (true,true,true,true,true,true)
+  ] do
+    let res := match evalEquivocation s su ep sq hd ec with
+      | .equivocation => "EQUIV" | .indeterminate => "INDET" | .sigInvalid => "SIG"
+      | .subjMismatch => "SUBJ" | .epochMismatch => "EPOCH" | .seqMismatch => "SEQ" | .sameHash => "SAME"
+    IO.println s!"EQUIV,{s},{su},{ep},{sq},{hd},{ec},{res}"
+  for (ap, nw, nb, na) in [
+    (false, 100, 0, 200), (true, 100, 100, 200), (true, 200, 100, 200),
+    (true, 99, 100, 200), (true, 201, 100, 200), (true, 150, 200, 100)
+  ] do
+    IO.println s!"SUBKEY_WIN,{ap},{nw},{nb},{na},{evalSubkeyValidity ap nw nb na}"
+  for su in bools do
+    for sl in bools do
+      for sv in bools do
+        let res := match evalReAnchorStep su sl sv with
+          | .valid => "VALID" | .suiteError => "SUITE" | .malformedSig => "MALF" | .sigInvalid => "SIG"
+        IO.println s!"REANCHOR,{su},{sl},{sv},{res}"
+  for tok in ["", "1", "true", "YES", " on ", "0", "false", "NO", " off ", "refuse", "REFUSE", "warn"] do
+    IO.println s!"FLOOR_GRAM,{tok},{isTruthyEnvStr tok},{isFalsyEnvStr tok},{secretScreenRefuseStr tok},{plaintextPeersSafeStr tok}"

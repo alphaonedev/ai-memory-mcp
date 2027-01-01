@@ -95,7 +95,8 @@ fn kani_t02_policy_resolve_and_startup_fail_closed() {
 }
 
 /// Theorem 4: Wire `suite` is advisory only and NEVER weakens enrolled PQC
-/// authority (Spec §2.4).
+/// authority (Spec §2.4), AND classical Ed25519 still enforces signature
+/// presence & exact suite parity (zero mutant survival, #10882 Round-1 audit).
 #[kani::proof]
 fn kani_t03_wire_suite_never_weakens_authority() {
     let required = any_suite();
@@ -104,20 +105,36 @@ fn kani_t03_wire_suite_never_weakens_authority() {
     let has_pq_sig: bool = kani::any();
 
     let res = check_wire_suite_gate(required, declared, has_ed_sig, has_pq_sig);
-    if required.is_post_quantum() {
-        if res.is_ok() {
-            assert_eq!(declared, Some(required));
-            assert!(has_pq_sig);
-            if required == A2aAttestationSuite::HybridEd25519MlDsa87 {
-                assert!(has_ed_sig);
+    match required {
+        A2aAttestationSuite::Ed25519 => {
+            let expected_ok = has_ed_sig
+                && !has_pq_sig
+                && matches!(declared, None | Some(A2aAttestationSuite::Ed25519));
+            assert_eq!(res.is_ok(), expected_ok);
+            if has_pq_sig && has_ed_sig {
+                assert_eq!(res, Err(A2aAttestationError::SuiteMismatch));
             }
-        } else if declared.is_none()
-            || declared.is_some_and(|d| d.security_rank() < required.security_rank())
-        {
-            assert_eq!(res, Err(A2aAttestationError::SuiteDowngrade));
         }
-    } else if has_pq_sig && has_ed_sig {
-        assert_eq!(res, Err(A2aAttestationError::SuiteMismatch));
+        A2aAttestationSuite::HybridEd25519MlDsa87 => {
+            let expected_ok = declared == Some(A2aAttestationSuite::HybridEd25519MlDsa87)
+                && has_ed_sig
+                && has_pq_sig;
+            assert_eq!(res.is_ok(), expected_ok);
+            if declared.is_none()
+                || declared.is_some_and(|d| d.security_rank() < required.security_rank())
+            {
+                assert_eq!(res, Err(A2aAttestationError::SuiteDowngrade));
+            }
+        }
+        A2aAttestationSuite::MlDsa87 => {
+            let expected_ok = declared == Some(A2aAttestationSuite::MlDsa87) && has_pq_sig;
+            assert_eq!(res.is_ok(), expected_ok);
+            if declared.is_none()
+                || declared.is_some_and(|d| d.security_rank() < required.security_rank())
+            {
+                assert_eq!(res, Err(A2aAttestationError::SuiteDowngrade));
+            }
+        }
     }
 }
 
@@ -230,18 +247,23 @@ fn kani_t07b_canonical_v2_suite_and_payload_injective() {
 }
 
 /// Theorem 8 & 9: A2A TaskState terminal vs non-terminal CAS partition and
-/// terminal-absorbing safety across all 9 TaskState variants.
+/// terminal-absorbing safety across all 9 TaskState variants via production
+/// `crate::can_cas_transition_state`.
 #[kani::proof]
 fn kani_t08_task_state_terminal_partition_and_no_escape() {
     let s = any_task_state();
     let is_term = s.is_terminal();
-    let is_non_term_cas = matches!(s, TaskState::Submitted | TaskState::Working);
-    // Disjoint partition: never both terminal and non-terminal CAS source.
-    assert!(!(is_term && is_non_term_cas));
-    // Terminal absorbing: a CAS transition starting from a terminal state is impossible.
-    if is_term {
-        assert!(!is_non_term_cas);
-    }
+    let can_cas = crate::can_cas_transition_state(&s);
+    // Exact terminal classification (kills `is_terminal(_) -> false` mutant).
+    let expected_term = matches!(
+        s,
+        TaskState::Completed | TaskState::Failed | TaskState::Canceled | TaskState::Rejected
+    );
+    assert_eq!(is_term, expected_term);
+    let expected_cas = matches!(s, TaskState::Submitted | TaskState::Working);
+    assert_eq!(can_cas, expected_cas);
+    // Disjoint partition & terminal absorbing.
+    assert!(!(is_term && can_cas));
 }
 
 /// Theorem 10: Exhaustive symbolic proof over ALL possible byte slices of length
@@ -264,7 +286,8 @@ fn kani_t09_jws_alg_pinning_fail_closed() {
     }
 }
 
-/// Theorem 11: Selective Agent Card JWS pin soundness over arbitrary counts.
+/// Theorem 11: Selective Agent Card JWS pin soundness over arbitrary counts
+/// (fail-closed on `(false, false)` — zero-signature accept impossible).
 #[kani::proof]
 fn kani_t10_jws_selective_pin_soundness() {
     let require_ed: bool = kani::any();
@@ -273,7 +296,9 @@ fn kani_t10_jws_selective_pin_soundness() {
     let verified_pq: usize = kani::any();
 
     let res = check_selective_card_verified(require_ed, require_pq, verified_ed, verified_pq);
-    let expected_ok = (!require_ed || verified_ed >= 1) && (!require_pq || verified_pq >= 1);
+    let expected_ok = (require_ed || require_pq)
+        && (!require_ed || verified_ed >= 1)
+        && (!require_pq || verified_pq >= 1);
     assert_eq!(res.is_ok(), expected_ok);
 }
 
@@ -309,7 +334,8 @@ fn kani_t11_sse_cursor_monotonicity_no_duplicates() {
 }
 
 /// Theorem 12b: Overflow-free symmetric timestamp skew check across the ENTIRE
-/// `i64` domain (including `i64::MIN` and `i64::MAX` — zero panic, zero wrap).
+/// `i64` domain (including `i64::MIN` and `i64::MAX`), verifying exact
+/// `|now - env| <= MAX_ATTESTATION_SKEW_SECS` biconditional (kills always-true mutant).
 #[kani::proof]
 fn kani_t12_timestamp_skew_window_symmetric_overflow_free() {
     let now_secs: i64 = kani::any();
@@ -318,14 +344,15 @@ fn kani_t12_timestamp_skew_window_symmetric_overflow_free() {
     let a = is_timestamp_within_skew(now_secs, env_secs);
     let b = is_timestamp_within_skew(env_secs, now_secs);
     assert_eq!(a, b);
-    if now_secs == env_secs {
-        assert!(a);
-    }
+    let dist: u128 = (i128::from(now_secs) - i128::from(env_secs)).unsigned_abs();
+    let expected = dist <= (crate::attestation::MAX_ATTESTATION_SKEW_SECS as u128);
+    assert_eq!(a, expected);
 }
 
 /// Theorem 13: Exhaustive symbolic proof over ALL byte arrays of length `0..=6`
-/// on `public_url::valid_port_bytes` AND all 256 byte values on
-/// `public_url::valid_reg_name_bytes`.
+/// on `public_url::valid_port_bytes` (exact `1..=65535` numeric biconditional)
+/// AND all 256 byte values on `public_url::valid_reg_name_bytes` (exact RFC 3986
+/// unreserved + sub-delims biconditional).
 #[kani::proof]
 #[kani::unwind(8)]
 fn kani_t13_public_url_port_and_reg_name_fail_closed() {
@@ -333,26 +360,31 @@ fn kani_t13_public_url_port_and_reg_name_fail_closed() {
     let plen: usize = kani::any();
     kani::assume(plen <= 6);
     let pslice = &pbuf[..plen];
-    if valid_port_bytes(pslice) {
-        assert!(plen >= 1 && plen <= 5);
-        assert!(pslice[0] >= b'1' && pslice[0] <= b'9');
-        let mut i = 0;
-        while i < plen {
-            assert!(pslice[i].is_ascii_digit());
-            i += 1;
+
+    let mut all_digits = plen >= 1 && plen <= 5 && !(plen > 1 && pslice[0] == b'0');
+    let mut acc: u32 = 0;
+    let mut i = 0;
+    while i < plen {
+        if pslice[i] >= b'0' && pslice[i] <= b'9' {
+            if all_digits {
+                acc = acc * 10 + u32::from(pslice[i] - b'0');
+            }
+        } else {
+            all_digits = false;
         }
-        if plen == 5 {
-            assert!(pslice[0] <= b'6');
-        }
+        i += 1;
     }
+    let expected_port = all_digits && acc >= 1 && acc <= 65535;
+    assert_eq!(valid_port_bytes(pslice), expected_port);
 
     assert!(!valid_reg_name_bytes(b""));
     let b: u8 = kani::any();
-    if valid_reg_name_bytes(&[b]) {
-        assert!(b > 0x20 && b < 0x7F);
-        assert!(b != b'%' && b != b'@' && b != b'/' && b != b'?' && b != b'#' && b != b'\\');
-        assert!(b != b':' && b != b'[' && b != b']' && b != b'<' && b != b'>' && b != b'"');
-    }
+    let is_unres = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
+    let is_sub = matches!(
+        b,
+        b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'='
+    );
+    assert_eq!(valid_reg_name_bytes(&[b]), is_unres || is_sub);
 }
 
 /// Theorem 14: Exhaustive symbolic proof over the ENTIRE `Option<i32>` domain

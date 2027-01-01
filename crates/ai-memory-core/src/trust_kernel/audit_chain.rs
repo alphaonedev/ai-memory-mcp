@@ -79,37 +79,84 @@ pub fn push_lp_u64_be(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-/// Minimal pure canonical v1 framing over `(id, agent_id, payload)` (length-prefixed).
+/// Real production v1 canonical audit chain-hash bytes (`#1930`), called
+/// directly by `ai-memory-security::signed_events::canonical::canonical_chain_bytes`.
 #[must_use]
-pub fn canonical_audit_frame_v1(id: &[u8], agent_id: &[u8], payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(24 + id.len() + agent_id.len() + payload.len());
+#[allow(clippy::too_many_arguments)]
+pub fn canonical_audit_frame_v1(
+    id: &[u8],
+    agent_id: &[u8],
+    event_type: &[u8],
+    payload_hash: &[u8],
+    signature: &[u8],
+    attest_level: &[u8],
+    timestamp: &[u8],
+    sequence: i64,
+    cause_hash: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        id.len()
+            + agent_id.len()
+            + event_type.len()
+            + payload_hash.len()
+            + signature.len()
+            + attest_level.len()
+            + timestamp.len()
+            + 8
+            + 8 * 8
+            + 1
+            + cause_hash.map_or(0, |c| 8 + c.len()),
+    );
     push_lp_u64_be(&mut out, id);
     push_lp_u64_be(&mut out, agent_id);
-    push_lp_u64_be(&mut out, payload);
+    push_lp_u64_be(&mut out, event_type);
+    push_lp_u64_be(&mut out, payload_hash);
+    push_lp_u64_be(&mut out, signature);
+    push_lp_u64_be(&mut out, attest_level);
+    push_lp_u64_be(&mut out, timestamp);
+    out.extend_from_slice(&sequence.to_be_bytes());
+    match cause_hash {
+        Some(cause) => {
+            out.push(1);
+            push_lp_u64_be(&mut out, cause);
+        }
+        None => out.push(0),
+    }
     out
 }
 
-/// Minimal pure canonical v2 framing prepending [`AUDIT_CHAIN_V2_DOMAIN`] and
-/// length-prefixed `prev_hash` ahead of the v1 body.
+/// Real production v2 transitive canonical audit chain-hash bytes (`#10830`),
+/// prepending [`AUDIT_CHAIN_V2_DOMAIN`] and appending length-prefixed `prev_hash`.
+/// Called directly by `ai-memory-security::signed_events::canonical::canonical_chain_bytes_v2`.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn canonical_audit_frame_v2(
-    prev_hash: &[u8],
     id: &[u8],
     agent_id: &[u8],
-    payload: &[u8],
+    event_type: &[u8],
+    payload_hash: &[u8],
+    signature: &[u8],
+    attest_level: &[u8],
+    timestamp: &[u8],
+    sequence: i64,
+    cause_hash: Option<&[u8]>,
+    prev_hash: &[u8],
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(
-        AUDIT_CHAIN_V2_DOMAIN.len()
-            + 32
-            + prev_hash.len()
-            + id.len()
-            + agent_id.len()
-            + payload.len(),
+    let body = canonical_audit_frame_v1(
+        id,
+        agent_id,
+        event_type,
+        payload_hash,
+        signature,
+        attest_level,
+        timestamp,
+        sequence,
+        cause_hash,
     );
+    let mut out =
+        Vec::with_capacity(AUDIT_CHAIN_V2_DOMAIN.len() + body.len() + 8 + prev_hash.len());
     out.extend_from_slice(AUDIT_CHAIN_V2_DOMAIN);
+    out.extend_from_slice(&body);
     push_lp_u64_be(&mut out, prev_hash);
-    push_lp_u64_be(&mut out, id);
-    push_lp_u64_be(&mut out, agent_id);
-    push_lp_u64_be(&mut out, payload);
     out
 }

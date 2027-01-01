@@ -631,8 +631,16 @@ pub fn verify_with_min_mac_alg(
     }
 
     let effective_op = op_ceiling.min(issuer_cfg.max_op);
-    // Defensive: never report a grant that does not cover the request.
-    if req_op > effective_op {
+    // Defensive: delegate final monotonic ceiling & caveat conjunction directly
+    // to the Kani/Lean-proved Trust Kernel (#10874 audit).
+    if !ai_memory_core::trust_kernel::quorum_and_cap::attenuate_caveat_step(
+        has_expiry,
+        ai_memory_core::trust_kernel::quorum_and_cap::op_level_fits_ceiling(
+            u8::try_from(req_op.wire_ord()).unwrap_or(u8::MAX),
+            u8::try_from(op_ceiling.wire_ord()).unwrap_or(0),
+            u8::try_from(issuer_cfg.max_op.wire_ord()).unwrap_or(0),
+        ),
+    ) {
         return Err(CapReject::Caveat("op_ceiling"));
     }
 
@@ -645,7 +653,14 @@ pub fn verify_with_min_mac_alg(
 }
 
 /// Whether `namespace` is `prefix` itself or a `/`-delimited descendant.
+///
+/// Delegates directly to the Kani/Lean-proved Trust Kernel predicate
+/// (`namespace_subtree_contains_bytes`), rejecting empty `prefix == ""`
+/// fail-closed with zero heap allocation (#10874 audit).
 #[must_use]
 fn namespace_under(namespace: &str, prefix: &str) -> bool {
-    namespace == prefix || namespace.starts_with(&format!("{prefix}/"))
+    ai_memory_core::trust_kernel::visibility_iso::namespace_subtree_contains_bytes(
+        prefix.as_bytes(),
+        namespace.as_bytes(),
+    )
 }

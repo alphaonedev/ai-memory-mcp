@@ -62,13 +62,23 @@ pub use agent_card_jws::{
     verify_signed_agent_card, verify_signed_agent_card_pqc,
 };
 pub use attestation::{
-    A2A_ATTEST_DOMAIN, A2A_ATTEST_DOMAIN_V2, A2aAttestationEnvelope, A2aAttestationError,
-    A2aAttestationOutcome, A2aAttestationPolicy, A2aAttestationSuite, A2aAttestationVerifyingKeys,
-    HEADER_A2A_ATTESTATION, META_A2A_ATTEST_KID, META_A2A_ATTEST_SUITE, META_A2A_ATTESTATION,
-    META_A2A_M13_WEIGHT, MLDSA87_PUBLIC_KEY_LEN, MLDSA87_SIGNATURE_LEN, advance_sse_cursor,
-    canonical_attestation_bytes, canonical_attestation_bytes_v2, parse_attestation_header,
-    validate_startup_policy, verify_request_attestation, verify_request_attestation_pqc,
+    A2A_ATTEST_DOMAIN, A2A_ATTEST_DOMAIN_V2, A2A_MLDSA87_PUBLIC_KEY_LEN, A2A_MLDSA87_SIGNATURE_LEN,
+    A2aAttestationEnvelope, A2aAttestationError, A2aAttestationOutcome, A2aAttestationPolicy,
+    A2aAttestationSuite, A2aAttestationVerifyingKeys, HEADER_A2A_ATTESTATION, META_A2A_ATTEST_KID,
+    META_A2A_ATTEST_SUITE, META_A2A_ATTESTATION, META_A2A_M13_WEIGHT, SUITE_NAME_HYBRID_PQC,
+    advance_sse_cursor, canonical_attestation_bytes, canonical_attestation_bytes_v2,
+    parse_attestation_header, validate_startup_policy, verify_request_attestation,
+    verify_request_attestation_pqc,
 };
+
+/// Whether a [`wire::TaskState`] may participate as a CAS transition source
+/// (non-terminal working states `Submitted` and `Working` only; terminal
+/// states `Completed`, `Failed`, `Canceled`, `Rejected` and non-active states
+/// are immutable under CAS, `#10882` Kani + Lean 4 Trust Kernel).
+#[must_use]
+pub const fn can_cas_transition_state(state: &wire::TaskState) -> bool {
+    matches!(state, wire::TaskState::Submitted | wire::TaskState::Working)
+}
 pub use delivery::{
     A2A_DELIVERY_DEFAULT_LIMIT, A2A_DELIVERY_DEFAULT_RETENTION, A2A_DELIVERY_MAX_LIMIT,
     A2aDeliveryEvent, A2aDeliveryEventKind, A2aDeliveryPage, NewA2aDeliveryEvent,

@@ -95,14 +95,15 @@ fn valid_port(port: &str) -> bool {
 }
 
 /// The text between the brackets of an IPv6 host: an address, optionally
-/// followed by `%25` and a non-empty zone id (RFC 6874).
+/// followed by `%25` and a non-empty zone id of unreserved ASCII characters
+/// only (RFC 6874 without control/delimiter `%HH` smuggling, #10882 audit).
 fn valid_ipv6_literal(literal: &str) -> bool {
     let (addr, zone) = match literal.split_once("%25") {
         Some((addr, zone)) => (addr, Some(zone)),
         None => (literal, None),
     };
     addr.parse::<std::net::Ipv6Addr>().is_ok()
-        && zone.is_none_or(|z| !z.is_empty() && escaped_text(z, is_unreserved))
+        && zone.is_none_or(|z| !z.is_empty() && z.bytes().all(is_unreserved))
 }
 
 /// A non-empty host name safe for both RFC 3986 and WHATWG URL parsers
@@ -139,29 +140,6 @@ const fn is_sub_delim(b: u8) -> bool {
         b,
         b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'='
     )
-}
-
-/// Every byte of `text` satisfies `allowed`, or is a `%` followed by two hex
-/// digits. One pass, no allocation; a non-ASCII byte is never allowed.
-fn escaped_text(text: &str, allowed: fn(u8) -> bool) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'%' {
-            let hex_ok = bytes
-                .get(i + 1..i + 3)
-                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit));
-            if !hex_ok {
-                return false;
-            }
-            i += 3;
-        } else if allowed(b) {
-            i += 1;
-        } else {
-            return false;
-        }
-    }
-    true
 }
 
 /// The base URL the Agent Card advertises: a valid configured `public_url`

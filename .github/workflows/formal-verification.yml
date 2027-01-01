@@ -1,56 +1,91 @@
-# Copyright 2026 AlphaOne LLC
-# SPDX-License-Identifier: Apache-2.0
-#
-# Formal Verification CI Ratchet (#10882 / #10874 — Pre-v1.1.0 GA).
-#
-# Automatically runs on every PR/push touching the 9-Pillar Pure Trust Kernel
-# or Lean 4 formal proofs so no future human or AI refactor can silently weaken
-# a mathematically proved security invariant.
-#
-# RUNNER PLACEMENT: runs strictly on `ubuntu-latest` (no PostgreSQL dependency;
-# obeys the ci.yml Linux runner placement rule).
+# Formal Verification CI Workflow (#10874 / #10882):
+# Runs on every PR and push touching the 17-Pillar Trust Kernel or its live
+# production callers across L0/L1/L2:
+#   1. Lean 4.37.1 unbounded proofs (65 theorems) + compiled kernel AxiomAudit
+#      (`Lean.collectAxioms` verifying 0 sorryAx, 0 custom axioms, 0 native_decide)
+#      + zero-drift differential oracle regeneration (568 rows).
+#   2. Kani 0.69.0 Rust MIR model checking (57 harnesses: 17 A2A + 40 Core) +
+#      exact harness-count ratchet + Rust <-> Lean differential oracle tests +
+#      live `ai-memory-mcp` 8-family tool-registry bijection test.
 
 name: Formal Verification (Kani + Lean 4)
-
-on:
-  push:
-    branches: [main, develop, "release/**"]
-    paths:
-      - "crates/ai-memory-a2a/**"
-      - "crates/ai-memory-core/src/trust_kernel/**"
-      - "crates/ai-memory-core/src/visibility/**"
-      - "crates/ai-memory-core/src/models/verifier_kind.rs"
-      - "crates/ai-memory-core/src/models/security_floor_flags.rs"
-      - "crates/ai-memory-core/src/models/sovereign_class.rs"
-      - "crates/ai-memory-core/src/profile.rs"
-      - "crates/ai-memory-core/src/profile/**"
-      - "proofs/lean/**"
-      - ".github/workflows/formal-verification.yml"
-  pull_request:
-    branches: [main, develop, "release/**", "rehearsal/**", "chain/**"]
-    paths:
-      - "crates/ai-memory-a2a/**"
-      - "crates/ai-memory-core/src/trust_kernel/**"
-      - "crates/ai-memory-core/src/visibility/**"
-      - "crates/ai-memory-core/src/models/verifier_kind.rs"
-      - "crates/ai-memory-core/src/models/security_floor_flags.rs"
-      - "crates/ai-memory-core/src/models/sovereign_class.rs"
-      - "crates/ai-memory-core/src/profile.rs"
-      - "crates/ai-memory-core/src/profile/**"
-      - "proofs/lean/**"
-      - ".github/workflows/formal-verification.yml"
-  workflow_dispatch:
 
 permissions:
   contents: read
 
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'crates/ai-memory-a2a/**'
+      - 'crates/ai-memory-core/Cargo.toml'
+      - 'crates/ai-memory-core/src/lib.rs'
+      - 'crates/ai-memory-core/src/trust_kernel/**'
+      - 'crates/ai-memory-core/src/visibility.rs'
+      - 'crates/ai-memory-core/src/visibility/**'
+      - 'crates/ai-memory-core/src/models/verifier_kind.rs'
+      - 'crates/ai-memory-core/src/models/security_floor_flags.rs'
+      - 'crates/ai-memory-core/src/models/sovereign_class.rs'
+      - 'crates/ai-memory-core/src/profile.rs'
+      - 'crates/ai-memory-security/**'
+      - 'crates/ai-memory-federation/**'
+      - 'crates/ai-memory-http/src/a2a/**'
+      - 'crates/ai-memory-http/src/admin_role.rs'
+      - 'crates/ai-memory-http/src/auth_backoff.rs'
+      - 'crates/ai-memory-http/src/federation_signing_check/**'
+      - 'crates/ai-memory-sal/src/sal_types.rs'
+      - 'crates/ai-memory-sal/src/sal_signals.rs'
+      - 'crates/ai-memory-store-sqlite/src/storage/visibility.rs'
+      - 'crates/ai-memory-store-postgres/src/postgres/audit_verify.rs'
+      - 'crates/ai-memory-store-postgres/src/postgres/legacy_cutoff_10074.rs'
+      - 'crates/ai-memory-mcp/src/dispatch.rs'
+      - 'src/daemon_runtime/security_gates.rs'
+      - 'proofs/lean/**'
+      - '.github/workflows/formal-verification.yml'
+  push:
+    branches:
+      - main
+      - 'release/**'
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'crates/ai-memory-a2a/**'
+      - 'crates/ai-memory-core/Cargo.toml'
+      - 'crates/ai-memory-core/src/lib.rs'
+      - 'crates/ai-memory-core/src/trust_kernel/**'
+      - 'crates/ai-memory-core/src/visibility.rs'
+      - 'crates/ai-memory-core/src/visibility/**'
+      - 'crates/ai-memory-core/src/models/verifier_kind.rs'
+      - 'crates/ai-memory-core/src/models/security_floor_flags.rs'
+      - 'crates/ai-memory-core/src/models/sovereign_class.rs'
+      - 'crates/ai-memory-core/src/profile.rs'
+      - 'crates/ai-memory-security/**'
+      - 'crates/ai-memory-federation/**'
+      - 'crates/ai-memory-http/src/a2a/**'
+      - 'crates/ai-memory-http/src/admin_role.rs'
+      - 'crates/ai-memory-http/src/auth_backoff.rs'
+      - 'crates/ai-memory-http/src/federation_signing_check/**'
+      - 'crates/ai-memory-sal/src/sal_types.rs'
+      - 'crates/ai-memory-sal/src/sal_signals.rs'
+      - 'crates/ai-memory-store-sqlite/src/storage/visibility.rs'
+      - 'crates/ai-memory-store-postgres/src/postgres/audit_verify.rs'
+      - 'crates/ai-memory-store-postgres/src/postgres/legacy_cutoff_10074.rs'
+      - 'crates/ai-memory-mcp/src/dispatch.rs'
+      - 'src/daemon_runtime/security_gates.rs'
+      - 'proofs/lean/**'
+      - '.github/workflows/formal-verification.yml'
+  workflow_dispatch:
+
 concurrency:
-  group: formal-verification-${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref || github.event.pull_request.number || github.ref_name }}
+  group: formal-verification-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   lean4-proofs:
-    name: Lean 4 Unbounded Proofs + Axiom Audit (47 Theorems)
+    name: Lean 4 Unbounded Proofs + Kernel AxiomAudit (65 Theorems)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -58,26 +93,28 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Elan / Lean 4 toolchain pinned by proofs/lean/lean-toolchain
+      - name: Install Elan / Lean 4.37.1 toolchain pinned by proofs/lean/lean-toolchain
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/elan"
           export ELAN_HOME="$RUNNER_TEMP/elan"
           curl -fsSL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --no-modify-path --default-toolchain none
           echo "$ELAN_HOME/bin" >> "$GITHUB_PATH"
           echo "ELAN_HOME=$ELAN_HOME" >> "$GITHUB_ENV"
 
-      - name: Build all Lean 4 proofs & verify zero sorry / zero custom axioms / zero native_decide
+      - name: Build all 65 Lean 4 proofs, run compiled Lean.collectAxioms AxiomAudit, & diff 568 oracle rows
         working-directory: proofs/lean
         run: |
+          set -euo pipefail
           lake build
-          ! grep -rnE '\b(sorry|axiom|native_decide|bv_decide)\b' A2aTrustKernel.lean EcosystemTrustKernel.lean
+          .lake/build/bin/axiom_audit
           .lake/build/bin/diff_check > "$RUNNER_TEMP/diff_oracle.csv"
           .lake/build/bin/ecosystem_diff_check > "$RUNNER_TEMP/ecosystem_diff_oracle.csv"
           diff -u diff_oracle.csv "$RUNNER_TEMP/diff_oracle.csv"
           diff -u ecosystem_diff_oracle.csv "$RUNNER_TEMP/ecosystem_diff_oracle.csv"
 
   kani-rust-mir:
-    name: Kani Rust MIR Model Checking (39 Harnesses) + Differential Oracles
+    name: Kani Rust MIR Model Checking (57 Harnesses) + Differential Oracles
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -87,16 +124,32 @@ jobs:
 
       - name: Install Kani 0.69.0
         run: |
+          set -euo pipefail
           cargo install --locked kani-verifier --version 0.69.0
           cargo kani setup
 
-      - name: Run all 17 A2A Trust Kernel Kani proofs
-        run: cargo kani -p ai-memory-a2a --jobs 4 --output-format=terse
-
-      - name: Run all 22 Ecosystem Trust Kernel Kani proofs (Pillars 2-9)
-        run: cargo kani -p ai-memory-mcp-core --jobs 4 --output-format=terse
-
-      - name: Verify Rust <-> Lean 4 differential oracles & 100% MCP tool-family bijection
+      - name: Enforce exact Kani harness count ratchet (17 A2A + 40 Core = 57)
         run: |
+          set -euo pipefail
+          a2a_count=$(grep -c '#\[kani::proof\]' crates/ai-memory-a2a/src/kani_proofs.rs)
+          core_count=$(grep -c '#\[kani::proof\]' crates/ai-memory-core/src/trust_kernel/kani_proofs.rs)
+          echo "Kani harness count: a2a=$a2a_count core=$core_count total=$((a2a_count + core_count))"
+          test "$a2a_count" -eq 17
+          test "$core_count" -eq 40
+
+      - name: Run all 17 A2A Trust Kernel Kani proofs (Pillar 1)
+        run: |
+          set -euo pipefail
+          cargo kani -p ai-memory-a2a
+
+      - name: Run all 40 Ecosystem Trust Kernel Kani proofs (Pillars 2-17)
+        run: |
+          set -euo pipefail
+          cargo kani -p ai-memory-mcp-core
+
+      - name: Verify 568 Rust <-> Lean 4 differential oracle rows & live MCP registry 8-family bijection
+        run: |
+          set -euo pipefail
           cargo test --locked -p ai-memory-a2a --lib
           cargo test --locked -p ai-memory-mcp-core --lib trust_kernel::
+          cargo test --locked -p ai-memory-mcp --lib trust_kernel_registry_bijection_10874

@@ -96,24 +96,30 @@ pub struct LineageWalkOutcome {
 /// IDENTICAL — the K3-parity discipline of G5b/G9.
 #[must_use]
 pub fn compute_lineage_check(outcomes: &[LineageWalkOutcome], require: bool) -> LineageCheck {
-    if outcomes.is_empty() {
-        return if require {
-            LineageCheck::Missing
-        } else {
-            LineageCheck::Unknown
-        };
-    }
-    // Forged (dirty) has precedence over Revoked (verdict-surface).
-    for o in outcomes {
-        if let Some(detail) = &o.failure {
-            return LineageCheck::Forged {
+    use ai_memory_core::trust_kernel::identity_spine::{
+        LineageVerdictKind, evaluate_lineage_precedence,
+    };
+    let first_forged = outcomes.iter().find(|o| o.failure.is_some());
+    let first_revoked = outcomes.iter().find(|o| o.revoked_from_seq.is_some());
+    match evaluate_lineage_precedence(
+        outcomes.is_empty(),
+        require,
+        first_forged.is_some(),
+        first_revoked.is_some(),
+    ) {
+        LineageVerdictKind::Missing => LineageCheck::Missing,
+        LineageVerdictKind::Unknown => LineageCheck::Unknown,
+        LineageVerdictKind::Forged => {
+            let o = first_forged.expect("forged verdict implies at least one forged walk");
+            let detail = o.failure.as_deref().unwrap_or("unknown");
+            LineageCheck::Forged {
                 detail: format!("agent '{}': {detail}", o.agent_id),
-            };
+            }
         }
-    }
-    for o in outcomes {
-        if let Some(from_seq) = o.revoked_from_seq {
-            return LineageCheck::Revoked {
+        LineageVerdictKind::Revoked => {
+            let o = first_revoked.expect("revoked verdict implies at least one revoked walk");
+            let from_seq = o.revoked_from_seq.unwrap_or(0);
+            LineageCheck::Revoked {
                 from_seq,
                 detail: format!(
                     "agent '{}': chain revoked — entries from witness sequence {from_seq} \
@@ -121,8 +127,8 @@ pub fn compute_lineage_check(outcomes: &[LineageWalkOutcome], require: bool) -> 
                     o.agent_id,
                     o.head_custody_class.as_str()
                 ),
-            };
+            }
         }
+        LineageVerdictKind::NotDetected => LineageCheck::NotDetected,
     }
-    LineageCheck::NotDetected
 }

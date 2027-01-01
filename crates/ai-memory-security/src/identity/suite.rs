@@ -64,6 +64,8 @@ pub const PUBKEY_B64_LEN_HYBRID_ED25519_MLDSA87: usize = 3499;
 /// Environment variable advertising the deployment's active signature suite
 /// (`ed25519`, `mldsa87`, `hybrid-ed25519-mldsa87`).
 pub const ACTIVE_SIGNATURE_SUITE_ENV: &str = "AI_MEMORY_SIGNATURE_SUITE";
+/// Canonical hybrid Ed25519 + ML-DSA-87 wire/CLI suite name.
+const SUITE_STR_HYBRID_PQC: &str = "hybrid-ed25519-mldsa87";
 
 /// The enrolled algorithm suite — the SOLE authority on the acceptable
 /// verify path for a key/epoch (spec §2.4).
@@ -101,7 +103,7 @@ impl SuiteId {
         match self {
             Self::Ed25519Sha256 => "ed25519",
             Self::MlDsa87 => "mldsa87",
-            Self::HybridEd25519MlDsa87 => "hybrid-ed25519-mldsa87",
+            Self::HybridEd25519MlDsa87 => SUITE_STR_HYBRID_PQC,
         }
     }
 
@@ -111,7 +113,7 @@ impl SuiteId {
         match name.trim().to_ascii_lowercase().as_str() {
             "ed25519" | "ed25519-sha256" => Some(Self::Ed25519Sha256),
             "mldsa87" | "ml-dsa-87" | "mldsa87-sha384" => Some(Self::MlDsa87),
-            "hybrid-ed25519-mldsa87" | "ed25519+mldsa87" => Some(Self::HybridEd25519MlDsa87),
+            SUITE_STR_HYBRID_PQC | "ed25519+mldsa87" => Some(Self::HybridEd25519MlDsa87),
             _ => None,
         }
     }
@@ -141,11 +143,11 @@ impl SuiteId {
     /// unknown-suite fail-closed signal.
     #[must_use]
     pub fn from_tag(tag: u64) -> Option<Self> {
-        match tag {
-            SUITE_ED25519_SHA256 => Some(Self::Ed25519Sha256),
-            SUITE_TAG_MLDSA87_SHA384 => Some(Self::MlDsa87),
-            SUITE_TAG_HYBRID_ED25519_MLDSA87_SHA384 => Some(Self::HybridEd25519MlDsa87),
-            _ => None,
+        use ai_memory_core::trust_kernel::pqc_suite::GlobalSuiteKind;
+        match GlobalSuiteKind::from_tag(tag)? {
+            GlobalSuiteKind::Ed25519Sha256 => Some(Self::Ed25519Sha256),
+            GlobalSuiteKind::MlDsa87 => Some(Self::MlDsa87),
+            GlobalSuiteKind::HybridEd25519MlDsa87 => Some(Self::HybridEd25519MlDsa87),
         }
     }
 

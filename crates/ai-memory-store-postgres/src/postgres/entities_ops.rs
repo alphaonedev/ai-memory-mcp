@@ -74,7 +74,10 @@ impl PostgresStore {
         // `X-A2A-Attestation` writes stamped `agent_attested` in `system_metadata`)
         // and ALWAYS stamp `metadata.attest_level` on inbox / A2A rows.
         let a2a_verified_attested = system_metadata.is_some_and(|stamp| {
-            stamp.get("a2a_attestation").and_then(|v| v.as_str()) == Some("attested")
+            stamp
+                .get(ai_memory_core::models::field_names::A2A_ATTESTATION)
+                .and_then(|v| v.as_str())
+                == Some("attested")
                 && stamp
                     .get(ai_memory_core::models::field_names::ATTEST_LEVEL)
                     .and_then(|v| v.as_str())

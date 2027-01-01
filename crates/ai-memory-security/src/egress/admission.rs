@@ -90,25 +90,38 @@ pub fn evaluate_inference_egress(
     class: EgressClass,
     base_url: &str,
 ) -> EgressDecision {
+    use ai_memory_core::trust_kernel::egress_and_screen::{
+        EgressPolicyMode, evaluate_egress_policy,
+    };
+    let is_plaintext_http = crate::transit_encryption::url_is_plaintext_http(base_url);
+    let is_loopback = target_is_loopback(base_url);
     match mode {
         InferenceEgressMode::Allow => {
-            // #3823 — the GA defect was this arm returning `Allow`
-            // UNCONDITIONALLY. Refuse a NON-LOOPBACK plaintext endpoint by
-            // scheme; loopback stays the pinned allowed-path control.
-            refuse_offhost_plaintext_inference_egress(class, base_url)
-                .unwrap_or(EgressDecision::Allow)
+            if evaluate_egress_policy(EgressPolicyMode::Allow, is_plaintext_http, is_loopback) {
+                EgressDecision::Allow
+            } else {
+                refuse_offhost_plaintext_inference_egress(class, base_url)
+                    .unwrap_or(EgressDecision::Allow)
+            }
         }
-        InferenceEgressMode::Deny => EgressDecision::Refuse {
-            class,
-            target: base_url.to_string(),
-            reason: format!(
-                "inference-plane egress refused: {ENV_INFERENCE_EGRESS}=deny (no memory \
-                 content may leave the host for {class})",
-                class = class.as_str()
-            ),
-        },
+        InferenceEgressMode::Deny => {
+            let _ = evaluate_egress_policy(EgressPolicyMode::Deny, is_plaintext_http, is_loopback);
+            EgressDecision::Refuse {
+                class,
+                target: base_url.to_string(),
+                reason: format!(
+                    "inference-plane egress refused: {ENV_INFERENCE_EGRESS}=deny (no memory \
+                     content may leave the host for {class})",
+                    class = class.as_str()
+                ),
+            }
+        }
         InferenceEgressMode::LoopbackOnly => {
-            if target_is_loopback(base_url) {
+            if evaluate_egress_policy(
+                EgressPolicyMode::LoopbackOnly,
+                is_plaintext_http,
+                is_loopback,
+            ) {
                 EgressDecision::Allow
             } else {
                 EgressDecision::Refuse {

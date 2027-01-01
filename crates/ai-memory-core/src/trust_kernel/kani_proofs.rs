@@ -3,7 +3,7 @@
 
 //! `#10874` / `#10882` — Kani Rust MIR Bounded Model-Checking Proof Harnesses
 //! for the Ecosystem 3–5% Pure Trust Kernel (`crates/ai-memory-core/src/trust_kernel`,
-//! Pillars 2–7, paired with Pillar 1 in `crates/ai-memory-a2a`).
+//! Pillars 2–17, paired with Pillar 1 in `crates/ai-memory-a2a`).
 //!
 //! Run with:
 //! `cargo kani -p ai-memory-mcp-core`
@@ -20,14 +20,43 @@ use crate::trust_kernel::audit_chain::{
     AUDIT_CHAIN_V2_DOMAIN, canonical_audit_frame_v1, canonical_audit_frame_v2,
     chain_hash_v2_enabled_policy, evaluate_audit_chain_step,
 };
+use crate::trust_kernel::authority_rbac::{
+    MtlsBindingModeKind, PubkeyBindOutcome, evaluate_pubkey_bind_admission,
+    resolve_mtls_binding_mode_bytes,
+};
 use crate::trust_kernel::boid_quorum::{
     BoidClaimDisposition, allow_unenrolled_peers_trimmed_bytes, decide_boid_claim,
     governance_fail_open_bytes, peer_enrollment_trimmed_bytes,
+};
+use crate::trust_kernel::crypto_spine_and_floors::{
+    EquivocationDecisionKind, ReAnchorStepOutcome, evaluate_equivocation_verdict,
+    evaluate_re_anchor_step, evaluate_subkey_validity_window, is_falsy_env_bytes,
+    is_truthy_env_bytes, plaintext_peers_hatch_safe_bytes, secret_screen_refuse_bytes,
+};
+use crate::trust_kernel::egress_and_screen::{
+    EgressPolicyMode, evaluate_egress_policy, should_drop_write_signature_after_screen,
+};
+use crate::trust_kernel::envelope_crypto::{
+    EnvelopeV3HeaderOutcome, EnvelopeVersionDispatch, V3_MIN_WIRE_BYTES, V3_MLKEM1024_CT_LEN,
+    V3_SUITE_MLKEM1024_AES256GCM, WIRE_VER_ERASED, WIRE_VER_LEGACY_AGENT, WIRE_VER_PER_RECORD,
+    WIRE_VER_PQC_V3, WIRE_VER_RESERVED_PQC, WIRE_VER_SCOPE_BOUND, bound_open_admitted,
+    classify_envelope_version, unbound_open_admitted, validate_envelope_v3_header,
+};
+use crate::trust_kernel::federation_authz::{
+    InboundTaintAction, PushSigOutcome, RemoteTransitionOutcome, TaintLifecycleKind,
+    evaluate_inbound_taint_transition, evaluate_push_sig_matrix, evaluate_remote_transition_authz,
 };
 use crate::trust_kernel::global_posture_and_tools::{
     GlobalConfigError, GlobalDeploymentConfig, PROFILE_MASK_ADMIN, PROFILE_MASK_CORE,
     PROFILE_MASK_FULL, PROFILE_MASK_GRAPH, PROFILE_MASK_POWER, evaluate_global_deployment,
     family_bit, normalize_profile_mask,
+};
+use crate::trust_kernel::governance_rules::{
+    AgentActionStepOutcome, GovCombinedOutcome, RuleMatcherStatusKind, RuleSeverityKind,
+    combine_governance_decisions, evaluate_agent_action_step,
+};
+use crate::trust_kernel::identity_spine::{
+    D11VerdictKind, LineageVerdictKind, evaluate_d11_cross_org_gate, evaluate_lineage_precedence,
 };
 use crate::trust_kernel::pqc_suite::{
     GlobalSuiteError, GlobalSuiteKind, TlsProfileKind, tls_profile_requirements,
@@ -36,6 +65,10 @@ use crate::trust_kernel::pqc_suite::{
 use crate::trust_kernel::quorum_and_cap::{
     BaseDecisionKind, CapGateTransition, MofNQuorumOutcome, attenuate_caveat_step,
     evaluate_capability_gate, evaluate_m_of_n_threshold, op_level_fits_ceiling,
+};
+use crate::trust_kernel::replay_and_backoff::{
+    compute_auth_backoff_secs, evaluate_has_other_in_flight, evaluate_nonce_leave,
+    evaluate_quota_admission,
 };
 use crate::trust_kernel::sovereign_export::{
     ExportChannelKind, ExportGateInput, ExportRefusalKind, evaluate_sovereign_export,
@@ -48,6 +81,36 @@ use crate::trust_kernel::visibility_iso::{
     VisScopeArm, classify_scope_bytes, evaluate_private_visible, evaluate_scope_agent_visibility,
     namespace_subtree_contains_bytes,
 };
+
+/// CBMC-friendly zero-`memcmp` exact byte-slice equality helper.
+const fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// CBMC-friendly zero-`memcmp` ASCII case-insensitive byte-slice equality helper.
+const fn eq_bytes_icase(a: &[u8], lit_lower: &[u8]) -> bool {
+    if a.len() != lit_lower.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i].to_ascii_lowercase() != lit_lower[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 fn any_verifier_kind() -> VerifierKind {
     match kani::any::<u8>() % 4 {
@@ -261,25 +324,27 @@ fn kani_b04_synchronous_floor_and_escape_hatch_parsers() {
         None => assert!(raw < 0 || raw > 3),
     }
 
-    // Symbolic escape-hatch byte slices (length 0..=5): empty NEVER arms fail-open
-    // or unenrolled peers, and ALWAYS keeps peer_enrollment ON.
+    // Symbolic escape-hatch byte slices (length 0..=5): exact token biconditionals
+    // (zero length-only shortcuts; kills `"0"` / `"fals"` / `"yes"` mutants).
     let buf: [u8; 5] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= 5);
     let slice = &buf[..len];
-    if len == 0 {
-        assert!(!governance_fail_open_bytes(slice));
-        assert!(!allow_unenrolled_peers_trimmed_bytes(slice));
-        assert!(peer_enrollment_trimmed_bytes(slice));
-    }
-    // Any token that arms governance_fail_open MUST be length 1 ("1") or 4 ("true" ci).
-    if governance_fail_open_bytes(slice) {
-        assert!(len == 1 || len == 4);
-    }
-    // Any token that disables peer_enrollment MUST be length 1, 2, 3, or 5.
-    if !peer_enrollment_trimmed_bytes(slice) {
-        assert!(len == 1 || len == 2 || len == 3 || len == 5);
-    }
+
+    let exp_gov_open = eq_bytes(slice, b"1") || eq_bytes_icase(slice, b"true");
+    assert_eq!(governance_fail_open_bytes(slice), exp_gov_open);
+
+    let exp_allow_un = eq_bytes(slice, b"1")
+        || eq_bytes_icase(slice, b"true")
+        || eq_bytes_icase(slice, b"yes")
+        || eq_bytes_icase(slice, b"on");
+    assert_eq!(allow_unenrolled_peers_trimmed_bytes(slice), exp_allow_un);
+
+    let exp_disable_enr = eq_bytes(slice, b"0")
+        || eq_bytes_icase(slice, b"false")
+        || eq_bytes_icase(slice, b"no")
+        || eq_bytes_icase(slice, b"off");
+    assert_eq!(peer_enrollment_trimmed_bytes(slice), !exp_disable_enr);
 }
 
 // =========================================================================
@@ -423,9 +488,11 @@ fn kani_p02_global_suite_monotonic_and_stored_i32_fail_closed() {
 
     let raw: i32 = kani::any();
     match GlobalSuiteKind::from_stored_i32(raw) {
-        Ok(s) => assert!(raw == 0 || raw == 3 || raw == 4 && s.tag() == raw as u64),
+        Ok(s) => {
+            assert!((raw == 0 || raw == 3 || raw == 4) && s.tag() == raw as u64);
+        }
         Err(GlobalSuiteError::UnknownTag { .. }) => assert!(raw != 0 && raw != 3 && raw != 4),
-        Err(GlobalSuiteError::TagMismatch { .. }) => panic!("unreachable"),
+        Err(GlobalSuiteError::TagMismatch { .. }) => unreachable!(),
     }
 }
 
@@ -562,21 +629,21 @@ fn kani_a01_audit_chain_v2_ratchet_irreversible() {
         matches_v1,
         seen_v2,
     );
-    // 1. Sequence safety: non-positive or gap ALWAYS fails.
-    if seq <= 0 || seq != expected_seq {
-        assert!(!out.seq_ok);
-    }
-    // 2. Wrong hash length ALWAYS fails.
+    // 1. Sequence safety: exact biconditional.
+    assert_eq!(out.seq_ok, seq > 0 && seq == expected_seq);
+    // 2. Exact link_ok & next_seen_v2_link biconditionals (kills genesis, tamper, and unlatched-ratchet mutants).
     if prev_hash_len != 32 {
         assert!(!out.link_ok);
-    }
-    // 3. Monotonic ratchet: once seen_v2 == true, NEVER reverts to false.
-    if seen_v2 {
+        assert_eq!(out.next_seen_v2_link, seen_v2);
+    } else if seq == 1 && lower == 0 {
+        assert_eq!(out.link_ok, prev_is_zero);
+        assert_eq!(out.next_seen_v2_link, seen_v2);
+    } else if matches_v2 {
+        assert!(out.link_ok);
         assert!(out.next_seen_v2_link);
-        // And v1-only link (not genesis, not matching v2) ALWAYS fails!
-        if !(seq == 1 && lower == 0) && !matches_v2 {
-            assert!(!out.link_ok);
-        }
+    } else {
+        assert_eq!(out.link_ok, !seen_v2 && matches_v1);
+        assert_eq!(out.next_seen_v2_link, seen_v2);
     }
 }
 
@@ -594,21 +661,35 @@ fn kani_a02_audit_v2_enabled_under_asi_hard_never_downgrades() {
     }
 }
 
-/// K-A3: Canonical audit framing: v1 vs v2 domain separation + length-prefixed
-/// boundary-shift collision immunity (`"a"+"bc"` vs `"ab"+"c"`).
+/// K-A3: Production 9-field canonical audit framing: v1 vs v2 domain separation
+/// + length-prefixed boundary-shift collision immunity (`"a"+"bc"` vs `"ab"+"c"`)
+/// + `None` vs `Some(&[])` cause-hash presence-tag separation.
 #[kani::proof]
 fn kani_a03_audit_canonical_v1_v2_domain_separation_and_lp_framing() {
     let p: u8 = kani::any();
-    let v1 = canonical_audit_frame_v1(b"a", b"bc", &[p]);
-    let v1_shift = canonical_audit_frame_v1(b"ab", b"c", &[p]);
-    // Byte 7 is low byte of big-endian u64 length of first field: 1 vs 2.
+    let seq: i64 = kani::any();
+    let v1 = canonical_audit_frame_v1(b"a", b"bc", b"e", &[p], b"", b"d", b"t", seq, None);
+    let v1_shift = canonical_audit_frame_v1(b"ab", b"c", b"e", &[p], b"", b"d", b"t", seq, None);
     assert_eq!(v1[7], 1);
     assert_eq!(v1_shift[7], 2);
     assert_ne!(v1[7], v1_shift[7]);
 
-    let v2 = canonical_audit_frame_v2(&[0u8; 4], b"a", b"bc", &[p]);
-    // v2 begins with ASCII `'a'` (`0x61`) of `AUDIT_CHAIN_V2_DOMAIN`, whereas v1
-    // begins with `0x00` (top byte of big-endian u64 length for any slice < 2^56).
+    let v1_some_empty =
+        canonical_audit_frame_v1(b"a", b"bc", b"e", &[p], b"", b"d", b"t", seq, Some(&[]));
+    assert_ne!(v1.len(), v1_some_empty.len());
+
+    let v2 = canonical_audit_frame_v2(
+        b"a",
+        b"bc",
+        b"e",
+        &[p],
+        b"",
+        b"d",
+        b"t",
+        seq,
+        None,
+        &[0u8; 4],
+    );
     assert_eq!(v2[0], AUDIT_CHAIN_V2_DOMAIN[0]);
     assert_eq!(v1[0], 0);
     assert_ne!(v1[0], v2[0]);
@@ -750,7 +831,7 @@ fn kani_g01_global_deployment_configs_local_sqlite_and_enterprise_pg_age_batman(
         assert!(ent.asi_hard_enforced);
         assert!(ent.boid_quorum_profile.is_hard_enforced());
         assert!(ent.boid_same_family_collapse_active);
-        assert!(ent.swarm_guard_armed);
+        assert!(ent.crypto_and_egress_fail_closed);
         assert!(ent.audit_chain_v2_enforced);
         assert!(ent.cnsa2_transport_enforced);
         assert!(ent.pqc_attestation_enforced);
@@ -835,22 +916,35 @@ fn kani_v01_visibility_scope_classifier_fails_closed_to_private() {
     kani::assume(len <= 10);
     let slice = &buf[..len];
 
-    match classify_scope_bytes(slice) {
-        VisScopeArm::Broad => assert!(len == 10 || len == 6),
-        VisScopeArm::Subtree(idx) => {
-            assert!(idx >= 1 && idx <= 3);
-            assert!(len == 3 || len == 4);
-        }
-        VisScopeArm::OwnerPrivate => {}
-    }
+    // Exact byte-content biconditional (kills arbitrary 6-byte/uppercase mutants).
+    let expected = if eq_bytes(
+        slice,
+        crate::trust_kernel::visibility_iso::SCOPE_BYTES_COLLECTIVE,
+    ) || eq_bytes(slice, b"shared")
+    {
+        VisScopeArm::Broad
+    } else if eq_bytes(slice, b"team") {
+        VisScopeArm::Subtree(1)
+    } else if eq_bytes(slice, b"unit") {
+        VisScopeArm::Subtree(2)
+    } else if eq_bytes(slice, b"org") {
+        VisScopeArm::Subtree(3)
+    } else {
+        VisScopeArm::OwnerPrivate
+    };
+    assert_eq!(classify_scope_bytes(slice), expected);
 
-    // Lattice meet laws (#8850): narrowest_scope is commutative, associative,
-    // idempotent, and always <= both operands in breadth_rank.
-    let a = any_vis_scope_arm();
+    // Lattice meet laws (#8850) across ALL arbitrary VisScopeArm values incl. out-of-range Subtree.
+    let raw_idx: u8 = kani::any();
+    let a = if kani::any() {
+        VisScopeArm::Subtree(raw_idx)
+    } else {
+        any_vis_scope_arm()
+    };
     let b = any_vis_scope_arm();
     let c = any_vis_scope_arm();
     assert_eq!(a.meet(b), b.meet(a));
-    assert_eq!(a.meet(a), a);
+    assert_eq!(a.meet(a), a.canonical());
     assert_eq!(a.meet(b).meet(c), a.meet(b.meet(c)));
     assert!(a.meet(b).breadth_rank() <= a.breadth_rank());
     assert!(a.meet(b).breadth_rank() <= b.breadth_rank());
@@ -858,7 +952,7 @@ fn kani_v01_visibility_scope_classifier_fails_closed_to_private() {
 
 /// K-V2 (#9356 + #3386): Blank caller NEVER sees any private row; `as_agent`
 /// NEVER unlocks another principal's `OwnerPrivate` row when `caller` is absent
-/// or fails `private_visible`.
+/// or fails `private_visible`, AND `Subtree`/`Broad` obey exact biconditionals.
 #[kani::proof]
 fn kani_v02_visibility_private_blank_caller_and_as_agent_isolation() {
     let blank: bool = kani::any();
@@ -876,30 +970,24 @@ fn kani_v02_visibility_private_blank_caller_and_as_agent_isolation() {
         has_target_key,
         recip_ok,
     );
-    if blank {
-        assert!(!priv_vis);
-    }
-    if !owner_ok && !target_ok && !(legacy_ns && !has_target_key && recip_ok) {
-        assert!(!priv_vis);
-    }
+    let expected_priv =
+        !blank && (owner_ok || target_ok || (legacy_ns && !has_target_key && recip_ok));
+    assert_eq!(priv_vis, expected_priv);
 
-    // #3386: as_agent cannot unlock OwnerPrivate!
     let arm = any_vis_scope_arm();
     let caller_present: bool = kani::any();
     let as_agent_sub: bool = kani::any();
     let vis = evaluate_scope_agent_visibility(arm, caller_present, priv_vis, as_agent_sub);
-    if matches!(arm, VisScopeArm::OwnerPrivate) {
-        if !caller_present || !priv_vis {
-            assert!(!vis);
-        }
+    match arm {
+        VisScopeArm::OwnerPrivate => assert_eq!(vis, caller_present && priv_vis),
+        VisScopeArm::Broad => assert!(vis),
+        VisScopeArm::Subtree(_) => assert_eq!(vis, as_agent_sub),
     }
 }
 
 /// K-V3 (#1921 / #3505): Exhaustive symbolic proof over ALL byte arrays
-/// (`prefix` len `0..=4`, `ns` len `0..=6`) that `namespace_subtree_contains_bytes`
-/// refuses empty prefix, requires exact equality OR an explicit `'/'` boundary
-/// immediately after `prefix`, and NEVER allows sibling prefix-swallowing
-/// (`"a/b"` never matches `"a/bc"`).
+/// (`prefix` len `0..=4`, `ns` len `0..=6`) verifying exact prefix-equality
+/// AND `'/'` boundary biconditional (kills prefix-ignoring & sibling-swallow mutants).
 #[kani::proof]
 #[kani::unwind(8)]
 fn kani_v03_visibility_subtree_slash_boundary_no_sibling_swallow() {
@@ -912,17 +1000,535 @@ fn kani_v03_visibility_subtree_slash_boundary_no_sibling_swallow() {
     let prefix = &pbuf[..plen];
     let ns = &nbuf[..nlen];
 
-    if namespace_subtree_contains_bytes(prefix, ns) {
-        assert!(plen >= 1);
-        assert!(nlen >= plen);
-        assert!(nlen == plen || ns[plen] == b'/');
+    let mut prefix_eq = plen >= 1 && nlen >= plen;
+    let mut i = 0;
+    while i < plen {
+        if i >= nlen || ns[i] != prefix[i] {
+            prefix_eq = false;
+        }
+        i += 1;
     }
+    let expected = prefix_eq && (nlen == plen || ns[plen] == b'/');
+    assert_eq!(namespace_subtree_contains_bytes(prefix, ns), expected);
 
-    // Explicit sibling anti-swallowing: for any non-'/' byte `c`, `"ab"` NEVER contains `"ab<c>"`.
     let c: u8 = kani::any();
-    if c != b'/' {
-        assert!(!namespace_subtree_contains_bytes(b"ab", &[b'a', b'b', c]));
+    assert_eq!(
+        namespace_subtree_contains_bytes(b"ab", &[b'a', b'b', c]),
+        c == b'/'
+    );
+}
+
+// =========================================================================
+// Pillar 10 — HTTP/MCP Caller Authority, Key-Bound Admin & mTLS Binding
+// =========================================================================
+
+/// K-R1 (#8494 / #8574): Key-bound admin ALWAYS admits; non-key-bound without
+/// opt-in refuses; unreadable or non-empty enrolled registry ALWAYS blocks header-trust.
+#[kani::proof]
+fn kani_r01_pubkey_bind_admin_admission_fail_closed() {
+    let key_bound: bool = kani::any();
+    let hdr_trust: bool = kani::any();
+    let reg_readable: bool = kani::any();
+    let reg_has_keys: bool = kani::any();
+
+    let out = evaluate_pubkey_bind_admission(key_bound, hdr_trust, reg_readable, reg_has_keys);
+    if key_bound {
+        assert_eq!(out, PubkeyBindOutcome::Admit);
+    } else if !hdr_trust {
+        assert_eq!(out, PubkeyBindOutcome::RefuseClaimedAdmin);
+    } else if !reg_readable {
+        assert_eq!(out, PubkeyBindOutcome::RefuseRegistryUnreadable);
+    } else if reg_has_keys {
+        assert_eq!(out, PubkeyBindOutcome::RefuseRegistryEnrolled);
     } else {
-        assert!(namespace_subtree_contains_bytes(b"ab", &[b'a', b'b', b'/']));
+        assert_eq!(out, PubkeyBindOutcome::Admit);
+    }
+}
+
+/// K-R2 (#3289): mTLS agent-binding mode resolver over ALL byte slices len `0..=7`:
+/// unset + `map_configured` defaults to `Enforce`; set accepts ONLY trimmed
+/// case-insensitive `"off"`/`"warn"`/`"enforce"`, failing closed on everything else.
+#[kani::proof]
+#[kani::unwind(9)]
+fn kani_r02_mtls_binding_mode_fail_closed() {
+    let map_cfg: bool = kani::any();
+    assert_eq!(
+        resolve_mtls_binding_mode_bytes(false, b"", map_cfg),
+        Some(if map_cfg {
+            MtlsBindingModeKind::Enforce
+        } else {
+            MtlsBindingModeKind::Off
+        })
+    );
+
+    let buf: [u8; 7] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 7);
+    let raw = &buf[..len];
+    let mut s = 0;
+    let mut e = len;
+    while s < e && raw[s].is_ascii_whitespace() {
+        s += 1;
+    }
+    while e > s && raw[e - 1].is_ascii_whitespace() {
+        e -= 1;
+    }
+    let trimmed = &raw[s..e];
+    let expected = if eq_bytes_icase(trimmed, b"off") {
+        Some(MtlsBindingModeKind::Off)
+    } else if eq_bytes_icase(trimmed, b"warn") {
+        Some(MtlsBindingModeKind::Warn)
+    } else if eq_bytes_icase(trimmed, b"enforce") {
+        Some(MtlsBindingModeKind::Enforce)
+    } else {
+        None
+    };
+    assert_eq!(
+        resolve_mtls_binding_mode_bytes(true, raw, map_cfg),
+        expected
+    );
+}
+
+// =========================================================================
+// Pillar 11 — At-Rest PQC Envelope v3 (0x06), AAD Binding & Crypto-Erase (0x04)
+// =========================================================================
+
+/// K-C1 (#1956 / #10521): Exhaustive byte proof across all 257 `Option<u8>`
+/// values: `0x04` erased NEVER admitted; `0x05`/`0x06` NEVER admitted unbound;
+/// `0x07`/unknown NEVER admitted.
+#[kani::proof]
+fn kani_c01_envelope_version_dispatch_and_crypto_erase_fail_closed() {
+    let has_byte: bool = kani::any();
+    let b: u8 = kani::any();
+    let opt = if has_byte { Some(b) } else { None };
+    let d = classify_envelope_version(opt);
+
+    match opt {
+        Some(WIRE_VER_LEGACY_AGENT) => {
+            assert_eq!(d, EnvelopeVersionDispatch::LegacyAgent);
+            assert!(unbound_open_admitted(d) && bound_open_admitted(d));
+        }
+        Some(WIRE_VER_PER_RECORD) => {
+            assert_eq!(d, EnvelopeVersionDispatch::PerRecord);
+            assert!(unbound_open_admitted(d) && bound_open_admitted(d));
+        }
+        Some(WIRE_VER_ERASED) => {
+            assert_eq!(d, EnvelopeVersionDispatch::Erased);
+            assert!(!unbound_open_admitted(d) && !bound_open_admitted(d));
+        }
+        Some(WIRE_VER_SCOPE_BOUND) => {
+            assert_eq!(d, EnvelopeVersionDispatch::ScopeBound);
+            assert!(!unbound_open_admitted(d) && bound_open_admitted(d));
+        }
+        Some(WIRE_VER_PQC_V3) => {
+            assert_eq!(d, EnvelopeVersionDispatch::PqcV3);
+            assert!(!unbound_open_admitted(d) && bound_open_admitted(d));
+        }
+        Some(WIRE_VER_RESERVED_PQC) => {
+            assert_eq!(d, EnvelopeVersionDispatch::ReservedPqc);
+            assert!(!unbound_open_admitted(d) && !bound_open_admitted(d));
+        }
+        _ => {
+            assert_eq!(d, EnvelopeVersionDispatch::Unknown);
+            assert!(!unbound_open_admitted(d) && !bound_open_admitted(d));
+        }
+    }
+}
+
+/// K-C2 (#10521): Envelope v3 header validation exact biconditional across ALL
+/// `(total_len, version, suite_id, kem_len)` tuples.
+#[kani::proof]
+fn kani_c02_envelope_v3_header_validation_exact() {
+    let total_len: usize = kani::any();
+    let version: u8 = kani::any();
+    let suite_id: u8 = kani::any();
+    let kem_len: u16 = kani::any();
+
+    let out = validate_envelope_v3_header(total_len, version, suite_id, kem_len);
+    let expected_valid = total_len >= V3_MIN_WIRE_BYTES
+        && version == WIRE_VER_PQC_V3
+        && suite_id == V3_SUITE_MLKEM1024_AES256GCM
+        && kem_len == V3_MLKEM1024_CT_LEN;
+    assert_eq!(out == EnvelopeV3HeaderOutcome::Valid, expected_valid);
+}
+
+// =========================================================================
+// Pillar 12 — Federation Inbound Taint, Push Signature Matrix & Transition Authz
+// =========================================================================
+
+/// K-F1 (#10646 / #10830): `Tombstoned` NEVER altered; `Quarantined` NEVER
+/// downgraded to `Contaminated`; `Normal` ALWAYS transitions to `Contaminated`.
+#[kani::proof]
+fn kani_f01_federation_inbound_taint_non_destructive() {
+    let cur = match kani::any::<u8>() % 4 {
+        0 => TaintLifecycleKind::Normal,
+        1 => TaintLifecycleKind::Contaminated,
+        2 => TaintLifecycleKind::Quarantined,
+        _ => TaintLifecycleKind::Tombstoned,
+    };
+    let has_marker: bool = kani::any();
+    let act = evaluate_inbound_taint_transition(cur, has_marker);
+    match cur {
+        TaintLifecycleKind::Tombstoned => assert_eq!(act, InboundTaintAction::NoOp),
+        TaintLifecycleKind::Quarantined => {
+            assert_ne!(act, InboundTaintAction::TransitionToContaminated);
+            assert_eq!(
+                act,
+                if has_marker {
+                    InboundTaintAction::NoOp
+                } else {
+                    InboundTaintAction::KeepQuarantinedStampMarker
+                }
+            );
+        }
+        TaintLifecycleKind::Contaminated => assert_eq!(
+            act,
+            if has_marker {
+                InboundTaintAction::NoOp
+            } else {
+                InboundTaintAction::TransitionToContaminated
+            }
+        ),
+        TaintLifecycleKind::Normal => {
+            assert_eq!(act, InboundTaintAction::TransitionToContaminated);
+        }
+    }
+}
+
+/// K-F2 (#922 / #10521): Exhaustive 4-cell federation push signature matrix.
+#[kani::proof]
+fn kani_f02_federation_push_sig_matrix_exact() {
+    let sig_present: bool = kani::any();
+    let key_enrolled: bool = kani::any();
+    let sig_valid: bool = kani::any();
+    let nonce_fresh: bool = kani::any();
+
+    let out = evaluate_push_sig_matrix(sig_present, key_enrolled, sig_valid, nonce_fresh);
+    assert_eq!(
+        out == PushSigOutcome::Verified,
+        sig_present && key_enrolled && sig_valid && nonce_fresh
+    );
+    if key_enrolled && !sig_present {
+        assert_eq!(out, PushSigOutcome::RefuseMissingSig);
+    }
+    if sig_present && !key_enrolled {
+        assert_eq!(out, PushSigOutcome::RefuseNoEnrolledKey);
+    }
+    if sig_present && key_enrolled && !sig_valid {
+        assert_eq!(out, PushSigOutcome::RefuseInvalidSig);
+    }
+    if sig_present && key_enrolled && sig_valid && !nonce_fresh {
+        assert_eq!(out, PushSigOutcome::RefuseReplay);
+    }
+}
+
+/// K-F3 (#10830): Remote transition authorization: lease conflict ALWAYS wins
+/// first; forged signature ALWAYS rejected even when `!require_sig`; `require_sig`
+/// NEVER accepts unverified.
+#[kani::proof]
+fn kani_f03_federation_remote_transition_authz_fail_closed() {
+    let lease_conflict: bool = kani::any();
+    let sig_present: bool = kani::any();
+    let key_enrolled: bool = kani::any();
+    let sig_valid: bool = kani::any();
+    let require_sig: bool = kani::any();
+
+    let out = evaluate_remote_transition_authz(
+        lease_conflict,
+        sig_present,
+        key_enrolled,
+        sig_valid,
+        require_sig,
+    );
+    if lease_conflict {
+        assert_eq!(out, RemoteTransitionOutcome::RejectLeaseConflict);
+    } else if sig_present && key_enrolled && !sig_valid {
+        assert_eq!(out, RemoteTransitionOutcome::RejectForged);
+    } else if require_sig {
+        assert_ne!(out, RemoteTransitionOutcome::AcceptUnverified);
+        assert_eq!(
+            out == RemoteTransitionOutcome::Accept,
+            sig_present && key_enrolled && sig_valid
+        );
+    }
+}
+
+// =========================================================================
+// Pillar 13 — Replay Nonce Settling, Auth Backoff & Quota Admission
+// =========================================================================
+
+/// K-N1: Replay nonce `leave` & `has_other_in_flight`: zero underflow on `0`,
+/// exact promotion iff `remaining == 0`.
+#[kani::proof]
+fn kani_n01_replay_nonce_leave_and_in_flight_exact() {
+    let cur: usize = kani::any();
+    let (rem, promote) = evaluate_nonce_leave(cur);
+    if cur == 0 {
+        assert_eq!(rem, 0);
+        assert!(promote);
+    } else {
+        assert_eq!(rem, cur - 1);
+        assert_eq!(promote, cur == 1);
+    }
+    let counted: bool = kani::any();
+    assert_eq!(
+        evaluate_has_other_in_flight(cur, counted),
+        cur > usize::from(counted)
+    );
+}
+
+/// K-N2: Overflow-free exponential auth backoff bounded in `1..=max_secs.max(1)`
+/// AND fail-closed per-(agent, ns) quota admission (rejects negative or overflow).
+#[kani::proof]
+fn kani_n02_auth_backoff_bounds_and_quota_overflow_fail_closed() {
+    let failures: u32 = kani::any();
+    let base: u64 = kani::any();
+    let max_dbl: u32 = kani::any();
+    let max_secs: u64 = kani::any();
+    let secs = compute_auth_backoff_secs(failures, base, max_dbl, max_secs);
+    let upper = if max_secs < 1 { 1 } else { max_secs };
+    assert!(secs >= 1 && secs <= upper);
+
+    let used: i64 = kani::any();
+    let delta: i64 = kani::any();
+    let limit: i64 = kani::any();
+    let ok = evaluate_quota_admission(used, delta, limit);
+    if used < 0 || delta < 0 || limit < 0 {
+        assert!(!ok);
+    } else if let Some(next) = used.checked_add(delta) {
+        assert_eq!(ok, next <= limit);
+    } else {
+        assert!(!ok);
+    }
+}
+
+// =========================================================================
+// Pillar 14 — Governance Deny-First + H8 & Agent-Action Inert-Matcher Fail-Closed
+// =========================================================================
+
+/// K-M1 (H8): Governance combiner enforces deny-first over Modify/Allow AND
+/// blocks namespace-laundering Modify escalations (`ns_changed && dest_rule_deny`).
+#[kani::proof]
+fn kani_m01_governance_deny_first_and_h8_anti_escalation() {
+    let mode_off: bool = kani::any();
+    let rule_deny: bool = kani::any();
+    let hook_deny: bool = kani::any();
+    let has_mod: bool = kani::any();
+    let ns_changed: bool = kani::any();
+    let dest_deny: bool = kani::any();
+
+    let out = combine_governance_decisions(
+        mode_off, rule_deny, hook_deny, has_mod, ns_changed, dest_deny,
+    );
+    if mode_off {
+        assert_eq!(out, GovCombinedOutcome::Allow);
+    } else if rule_deny || hook_deny {
+        assert_eq!(out, GovCombinedOutcome::Deny);
+    } else if has_mod && ns_changed && dest_deny {
+        assert_eq!(out, GovCombinedOutcome::Deny);
+    } else if has_mod {
+        assert_eq!(out, GovCombinedOutcome::Modify);
+    } else {
+        assert_eq!(out, GovCombinedOutcome::Allow);
+    }
+}
+
+/// K-M2 (#3031): Inert blocking agent-action rules (`Refuse` / `Escalate`)
+/// ALWAYS fail closed and NEVER degrade to `Continue` or `Warn`.
+#[kani::proof]
+fn kani_m02_agent_action_inert_matcher_blocking_fails_closed() {
+    let status = match kani::any::<u8>() % 3 {
+        0 => RuleMatcherStatusKind::Applies,
+        1 => RuleMatcherStatusKind::DoesNotApply,
+        _ => RuleMatcherStatusKind::Inert,
+    };
+    let sev = match kani::any::<u8>() % 4 {
+        0 => RuleSeverityKind::Refuse,
+        1 => RuleSeverityKind::Escalate,
+        2 => RuleSeverityKind::Warn,
+        _ => RuleSeverityKind::Log,
+    };
+    let out = evaluate_agent_action_step(status, sev);
+    if matches!(status, RuleMatcherStatusKind::Inert) {
+        match sev {
+            RuleSeverityKind::Refuse => assert_eq!(out, AgentActionStepOutcome::Refuse),
+            RuleSeverityKind::Escalate => assert_eq!(out, AgentActionStepOutcome::Escalate),
+            RuleSeverityKind::Warn | RuleSeverityKind::Log => {
+                assert_eq!(out, AgentActionStepOutcome::Continue);
+            }
+        }
+    } else if matches!(status, RuleMatcherStatusKind::DoesNotApply) {
+        assert_eq!(out, AgentActionStepOutcome::Continue);
+    }
+}
+
+// =========================================================================
+// Pillar 15 — Inference Egress SSRF / Plaintext Gate & Secret-Screen Sig Drop
+// =========================================================================
+
+/// K-X1 (#3823 / #2340): `Deny` refuses all; `LoopbackOnly` refuses non-loopback;
+/// `Allow` STILL refuses off-host plaintext HTTP; secret redaction drops write sig.
+#[kani::proof]
+fn kani_x01_egress_plaintext_ssrf_and_secret_screen_sig_drop() {
+    let mode = match kani::any::<u8>() % 3 {
+        0 => EgressPolicyMode::Allow,
+        1 => EgressPolicyMode::Deny,
+        _ => EgressPolicyMode::LoopbackOnly,
+    };
+    let is_http: bool = kani::any();
+    let is_loopback: bool = kani::any();
+    let ok = evaluate_egress_policy(mode, is_http, is_loopback);
+    match mode {
+        EgressPolicyMode::Deny => assert!(!ok),
+        EgressPolicyMode::LoopbackOnly => assert_eq!(ok, is_loopback),
+        EgressPolicyMode::Allow => assert_eq!(ok, !(is_http && !is_loopback)),
+    }
+    let redacted: bool = kani::any();
+    assert_eq!(should_drop_write_signature_after_screen(redacted), redacted);
+}
+
+// =========================================================================
+// Pillar 16 — Identity Lineage Precedence & D11 Cross-Org Dual-Operator Gate
+// =========================================================================
+
+/// K-I1 (#1949): `Forged` ALWAYS dominates `Revoked`; empty + `require` => `Missing`.
+#[kani::proof]
+fn kani_i01_identity_lineage_forged_dominates_revoked() {
+    let empty: bool = kani::any();
+    let require: bool = kani::any();
+    let forged: bool = kani::any();
+    let revoked: bool = kani::any();
+    let out = evaluate_lineage_precedence(empty, require, forged, revoked);
+    if empty {
+        assert_eq!(
+            out,
+            if require {
+                LineageVerdictKind::Missing
+            } else {
+                LineageVerdictKind::Unknown
+            }
+        );
+    } else if forged {
+        assert_eq!(out, LineageVerdictKind::Forged);
+    } else if revoked {
+        assert_eq!(out, LineageVerdictKind::Revoked);
+    } else {
+        assert_eq!(out, LineageVerdictKind::NotDetected);
+    }
+}
+
+/// K-I2 (`D11`): Cross-org agreement admits `Valid` iff non-expired, non-blank,
+/// distinct orgs, two DISTINCT enrolled operator keys, valid suite, and BOTH sigs valid.
+#[kani::proof]
+fn kani_i02_d11_cross_org_dual_distinct_operators_exact() {
+    let expired: bool = kani::any();
+    let blank: bool = kani::any();
+    let same_org: bool = kani::any();
+    let dup_key: bool = kani::any();
+    let op1_enr: bool = kani::any();
+    let op2_enr: bool = kani::any();
+    let suite_ok: bool = kani::any();
+    let sig1_ok: bool = kani::any();
+    let sig2_ok: bool = kani::any();
+
+    let out = evaluate_d11_cross_org_gate(
+        expired, blank, same_org, dup_key, op1_enr, op2_enr, suite_ok, sig1_ok, sig2_ok,
+    );
+    let expected_valid = !expired
+        && !blank
+        && !same_org
+        && !dup_key
+        && op1_enr
+        && op2_enr
+        && suite_ok
+        && sig1_ok
+        && sig2_ok;
+    assert_eq!(out == D11VerdictKind::Valid, expected_valid);
+}
+
+// =========================================================================
+// Pillar 17 — Identity Crypto Spine (Equivocation, SubkeyCert, Re-Anchor)
+//             & Live `asi-hard` Boot-Floor Byte Grammar
+// =========================================================================
+
+/// K-Z1 (`spec §5.2`): Byzantine equivocation safety — zero false accusations;
+/// `Equivocation` ONLY on valid sigs + full divergence + confirmed epoch;
+/// unresolvable epoch on sound divergence ALWAYS withholds to `Indeterminate`.
+#[kani::proof]
+fn kani_z01_equivocation_safety_no_false_accusation() {
+    let sigs_valid: bool = kani::any();
+    let subj_eq: bool = kani::any();
+    let epoch_eq: bool = kani::any();
+    let seq_eq: bool = kani::any();
+    let hash_ne: bool = kani::any();
+    let epoch_conf: bool = kani::any();
+
+    let out =
+        evaluate_equivocation_verdict(sigs_valid, subj_eq, epoch_eq, seq_eq, hash_ne, epoch_conf);
+    let sound_div = sigs_valid && subj_eq && epoch_eq && seq_eq && hash_ne;
+    assert_eq!(
+        out == EquivocationDecisionKind::Equivocation,
+        sound_div && epoch_conf
+    );
+    assert_eq!(
+        out == EquivocationDecisionKind::Indeterminate,
+        sound_div && !epoch_conf
+    );
+}
+
+/// K-Z2 (`spec §2.3`): Subkey validity window fails closed on unparseable bounds
+/// and on inverted windows (`not_before > not_after`) for ALL `i64` timestamps.
+#[kani::proof]
+fn kani_z02_subkey_validity_window_fail_closed_and_inverted_impossible() {
+    let all_parsed: bool = kani::any();
+    let now: i64 = kani::any();
+    let nb: i64 = kani::any();
+    let na: i64 = kani::any();
+
+    let ok = evaluate_subkey_validity_window(all_parsed, now, nb, na);
+    if !all_parsed || nb > na {
+        assert!(!ok);
+    }
+    assert_eq!(ok, all_parsed && now >= nb && now <= na);
+}
+
+/// K-Z3 (`spec §5.3`): PQ checkpoint re-anchor verifies suite binding FIRST
+/// and yields `Valid` iff suite, signature length, and crypto check all pass.
+#[kani::proof]
+fn kani_z03_re_anchor_suite_first_and_exact() {
+    let suite_ok: bool = kani::any();
+    let sig_len_ok: bool = kani::any();
+    let sig_valid: bool = kani::any();
+
+    let out = evaluate_re_anchor_step(suite_ok, sig_len_ok, sig_valid);
+    if !suite_ok {
+        assert_eq!(out, ReAnchorStepOutcome::SuiteError);
+    }
+    assert_eq!(
+        out == ReAnchorStepOutcome::Valid,
+        suite_ok && sig_len_ok && sig_valid
+    );
+}
+
+/// K-Z4 (`#3167`/`#3200`/`#2477`): House truthy & falsy env byte grammars are
+/// strictly disjoint for ALL symbolic byte slices up to 8 bytes; plaintext-peers
+/// hatch is exact negation of truthy; secret-screen floor admits ONLY `"refuse"`.
+#[kani::proof]
+#[kani::unwind(10)]
+fn kani_z04_asi_hard_floor_grammar_disjoint_over_arbitrary_bytes() {
+    let buf: [u8; 8] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 8);
+    let slice = &buf[..len];
+
+    let t = is_truthy_env_bytes(slice);
+    let f = is_falsy_env_bytes(slice);
+    // Strict disjointness: NO byte sequence can ever be both truthy and falsy.
+    assert!(!(t && f));
+    // Plaintext peers hatch safety is exact negation of truthy.
+    assert_eq!(plaintext_peers_hatch_safe_bytes(slice), !t);
+    // Secret-screen refuse cannot overlap with truthy or falsy tokens.
+    if secret_screen_refuse_bytes(slice) {
+        assert!(!t && !f);
     }
 }

@@ -217,20 +217,33 @@ impl RuleEngine {
                         rule.kind,
                         rule.id,
                     );
-                    match severity {
-                        Severity::Refuse => {
+                    let step =
+                        ai_memory_core::trust_kernel::governance_rules::evaluate_agent_action_step(
+                            ai_memory_core::trust_kernel::governance_rules::RuleMatcherStatusKind::Inert,
+                            match severity {
+                                Severity::Refuse => ai_memory_core::trust_kernel::governance_rules::RuleSeverityKind::Refuse,
+                                Severity::Escalate => ai_memory_core::trust_kernel::governance_rules::RuleSeverityKind::Escalate,
+                                Severity::Warn => ai_memory_core::trust_kernel::governance_rules::RuleSeverityKind::Warn,
+                                Severity::Log => ai_memory_core::trust_kernel::governance_rules::RuleSeverityKind::Log,
+                            },
+                        );
+                    match step {
+                        ai_memory_core::trust_kernel::governance_rules::AgentActionStepOutcome::Refuse => {
                             return Decision::Refuse {
                                 rule_id: rule.id.clone(),
                                 reason: inert_matcher_reason(&rule.reason, &rule.kind),
                             };
                         }
-                        Severity::Escalate => {
+                        ai_memory_core::trust_kernel::governance_rules::AgentActionStepOutcome::Escalate => {
                             return Decision::Escalate {
                                 rule_id: rule.id.clone(),
                                 reason: inert_matcher_reason(&rule.reason, &rule.kind),
                             };
                         }
-                        Severity::Warn | Severity::Log => continue,
+                        ai_memory_core::trust_kernel::governance_rules::AgentActionStepOutcome::Warn
+                        | ai_memory_core::trust_kernel::governance_rules::AgentActionStepOutcome::Continue => {
+                            continue;
+                        }
                     }
                 }
             }

@@ -13,10 +13,7 @@ use ai_memory_core::models::security_floor_flags::SynchronousLevel;
 /// `AI_MEMORY_NO_CONFIG` through the SAME grammar as every other
 /// `AI_MEMORY_*` boolean knob instead of a bare presence check.
 pub fn is_truthy(v: &str) -> bool {
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
+    ai_memory_core::trust_kernel::crypto_spine_and_floors::is_truthy_env_bytes(v.as_bytes())
 }
 
 /// A falsy env token (the negative half of the substrate-wide
@@ -28,10 +25,7 @@ pub fn is_truthy(v: &str) -> bool {
 /// dropped `no`/`off`, the falsy sibling of the narrow truthy grammar. Both
 /// arms now resolve through THIS module's one grammar.
 pub fn is_falsy(v: &str) -> bool {
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "0" | "false" | "no" | "off"
-    )
+    ai_memory_core::trust_kernel::crypto_spine_and_floors::is_falsy_env_bytes(v.as_bytes())
 }
 
 /// #3124 — `AI_MEMORY_UNSTAMPED_MUTATION` floor: whatever the LIVE resolver
@@ -47,7 +41,7 @@ pub(super) fn unstamped_mutation_meets_floor(v: &str) -> bool {
 
 /// `AI_MEMORY_SECRET_SCREEN_MODE` floor: only `refuse` clears it.
 pub(super) fn secret_screen_meets_floor(v: &str) -> bool {
-    v.trim().eq_ignore_ascii_case("refuse")
+    ai_memory_core::trust_kernel::crypto_spine_and_floors::secret_screen_refuse_bytes(v.as_bytes())
 }
 
 /// `AI_MEMORY_DB_SYNCHRONOUS` floor: `FULL` or the stronger `EXTRA`. Delegates
@@ -84,9 +78,8 @@ pub(super) fn schema_ahead_hatch_meets_floor(v: &str) -> bool {
 /// contract advertises — the exact defect #2448 fixed for
 /// `AI_MEMORY_FED_REQUIRE_SERVER_VERIFY`, one door over.
 pub(super) fn plaintext_peers_hatch_meets_floor(v: &str) -> bool {
-    !matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
+    ai_memory_core::trust_kernel::crypto_spine_and_floors::plaintext_peers_hatch_safe_bytes(
+        v.as_bytes(),
     )
 }
 

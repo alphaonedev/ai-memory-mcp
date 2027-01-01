@@ -29,38 +29,39 @@ pub use crate::store::sal_types::{
 /// team/unit/org subtree arms (still namespace-keyed by design).
 /// Fail-closed: a `None` caller matches NO private rows.
 pub fn is_visible(mem: &Memory, prefixes: &VisibilityPrefixes, caller: Option<&str>) -> bool {
-    // v0.7.0 multi-agent literal-sweep (scanner B finding F-B8.x):
-    // typed-enum exhaustive match via `MemoryScope` + `META_KEY_SCOPE`
-    // SSOT. Adding a new scope variant from here forward is a
-    // compile-time error in this match (was a silent `_ => false`
-    // fall-through pre-refactor — masked drift). Unknown-scope
-    // strings still degrade to `false` via the `from_str` → `None`
-    // arm, preserving pre-refactor semantics byte-for-byte.
-    use crate::models::namespace::MemoryScope;
+    use ai_memory_core::trust_kernel::visibility_iso::{
+        VisScopeArm, classify_scope_bytes, evaluate_scope_agent_visibility,
+    };
     let (p, t, u, o) = prefixes;
     if p.is_none() {
         return true;
     }
-    let Some(scope) = mem
+    let raw_scope = mem
         .metadata
         .get(crate::META_KEY_SCOPE)
-        .and_then(|v| v.as_str())
-        .map_or(Some(MemoryScope::default()), MemoryScope::from_str)
-    else {
-        return false;
+        .and_then(|v| v.as_str());
+    let arm = match raw_scope {
+        None => VisScopeArm::OwnerPrivate,
+        Some(s) => {
+            // Preserve pre-refactor HNSW fail-closed rejection on unknown
+            // non-`MemoryScope` tokens (only canonical `MemoryScope` strings
+            // are admitted by HNSW; legacy `"shared"` or typos fail closed).
+            if crate::models::namespace::MemoryScope::from_str(s).is_none() {
+                return false;
+            }
+            classify_scope_bytes(s.as_bytes())
+        }
     };
-    match scope {
-        MemoryScope::Collective => true,
-        // v0.8.0 #1720 A4 — owner-keyed: visible iff the caller owns
-        // the row or is its inbox target. Fail-closed when `caller` is
-        // `None` (no identity → no private rows).
-        MemoryScope::Private => caller.is_some_and(|c| {
-            crate::visibility::is_readable_on_query(mem, Some(c), Some(mem.namespace.as_str()))
-        }),
-        MemoryScope::Team => matches_subtree(&mem.namespace, t.as_deref()),
-        MemoryScope::Unit => matches_subtree(&mem.namespace, u.as_deref()),
-        MemoryScope::Org => matches_subtree(&mem.namespace, o.as_deref()),
-    }
+    let caller_private_ok = caller.is_some_and(|c| {
+        crate::visibility::is_readable_on_query(mem, Some(c), Some(mem.namespace.as_str()))
+    });
+    let subtree_ok = match arm {
+        VisScopeArm::Subtree(1) => matches_subtree(&mem.namespace, t.as_deref()),
+        VisScopeArm::Subtree(2) => matches_subtree(&mem.namespace, u.as_deref()),
+        VisScopeArm::Subtree(3) => matches_subtree(&mem.namespace, o.as_deref()),
+        _ => false,
+    };
+    evaluate_scope_agent_visibility(arm, caller.is_some(), caller_private_ok, subtree_ok)
 }
 
 pub(super) fn matches_subtree(namespace: &str, prefix: Option<&str>) -> bool {

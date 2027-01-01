@@ -660,13 +660,19 @@ pub fn consolidate_source_hidden(id: &str) -> InvalidTransition {
 }
 
 /// Compute the 4-tuple of visibility prefixes for an agent position.
+///
+/// Fail-closed (#10874 Round-1 3x3 audit, Voter 1C): when `as_agent` is
+/// `Some(ns)` with empty/slash-only/whitespace text, `namespace_ancestors`
+/// returns empty; we MUST still return `p = Some(String::new())` (NOT `None`)
+/// so `{private_ph} IS NULL` in SQL and `p.is_none()` in HNSW NEVER collapse
+/// into an unfiltered visibility bypass.
 #[must_use]
 pub fn compute_visibility_prefixes(as_agent: Option<&str>) -> VisibilityPrefixes {
     let Some(ns) = as_agent else {
         return (None, None, None, None);
     };
     let ancestors = crate::models::namespace_ancestors(ns);
-    let p = ancestors.first().cloned();
+    let p = Some(ancestors.first().cloned().unwrap_or_default());
     let t = ancestors.get(1).cloned();
     let u = ancestors.get(2).cloned();
     let o = ancestors.get(3).cloned();
@@ -692,9 +698,9 @@ pub fn visibility_clause(
             {private_ph} IS NULL \
             OR {ta}.scope_idx = 'collective' \
             OR ({ta}.scope_idx = 'private' AND {caller_ph} IS NOT NULL AND ({ta}.agent_id_idx = {caller_ph} OR {ta}.target_agent_id_idx = {caller_ph})) \
-            OR ({ta}.scope_idx = 'team' AND {team_ph} IS NOT NULL AND ({ta}.namespace = {team_ph} OR {ta}.namespace LIKE replace(replace({team_ph}, '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\')) \
-            OR ({ta}.scope_idx = 'unit' AND {unit_ph} IS NOT NULL AND ({ta}.namespace = {unit_ph} OR {ta}.namespace LIKE replace(replace({unit_ph}, '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\')) \
-            OR ({ta}.scope_idx = 'org'  AND {org_ph}  IS NOT NULL AND ({ta}.namespace = {org_ph}  OR {ta}.namespace LIKE replace(replace({org_ph}, '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\'))\
+            OR ({ta}.scope_idx = 'team' AND {team_ph} IS NOT NULL AND ({ta}.namespace = {team_ph} OR {ta}.namespace LIKE replace(replace(replace({team_ph}, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\')) \
+            OR ({ta}.scope_idx = 'unit' AND {unit_ph} IS NOT NULL AND ({ta}.namespace = {unit_ph} OR {ta}.namespace LIKE replace(replace(replace({unit_ph}, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\')) \
+            OR ({ta}.scope_idx = 'org'  AND {org_ph}  IS NOT NULL AND ({ta}.namespace = {org_ph}  OR {ta}.namespace LIKE replace(replace(replace({org_ph}, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\'))\
         )"
     )
 }

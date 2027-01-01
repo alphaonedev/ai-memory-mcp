@@ -1663,30 +1663,39 @@ fn compute_entry_weight(
     operator_endorsed: bool,
     _discount: f64,
 ) -> f64 {
-    if operator_endorsed {
-        if let Some(mf) = normalized_model_family
-            && !distinct_model_families
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(mf))
-        {
-            distinct_model_families.push(mf.clone());
-        }
-        FULL_CORROBORATION_WEIGHT
-    } else if let Some(mf) = normalized_model_family {
-        if distinct_model_families
+    use ai_memory_core::models::verifier_kind::{QuorumProfile, VerifierKind};
+    use ai_memory_core::trust_kernel::boid_quorum::{BoidClaimDisposition, decide_boid_claim};
+    let already_seen = normalized_model_family.is_some_and(|mf| {
+        distinct_model_families
             .iter()
             .any(|m| m.eq_ignore_ascii_case(mf))
-        {
-            // CV-B1 / M-13: same model family unconditionally collapses to 1.
-            0.0
-        } else {
-            distinct_model_families.push(mf.clone());
+    });
+    let kind = if operator_endorsed {
+        VerifierKind::Human
+    } else {
+        VerifierKind::DistinctModelFamily
+    };
+    let decision = decide_boid_claim(
+        kind,
+        QuorumProfile::HardEnforced,
+        false,
+        false,
+        normalized_model_family.is_some(),
+        already_seen,
+        true,
+    );
+    match decision {
+        BoidClaimDisposition::Accepted { .. } => {
+            if let Some(mf) = normalized_model_family
+                && !already_seen
+            {
+                distinct_model_families.push(mf.clone());
+            }
             FULL_CORROBORATION_WEIGHT
         }
-    } else {
-        // CV-B1 / M-13 & #10830 (`STD2-NHI-P0-1`): missing model_family earns
-        // weight 0.0 everywhere.
-        0.0
+        BoidClaimDisposition::CollapsedEcho
+        | BoidClaimDisposition::MissingFamilyZeroWeight
+        | BoidClaimDisposition::RejectedUnattested => 0.0,
     }
 }
 

@@ -395,7 +395,18 @@ impl PostgresStore {
             {
                 cursor_seq = seq;
                 total_events += 1;
-                if seq != expected_seq {
+                let step = ai_memory_core::trust_kernel::audit_chain::evaluate_audit_chain_step(
+                    seq,
+                    expected_seq,
+                    floor,
+                    prev_hash.len(),
+                    prev_hash.as_slice() == ZERO_HASH.as_slice(),
+                    prev_hash == expected_prev_v2,
+                    prev_hash == expected_prev_v1,
+                    seen_v2_link,
+                );
+                seen_v2_link = step.next_seen_v2_link;
+                if !step.seq_ok {
                     if seq > expected_seq {
                         sequence_gaps.push((expected_seq, seq - 1));
                     }
@@ -404,20 +415,10 @@ impl PostgresStore {
                         first_break_sequence = Some(seq);
                     }
                 }
-                let link_ok = if prev_hash.len() != 32 {
-                    false
-                } else if seq == 1 && floor == 0 {
-                    prev_hash.as_slice() == ZERO_HASH.as_slice()
-                } else if prev_hash == expected_prev_v2 {
-                    seen_v2_link = true;
-                    true
-                } else {
-                    !seen_v2_link && prev_hash == expected_prev_v1
-                };
-                if !link_ok && first_break_sequence.is_none() {
+                if !step.link_ok && first_break_sequence.is_none() {
                     chain_intact = false;
                     first_break_sequence = Some(seq);
-                } else if !link_ok {
+                } else if !step.link_ok {
                     chain_intact = false;
                 }
                 let ev = SignedEvent {

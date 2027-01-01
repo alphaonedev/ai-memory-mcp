@@ -670,7 +670,18 @@ impl<'a> RevisionChainWalker<'a> {
         if seq > self.head_sequence {
             self.head_sequence = seq;
         }
-        if seq != self.expected_seq {
+        let step = ai_memory_core::trust_kernel::audit_chain::evaluate_audit_chain_step(
+            seq,
+            self.expected_seq,
+            0,
+            row.prev_hash.len(),
+            row.prev_hash.as_slice() == ZERO_HASH.as_slice(),
+            row.prev_hash.as_slice() == self.prev_hash_v2.as_slice(),
+            row.prev_hash.as_slice() == self.prev_hash_v1.as_slice(),
+            self.seen_v2_link,
+        );
+        self.seen_v2_link = step.next_seen_v2_link;
+        if !step.seq_ok {
             if seq > self.expected_seq {
                 self.sequence_gaps.push((self.expected_seq, seq - 1));
             }
@@ -680,18 +691,7 @@ impl<'a> RevisionChainWalker<'a> {
             }
             self.expected_seq = seq;
         }
-
-        let link_ok = if row.prev_hash.len() != 32 {
-            false
-        } else if seq == 1 {
-            row.prev_hash.as_slice() == ZERO_HASH.as_slice()
-        } else if row.prev_hash.as_slice() == self.prev_hash_v2.as_slice() {
-            self.seen_v2_link = true;
-            true
-        } else {
-            !self.seen_v2_link && row.prev_hash.as_slice() == self.prev_hash_v1.as_slice()
-        };
-        if !link_ok {
+        if !step.link_ok {
             self.chain_intact = false;
             if self.first_break_sequence.is_none() {
                 self.first_break_sequence = Some(seq);

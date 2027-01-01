@@ -57,6 +57,20 @@ pub enum TransitionAuthz {
 ///    against the wire `signer_pubkey` would let a sender forge identity). A
 ///    present-but-invalid signature is `RejectForged` **unconditionally** (even
 ///    under permissive `require_sig == false`).
+fn map_remote_transition_outcome(
+    out: ai_memory_core::trust_kernel::federation_authz::RemoteTransitionOutcome,
+) -> TransitionAuthz {
+    use ai_memory_core::trust_kernel::federation_authz::RemoteTransitionOutcome;
+    match out {
+        RemoteTransitionOutcome::Accept => TransitionAuthz::Accept,
+        RemoteTransitionOutcome::AcceptUnverified => TransitionAuthz::AcceptUnverified,
+        RemoteTransitionOutcome::RejectLeaseConflict => TransitionAuthz::RejectLeaseConflict,
+        RemoteTransitionOutcome::RejectUnsigned => TransitionAuthz::RejectUnsigned,
+        RemoteTransitionOutcome::RejectNotEnrolled => TransitionAuthz::RejectNotEnrolled,
+        RemoteTransitionOutcome::RejectForged => TransitionAuthz::RejectForged,
+    }
+}
+
 #[must_use]
 pub fn authorize_remote_transition(
     signable: &SignableTransition<'_>,
@@ -65,30 +79,22 @@ pub fn authorize_remote_transition(
     local_lease_holder: Option<&str>,
     require_sig: bool,
 ) -> TransitionAuthz {
-    if let (Some(holder), Some(actor)) = (local_lease_holder, signable.claimed_by)
-        && holder != actor
-    {
-        return TransitionAuthz::RejectLeaseConflict;
-    }
-    if signature.is_empty() {
-        return if require_sig {
-            TransitionAuthz::RejectUnsigned
-        } else {
-            TransitionAuthz::AcceptUnverified
-        };
-    }
-    let Some(key) = enrolled_key else {
-        return if require_sig {
-            TransitionAuthz::RejectNotEnrolled
-        } else {
-            TransitionAuthz::AcceptUnverified
-        };
-    };
-    if verify_transition(signable, signature, key.as_bytes()) {
-        TransitionAuthz::Accept
-    } else {
-        TransitionAuthz::RejectForged
-    }
+    let lease_conflict = matches!(
+        (local_lease_holder, signable.claimed_by),
+        (Some(holder), Some(actor)) if holder != actor
+    );
+    let sig_valid = !lease_conflict
+        && !signature.is_empty()
+        && enrolled_key.is_some_and(|key| verify_transition(signable, signature, key.as_bytes()));
+    map_remote_transition_outcome(
+        ai_memory_core::trust_kernel::federation_authz::evaluate_remote_transition_authz(
+            lease_conflict,
+            !signature.is_empty(),
+            enrolled_key.is_some(),
+            sig_valid,
+            require_sig,
+        ),
+    )
 }
 
 /// NHI-P0-3 (#10830) — history-aware twin of [`authorize_remote_transition`]
@@ -101,33 +107,24 @@ pub fn authorize_remote_transition_any(
     local_lease_holder: Option<&str>,
     require_sig: bool,
 ) -> TransitionAuthz {
-    if let (Some(holder), Some(actor)) = (local_lease_holder, signable.claimed_by)
-        && holder != actor
-    {
-        return TransitionAuthz::RejectLeaseConflict;
-    }
-    if signature.is_empty() {
-        return if require_sig {
-            TransitionAuthz::RejectUnsigned
-        } else {
-            TransitionAuthz::AcceptUnverified
-        };
-    }
-    if enrolled_keys.is_empty() {
-        return if require_sig {
-            TransitionAuthz::RejectNotEnrolled
-        } else {
-            TransitionAuthz::AcceptUnverified
-        };
-    }
-    if enrolled_keys
-        .iter()
-        .any(|key| verify_transition(signable, signature, key.as_bytes()))
-    {
-        TransitionAuthz::Accept
-    } else {
-        TransitionAuthz::RejectForged
-    }
+    let lease_conflict = matches!(
+        (local_lease_holder, signable.claimed_by),
+        (Some(holder), Some(actor)) if holder != actor
+    );
+    let sig_valid = !lease_conflict
+        && !signature.is_empty()
+        && enrolled_keys
+            .iter()
+            .any(|key| verify_transition(signable, signature, key.as_bytes()));
+    map_remote_transition_outcome(
+        ai_memory_core::trust_kernel::federation_authz::evaluate_remote_transition_authz(
+            lease_conflict,
+            !signature.is_empty(),
+            !enrolled_keys.is_empty(),
+            sig_valid,
+            require_sig,
+        ),
+    )
 }
 
 /// FED-RQ-01 (#1936) — verdict for an inbound federated checkpoint RESOLUTION.

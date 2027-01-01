@@ -246,8 +246,10 @@ pub async fn a2a_stream_sse(
         }
         let fetched = page.events.len();
         for evt in &page.events {
-            cursor = cursor.max(evt.seq);
-            pending.push_back(delivery_sse_event(evt));
+            if let Some(next_seq) = crate::a2a::advance_sse_cursor(cursor, evt.seq) {
+                cursor = next_seq;
+                pending.push_back(delivery_sse_event(evt));
+            }
         }
         if fetched < A2A_DELIVERY_DEFAULT_LIMIT {
             break;

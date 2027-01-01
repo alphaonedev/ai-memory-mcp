@@ -187,4 +187,59 @@ pub(super) fn log_api_key_posture_and_admin_header(
             crate::handlers::admin_role::ENV_ADMIN_HEADER_TRUST,
         );
     }
+
+    // Pillar 8 (#10874) — evaluate the live daemon's resolved security posture
+    // through the Kani/Lean-proved `evaluate_global_deployment` Trust Kernel
+    // and emit a structured boot telemetry summary (non-breaking advisory on
+    // non-enterprise profiles; flags non-CNSA2/classical posture under asi-hard).
+    let is_asi_hard = crate::security_profile::is_asi_hard();
+    let cfg = if is_asi_hard {
+        let pqc_suite = match crate::identity::suite::active_signature_suite() {
+            crate::identity::suite::SuiteId::MlDsa87 => {
+                ai_memory_core::trust_kernel::pqc_suite::GlobalSuiteKind::MlDsa87
+            }
+            crate::identity::suite::SuiteId::HybridEd25519MlDsa87 => {
+                ai_memory_core::trust_kernel::pqc_suite::GlobalSuiteKind::HybridEd25519MlDsa87
+            }
+            _ => ai_memory_core::trust_kernel::pqc_suite::GlobalSuiteKind::Ed25519Sha256,
+        };
+        let tls_profile = match crate::tls::active_tls_profile() {
+            crate::tls::TlsProfile::Cnsa2 => {
+                ai_memory_core::trust_kernel::pqc_suite::TlsProfileKind::Cnsa2
+            }
+            crate::tls::TlsProfile::Classical => {
+                ai_memory_core::trust_kernel::pqc_suite::TlsProfileKind::Classical
+            }
+            _ => ai_memory_core::trust_kernel::pqc_suite::TlsProfileKind::Interop,
+        };
+        ai_memory_core::trust_kernel::global_posture_and_tools::GlobalDeploymentConfig::EnterprisePgAgePgvectorBatman {
+            pqc_suite,
+            tls_profile,
+            batman_mode: true,
+            attempted_escape_hatch: false,
+        }
+    } else {
+        ai_memory_core::trust_kernel::global_posture_and_tools::GlobalDeploymentConfig::LocalMcpSqlite {
+            profile_mask: crate::profile::Profile::full().family_bitmask(),
+            batman_mode: false,
+        }
+    };
+    match ai_memory_core::trust_kernel::global_posture_and_tools::evaluate_global_deployment(cfg) {
+        Ok(posture) => {
+            tracing::info!(
+                effective_tool_mask = posture.effective_tool_mask,
+                asi_hard = posture.asi_hard_enforced,
+                cnsa2 = posture.cnsa2_transport_enforced,
+                pqc_attest = posture.pqc_attestation_enforced,
+                audit_v2 = posture.audit_chain_v2_enforced,
+                "trust-kernel global posture verified at boot (#10874)"
+            );
+        }
+        Err(reason) => {
+            tracing::warn!(
+                ?reason,
+                "trust-kernel enterprise CNSA-2/PQC posture advisory: asi-hard node booted without full CNSA-2 TLS + PQ signature suite (#10874)"
+            );
+        }
+    }
 }

@@ -1,7 +1,7 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Exhaustive Rust <-> Lean 4 differential oracle for Pillars 2–8
+//! Exhaustive Rust <-> Lean 4 differential oracle for Pillars 2–17
 //! (`proofs/lean/ecosystem_diff_oracle.csv`) + 100% exhaustive MCP tool-family
 //! bijection test across EVERY registered MCP tool in `ai-memory`.
 
@@ -12,9 +12,34 @@ use crate::models::sovereign_class::ClassificationLevel;
 use crate::models::verifier_kind::{QuorumProfile, VerifierKind};
 use crate::profile::{ALWAYS_ON_TOOLS, Family, Profile};
 use crate::trust_kernel::audit_chain::{chain_hash_v2_enabled_policy, evaluate_audit_chain_step};
+use crate::trust_kernel::authority_rbac::{
+    MtlsBindingModeKind, PubkeyBindOutcome, evaluate_pubkey_bind_admission,
+    resolve_mtls_binding_mode_bytes,
+};
 use crate::trust_kernel::boid_quorum::{BoidClaimDisposition, decide_boid_claim};
+use crate::trust_kernel::crypto_spine_and_floors::{
+    EquivocationDecisionKind, ReAnchorStepOutcome, evaluate_equivocation_verdict,
+    evaluate_re_anchor_step, evaluate_subkey_validity_window, is_falsy_env_bytes,
+    is_truthy_env_bytes, plaintext_peers_hatch_safe_bytes, secret_screen_refuse_bytes,
+};
+use crate::trust_kernel::egress_and_screen::{EgressPolicyMode, evaluate_egress_policy};
+use crate::trust_kernel::envelope_crypto::{
+    EnvelopeV3HeaderOutcome, EnvelopeVersionDispatch, bound_open_admitted,
+    classify_envelope_version, unbound_open_admitted, validate_envelope_v3_header,
+};
+use crate::trust_kernel::federation_authz::{
+    InboundTaintAction, PushSigOutcome, RemoteTransitionOutcome, TaintLifecycleKind,
+    evaluate_inbound_taint_transition, evaluate_push_sig_matrix, evaluate_remote_transition_authz,
+};
 use crate::trust_kernel::global_posture_and_tools::{
     GlobalConfigError, GlobalDeploymentConfig, evaluate_global_deployment,
+};
+use crate::trust_kernel::governance_rules::{
+    AgentActionStepOutcome, GovCombinedOutcome, RuleMatcherStatusKind, RuleSeverityKind,
+    combine_governance_decisions, evaluate_agent_action_step,
+};
+use crate::trust_kernel::identity_spine::{
+    D11VerdictKind, LineageVerdictKind, evaluate_d11_cross_org_gate, evaluate_lineage_precedence,
 };
 use crate::trust_kernel::pqc_suite::{
     GlobalSuiteError, GlobalSuiteKind, TlsProfileKind, tls_profile_requirements,
@@ -23,6 +48,10 @@ use crate::trust_kernel::pqc_suite::{
 use crate::trust_kernel::quorum_and_cap::{
     BaseDecisionKind, CapGateTransition, MofNQuorumOutcome, evaluate_capability_gate,
     evaluate_m_of_n_threshold,
+};
+use crate::trust_kernel::replay_and_backoff::{
+    compute_auth_backoff_secs, evaluate_has_other_in_flight, evaluate_nonce_leave,
+    evaluate_quota_admission,
 };
 use crate::trust_kernel::sovereign_export::{
     ExportChannelKind, ExportGateInput, ExportRefusalKind, evaluate_sovereign_export,
@@ -196,13 +225,17 @@ fn rust_matches_lean4_ecosystem_differential_oracle_exhaustively_10874() {
             "TLS" => {
                 let r = tls_profile_requirements(parse_tls(cols[1]));
                 let got = format!(
-                    "{},{},{},{}",
+                    "{},{},{},{},{}",
                     r.tls13_only,
                     r.pq_kx_enabled,
                     r.forbids_classical_kx_fallback,
-                    r.requires_sha384_pins
+                    r.requires_sha384_pins,
+                    r.aes256_gcm_sha384_only
                 );
-                let exp = format!("{},{},{},{}", cols[2], cols[3], cols[4], cols[5]);
+                let exp = format!(
+                    "{},{},{},{},{}",
+                    cols[2], cols[3], cols[4], cols[5], cols[6]
+                );
                 assert_eq!(got, exp, "TLS mismatch on {line}");
             }
             "LATTICE" => {
@@ -324,16 +357,17 @@ fn rust_matches_lean4_ecosystem_differential_oracle_exhaustively_10874() {
                 })
                 .expect("local ok");
                 let got = format!(
-                    "{},{},{},{},{}",
+                    "{},{},{},{},{},{}",
                     p.effective_tool_mask,
                     p.boid_same_family_collapse_active,
+                    p.crypto_and_egress_fail_closed,
                     p.audit_chain_v2_enforced,
                     p.sovereign_fail_closed_active,
                     p.batman_active_defense
                 );
                 let exp = format!(
-                    "{},{},{},{},{}",
-                    cols[3], cols[4], cols[5], cols[6], cols[7]
+                    "{},{},{},{},{},{}",
+                    cols[3], cols[4], cols[5], cols[6], cols[7], cols[8]
                 );
                 assert_eq!(got, exp, "GLOBAL_LOCAL mismatch on {line}");
             }
@@ -351,7 +385,7 @@ fn rust_matches_lean4_ecosystem_differential_oracle_exhaustively_10874() {
                         p.effective_tool_mask,
                         p.asi_hard_enforced,
                         p.boid_quorum_profile.is_hard_enforced(),
-                        p.swarm_guard_armed,
+                        p.crypto_and_egress_fail_closed,
                         p.cnsa2_transport_enforced,
                         p.batman_active_defense
                     ),
@@ -403,13 +437,314 @@ fn rust_matches_lean4_ecosystem_differential_oracle_exhaustively_10874() {
                 let got = namespace_subtree_contains_bytes(cols[1].as_bytes(), cols[2].as_bytes());
                 assert_eq!(got.to_string(), cols[3], "VIS_SUB mismatch on {line}");
             }
+            "VIS_MEET" => {
+                let parse_arm = |t: &str| match t {
+                    "PRIV" => VisScopeArm::OwnerPrivate,
+                    "SUB0" => VisScopeArm::Subtree(0),
+                    "SUB1" => VisScopeArm::Subtree(1),
+                    "SUB2" => VisScopeArm::Subtree(2),
+                    "SUB3" => VisScopeArm::Subtree(3),
+                    "BROAD" => VisScopeArm::Broad,
+                    other => panic!("bad arm: {other}"),
+                };
+                let got = match parse_arm(cols[1]).meet(parse_arm(cols[2])) {
+                    VisScopeArm::OwnerPrivate => "PRIV".to_string(),
+                    VisScopeArm::Subtree(k) => format!("SUB{k}"),
+                    VisScopeArm::Broad => "BROAD".to_string(),
+                };
+                assert_eq!(got, cols[3], "VIS_MEET mismatch on {line}");
+            }
+            "PUBKEY_BIND" => {
+                let got = match evaluate_pubkey_bind_admission(
+                    cols[1] == "true",
+                    cols[2] == "true",
+                    cols[3] == "true",
+                    cols[4] == "true",
+                ) {
+                    PubkeyBindOutcome::Admit => "ADMIT",
+                    PubkeyBindOutcome::RefuseClaimedAdmin => "CLAIMED",
+                    PubkeyBindOutcome::RefuseRegistryEnrolled => "ENROLLED",
+                    PubkeyBindOutcome::RefuseRegistryUnreadable => "UNREADABLE",
+                };
+                assert_eq!(got, cols[5], "PUBKEY_BIND mismatch on {line}");
+            }
+            "MTLS_MODE" => {
+                let got = match resolve_mtls_binding_mode_bytes(
+                    cols[1] == "true",
+                    cols[2].as_bytes(),
+                    cols[3] == "true",
+                ) {
+                    Some(MtlsBindingModeKind::Off) => "OFF",
+                    Some(MtlsBindingModeKind::Warn) => "WARN",
+                    Some(MtlsBindingModeKind::Enforce) => "ENFORCE",
+                    None => "ERR",
+                };
+                assert_eq!(got, cols[4], "MTLS_MODE mismatch on {line}");
+            }
+            "ENV_VER" => {
+                let ob = if cols[1] == "NONE" {
+                    None
+                } else {
+                    Some(u8::from_str_radix(cols[1], 16).expect("hex byte"))
+                };
+                let d = classify_envelope_version(ob);
+                let d_str = match d {
+                    EnvelopeVersionDispatch::LegacyAgent => "LEG",
+                    EnvelopeVersionDispatch::PerRecord => "REC",
+                    EnvelopeVersionDispatch::Erased => "ERASED",
+                    EnvelopeVersionDispatch::ScopeBound => "SCOPE",
+                    EnvelopeVersionDispatch::PqcV3 => "V3",
+                    EnvelopeVersionDispatch::ReservedPqc => "RES",
+                    EnvelopeVersionDispatch::Unknown => "UNK",
+                };
+                let got = format!(
+                    "{},{},{}",
+                    d_str,
+                    unbound_open_admitted(d),
+                    bound_open_admitted(d)
+                );
+                let exp = format!("{},{},{}", cols[2], cols[3], cols[4]);
+                assert_eq!(got, exp, "ENV_VER mismatch on {line}");
+            }
+            "ENV_V3_HDR" => {
+                let got = match validate_envelope_v3_header(
+                    cols[1].parse().expect("tl"),
+                    cols[2].parse().expect("v"),
+                    cols[3].parse().expect("sid"),
+                    cols[4].parse().expect("kl"),
+                ) {
+                    EnvelopeV3HeaderOutcome::Valid => "VALID",
+                    EnvelopeV3HeaderOutcome::TooShortPrefix => "SHORT",
+                    EnvelopeV3HeaderOutcome::WrongVersion => "VER",
+                    EnvelopeV3HeaderOutcome::UnsupportedSuite => "SUITE",
+                    EnvelopeV3HeaderOutcome::InvalidKemLen => "KEM",
+                    EnvelopeV3HeaderOutcome::TruncatedBody => "TRUNC",
+                };
+                assert_eq!(got, cols[5], "ENV_V3_HDR mismatch on {line}");
+            }
+            "INBOUND_TAINT" => {
+                let lc = match cols[1] {
+                    "NORM" => TaintLifecycleKind::Normal,
+                    "CONT" => TaintLifecycleKind::Contaminated,
+                    "QUAR" => TaintLifecycleKind::Quarantined,
+                    "TOMB" => TaintLifecycleKind::Tombstoned,
+                    other => panic!("bad lc: {other}"),
+                };
+                let got = match evaluate_inbound_taint_transition(lc, cols[2] == "true") {
+                    InboundTaintAction::NoOp => "NOOP",
+                    InboundTaintAction::KeepQuarantinedStampMarker => "KEEP_QUAR",
+                    InboundTaintAction::TransitionToContaminated => "TO_CONT",
+                };
+                assert_eq!(got, cols[3], "INBOUND_TAINT mismatch on {line}");
+            }
+            "PUSH_SIG" => {
+                let got = match evaluate_push_sig_matrix(
+                    cols[1] == "true",
+                    cols[2] == "true",
+                    cols[3] == "true",
+                    cols[4] == "true",
+                ) {
+                    PushSigOutcome::Verified => "VERIFIED",
+                    PushSigOutcome::RefuseInvalidSig => "BAD_SIG",
+                    PushSigOutcome::RefuseReplay => "REPLAY",
+                    PushSigOutcome::RefuseNoEnrolledKey => "NO_KEY",
+                    PushSigOutcome::RefuseMissingSig => "NO_SIG",
+                    PushSigOutcome::DegradedAllowUnenrolled => "DEGRADED",
+                };
+                assert_eq!(got, cols[5], "PUSH_SIG mismatch on {line}");
+            }
+            "REMOTE_TRANS" => {
+                let got = match evaluate_remote_transition_authz(
+                    cols[1] == "true",
+                    cols[2] == "true",
+                    cols[3] == "true",
+                    cols[4] == "true",
+                    cols[5] == "true",
+                ) {
+                    RemoteTransitionOutcome::Accept => "ACC",
+                    RemoteTransitionOutcome::AcceptUnverified => "ACC_UNV",
+                    RemoteTransitionOutcome::RejectLeaseConflict => "LEASE",
+                    RemoteTransitionOutcome::RejectUnsigned => "UNSIG",
+                    RemoteTransitionOutcome::RejectNotEnrolled => "NOT_ENR",
+                    RemoteTransitionOutcome::RejectForged => "FORGED",
+                };
+                assert_eq!(got, cols[6], "REMOTE_TRANS mismatch on {line}");
+            }
+            "NONCE_LEAVE" => {
+                let cur: usize = cols[1].parse().expect("cur");
+                let (rem, pr) = evaluate_nonce_leave(cur);
+                let got = format!(
+                    "{},{},{},{}",
+                    rem,
+                    pr,
+                    evaluate_has_other_in_flight(cur, true),
+                    evaluate_has_other_in_flight(cur, false)
+                );
+                let exp = format!("{},{},{},{}", cols[2], cols[3], cols[4], cols[5]);
+                assert_eq!(got, exp, "NONCE_LEAVE mismatch on {line}");
+            }
+            "AUTH_BACKOFF" => {
+                let got = compute_auth_backoff_secs(
+                    cols[1].parse().expect("f"),
+                    cols[2].parse().expect("b"),
+                    cols[3].parse().expect("md"),
+                    cols[4].parse().expect("ms"),
+                );
+                assert_eq!(got.to_string(), cols[5], "AUTH_BACKOFF mismatch on {line}");
+            }
+            "QUOTA_ADM" => {
+                let got = evaluate_quota_admission(
+                    cols[1].parse().expect("u"),
+                    cols[2].parse().expect("d"),
+                    cols[3].parse().expect("l"),
+                );
+                assert_eq!(got.to_string(), cols[4], "QUOTA_ADM mismatch on {line}");
+            }
+            "GOV_COMBINE" => {
+                let got = match combine_governance_decisions(
+                    cols[1] == "true",
+                    cols[2] == "true",
+                    cols[3] == "true",
+                    cols[4] == "true",
+                    cols[5] == "true",
+                    cols[6] == "true",
+                ) {
+                    GovCombinedOutcome::Allow => "ALLOW",
+                    GovCombinedOutcome::Modify => "MODIFY",
+                    GovCombinedOutcome::Deny => "DENY",
+                };
+                assert_eq!(got, cols[7], "GOV_COMBINE mismatch on {line}");
+            }
+            "ACTION_STEP" => {
+                let st = match cols[1] {
+                    "APP" => RuleMatcherStatusKind::Applies,
+                    "NO" => RuleMatcherStatusKind::DoesNotApply,
+                    "INERT" => RuleMatcherStatusKind::Inert,
+                    other => panic!("bad st: {other}"),
+                };
+                let sv = match cols[2] {
+                    "REF" => RuleSeverityKind::Refuse,
+                    "ESC" => RuleSeverityKind::Escalate,
+                    "WARN" => RuleSeverityKind::Warn,
+                    "LOG" => RuleSeverityKind::Log,
+                    other => panic!("bad sv: {other}"),
+                };
+                let got = match evaluate_agent_action_step(st, sv) {
+                    AgentActionStepOutcome::Refuse => "REF",
+                    AgentActionStepOutcome::Escalate => "ESC",
+                    AgentActionStepOutcome::Warn => "WARN",
+                    AgentActionStepOutcome::Continue => "CONT",
+                };
+                assert_eq!(got, cols[3], "ACTION_STEP mismatch on {line}");
+            }
+            "EGRESS_POL" => {
+                let m = match cols[1] {
+                    "ALLOW" => EgressPolicyMode::Allow,
+                    "DENY" => EgressPolicyMode::Deny,
+                    "LOOP" => EgressPolicyMode::LoopbackOnly,
+                    other => panic!("bad mode: {other}"),
+                };
+                let got = evaluate_egress_policy(m, cols[2] == "true", cols[3] == "true");
+                assert_eq!(got.to_string(), cols[4], "EGRESS_POL mismatch on {line}");
+            }
+            "LINEAGE" => {
+                let got = match evaluate_lineage_precedence(
+                    cols[1] == "true",
+                    cols[2] == "true",
+                    cols[3] == "true",
+                    cols[4] == "true",
+                ) {
+                    LineageVerdictKind::Unknown => "UNK",
+                    LineageVerdictKind::Missing => "MISS",
+                    LineageVerdictKind::Forged => "FORGED",
+                    LineageVerdictKind::Revoked => "REV",
+                    LineageVerdictKind::NotDetected => "OK",
+                };
+                assert_eq!(got, cols[5], "LINEAGE mismatch on {line}");
+            }
+            "D11_GATE" => {
+                let got = match evaluate_d11_cross_org_gate(
+                    cols[1] == "true",
+                    cols[2] == "true",
+                    cols[3] == "true",
+                    cols[4] == "true",
+                    cols[5] == "true",
+                    cols[6] == "true",
+                    cols[7] == "true",
+                    cols[8] == "true",
+                    cols[9] == "true",
+                ) {
+                    D11VerdictKind::Valid => "VALID",
+                    D11VerdictKind::Expired => "EXP",
+                    D11VerdictKind::InvalidField => "BLANK",
+                    D11VerdictKind::SelfOrg => "SELF",
+                    D11VerdictKind::DuplicateOperatorKey => "DUP",
+                    D11VerdictKind::OperatorNotEnrolled => "UNENR",
+                    D11VerdictKind::SuiteMismatch => "SUITE",
+                    D11VerdictKind::SignatureInvalid => "SIG",
+                };
+                assert_eq!(got, cols[10], "D11_GATE mismatch on {line}");
+            }
+            "EQUIV" => {
+                let got = match evaluate_equivocation_verdict(
+                    cols[1] == "true",
+                    cols[2] == "true",
+                    cols[3] == "true",
+                    cols[4] == "true",
+                    cols[5] == "true",
+                    cols[6] == "true",
+                ) {
+                    EquivocationDecisionKind::Equivocation => "EQUIV",
+                    EquivocationDecisionKind::Indeterminate => "INDET",
+                    EquivocationDecisionKind::SignatureInvalid => "SIG",
+                    EquivocationDecisionKind::SubjectMismatch => "SUBJ",
+                    EquivocationDecisionKind::EpochMismatch => "EPOCH",
+                    EquivocationDecisionKind::SequenceMismatch => "SEQ",
+                    EquivocationDecisionKind::SameHash => "SAME",
+                };
+                assert_eq!(got, cols[7], "EQUIV mismatch on {line}");
+            }
+            "SUBKEY_WIN" => {
+                let got = evaluate_subkey_validity_window(
+                    cols[1] == "true",
+                    cols[2].parse().expect("now"),
+                    cols[3].parse().expect("nb"),
+                    cols[4].parse().expect("na"),
+                );
+                assert_eq!(got.to_string(), cols[5], "SUBKEY_WIN mismatch on {line}");
+            }
+            "REANCHOR" => {
+                let got = match evaluate_re_anchor_step(
+                    cols[1] == "true",
+                    cols[2] == "true",
+                    cols[3] == "true",
+                ) {
+                    ReAnchorStepOutcome::Valid => "VALID",
+                    ReAnchorStepOutcome::SuiteError => "SUITE",
+                    ReAnchorStepOutcome::MalformedSignature => "MALF",
+                    ReAnchorStepOutcome::SignatureInvalid => "SIG",
+                };
+                assert_eq!(got, cols[4], "REANCHOR mismatch on {line}");
+            }
+            "FLOOR_GRAM" => {
+                let raw = cols[1].as_bytes();
+                let got = format!(
+                    "{},{},{},{}",
+                    is_truthy_env_bytes(raw),
+                    is_falsy_env_bytes(raw),
+                    secret_screen_refuse_bytes(raw),
+                    plaintext_peers_hatch_safe_bytes(raw),
+                );
+                let exp = format!("{},{},{},{}", cols[2], cols[3], cols[4], cols[5]);
+                assert_eq!(got, exp, "FLOOR_GRAM mismatch on {line}");
+            }
             other => panic!("unexpected ecosystem oracle row kind: {other}"),
         }
         checked += 1;
     }
     assert_eq!(
-        checked, 210,
-        "all 210 exhaustive Lean 4 ecosystem oracle rows across Pillars 2-9 must be verified"
+        checked, 399,
+        "all 399 exhaustive Lean 4 ecosystem oracle rows across Pillars 2-17 must be verified"
     );
 }
 

@@ -555,3 +555,41 @@ pub(super) fn handle_request(
         ),
     }
 }
+
+#[cfg(test)]
+mod trust_kernel_registry_bijection_10874 {
+    use ai_memory_core::profile::{ALWAYS_ON_TOOLS, Family, Profile};
+    use ai_memory_core::trust_kernel::global_posture_and_tools::PROFILE_MASK_FULL;
+
+    use super::tool_definitions_for_profile;
+
+    #[test]
+    fn live_mcp_registry_full_profile_bijects_with_trust_kernel_8_families() {
+        let full = Profile::full();
+        assert_eq!(full.family_bitmask(), PROFILE_MASK_FULL);
+        let live_defs = tool_definitions_for_profile(&full);
+        let tools = live_defs["tools"]
+            .as_array()
+            .expect("tool_definitions_for_profile must return a JSON object with a tools array");
+        assert!(
+            !tools.is_empty(),
+            "live MCP registry must expose tools under Profile::full()"
+        );
+        for def in tools {
+            let name = def["name"]
+                .as_str()
+                .expect("every live MCP tool definition must carry a string name");
+            let in_always_on = ALWAYS_ON_TOOLS.contains(&name);
+            let in_family = Family::for_tool(name).is_some();
+            assert!(
+                in_always_on || in_family,
+                "live MCP tool {name:?} missing from Trust Kernel 8-family partition"
+            );
+        }
+        assert_eq!(
+            tools.len(),
+            full.expected_tool_count(),
+            "live MCP registry tool count must match Profile::full().expected_tool_count()"
+        );
+    }
+}

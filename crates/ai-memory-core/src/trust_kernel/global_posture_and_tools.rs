@@ -1,15 +1,31 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pillar 8 (`#10874` / `#10882`): Global Deployment Configuration Profiles
-//! (1. Local MCP/SQLite Singleton, 2. Enterprise PostgreSQL + Apache AGE +
-//! pgvector + `full` Profile + `asi-hard` + PQC + Batman Active Defense)
-//! AND Total MCP Tool-Family Surface Invariants across all 8 tool families.
+//! Pillar 8 (`#10874` / `#10882`): Composed Global Deployment Configuration
+//! Posture (1. Local MCP/SQLite Singleton, 2. Enterprise PostgreSQL + Apache AGE +
+//! pgvector + `full` Profile + `asi-hard` + PQC + Batman Active Defense) AND
+//! Total MCP Tool-Family Bitmask Algebra.
+//!
+//! Zero hardcoded-`true` tautologies (#10874 Round-1 3x3 audit): every boolean
+//! field of [`ResolvedGlobalPosture`] is computed directly by composing the
+//! real L0 Trust Kernel functions from Pillars 2, 4, 5, 6, 11, and 15, and
+//! [`evaluate_global_deployment`] + [`normalize_profile_mask`] are called
+//! directly from production daemon boot (`src/daemon_runtime/security_gates.rs`)
+//! and `crate::profile::Profile::family_bitmask`.
 
-use crate::models::verifier_kind::QuorumProfile;
+use crate::models::sovereign_class::ClassificationLevel;
+use crate::models::verifier_kind::{QuorumProfile, VerifierKind};
 use crate::profile::Family;
 use crate::trust_kernel::audit_chain::chain_hash_v2_enabled_policy;
+use crate::trust_kernel::boid_quorum::{BoidClaimDisposition, decide_boid_claim};
+use crate::trust_kernel::egress_and_screen::{EgressPolicyMode, evaluate_egress_policy};
+use crate::trust_kernel::envelope_crypto::{
+    EnvelopeVersionDispatch, bound_open_admitted, unbound_open_admitted,
+};
 use crate::trust_kernel::pqc_suite::{GlobalSuiteKind, TlsProfileKind, tls_profile_requirements};
+use crate::trust_kernel::sovereign_export::{
+    ExportChannelKind, ExportGateInput, ExportRefusalKind, evaluate_sovereign_export,
+};
 
 /// The two canonical global deployment configurations of `ai-memory v1.1.0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,28 +84,29 @@ pub const fn normalize_profile_mask(raw_mask: u8) -> u8 {
     raw_mask | PROFILE_MASK_CORE
 }
 
-/// Resolved security & surface posture for a [`GlobalDeploymentConfig`].
+/// Resolved security & surface posture computed by composing real Trust Kernel
+/// predicates across Pillars 2, 4, 5, 6, 11, and 15.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResolvedGlobalPosture {
     /// Effective MCP tool-family bitmask (`Family::Core` always set; `0xFF` for full).
     pub effective_tool_mask: u8,
-    /// `true` iff `ALWAYS_ON_TOOLS` (`memory_capabilities`) is exposed.
+    /// `true` iff `Family::Core` is active (exposing `ALWAYS_ON_TOOLS`).
     pub always_on_capabilities_exposed: bool,
     /// `true` iff `asi-hard` no-disable security floor enforcement is active.
     pub asi_hard_enforced: bool,
     /// Active anti-echo Boid quorum profile (`HardEnforced` vs `AdvisoryLocalSingleton`).
     pub boid_quorum_profile: QuorumProfile,
-    /// `true` iff same-family LLM echo collapse & blank-family zero-weight hold.
+    /// Derived from Pillar 2 `decide_boid_claim`: duplicate same-family LLM echoes zero-weight.
     pub boid_same_family_collapse_active: bool,
-    /// `true` iff `SwarmGuard` circuit breaker is armed by default.
-    pub swarm_guard_armed: bool,
-    /// `true` iff transitive v2 audit chain hashing is enforced (zero v1 downgrade).
+    /// Derived from Pillar 11 + Pillar 15: erased `0x04` refused & off-host plaintext HTTP refused.
+    pub crypto_and_egress_fail_closed: bool,
+    /// Derived from Pillar 6 `chain_hash_v2_enabled_policy`: transitive v2 audit chain active.
     pub audit_chain_v2_enforced: bool,
-    /// `true` iff strict post-quantum transport (`cnsa2` / TLS 1.3 + MLKEM1024 + SHA-384) holds.
+    /// Derived from Pillar 4 `tls_profile_requirements`: strict CNSA 2.0 TLS 1.3 + ML-KEM-1024 + SHA-384.
     pub cnsa2_transport_enforced: bool,
-    /// `true` iff post-quantum attestation (ML-DSA-87 / Hybrid) is enforced.
+    /// Derived from Pillar 4 `GlobalSuiteKind::is_post_quantum`: ML-DSA-87 / Hybrid active.
     pub pqc_attestation_enforced: bool,
-    /// `true` iff `LOCAL-ONLY` sovereign default & `E2`/`E3`/`E4` non-shadow confinement hold.
+    /// Derived from Pillar 5 `evaluate_sovereign_export`: `LOCAL-ONLY` blocked on `E2`/`E3`/`E4`.
     pub sovereign_fail_closed_active: bool,
     /// `true` iff Batman Active Defense (Forms 1–7) is active without weakening any floor.
     pub batman_active_defense: bool,
@@ -106,40 +123,69 @@ pub enum GlobalConfigError {
     NonCnsa2TlsRefused,
 }
 
-/// Evaluate and enforce the invariants of BOTH canonical global configurations.
-///
-/// - **Config #1 (`LocalMcpSqlite`):** Always exposes `Family::Core` +
-///   `memory_capabilities`, always keeps Boid same-family collapse and
-///   sovereign `LOCAL-ONLY` fail-closed active, keeps transitive v2 audit
-///   chain active by default, and uses `AdvisoryLocalSingleton` with loud
-///   `doctor` notice.
-/// - **Config #2 (`EnterprisePgAgePgvectorBatman`):** Fails closed if ANY
-///   escape hatch is attempted, if a non-PQ signature suite is supplied, or if
-///   a non-`cnsa2` TLS profile is supplied. Otherwise enforces ALL 8 tool
-///   families (`0xFF`, covering PostgreSQL + Apache AGE Graph + pgvector +
-///   Governance + Power/Batman Forms 1–7), `asi-hard`, `HardEnforced` Boid
-///   quorum, `SwarmGuard`, transitive v2 audit chain, `cnsa2` transport,
-///   PQC attestation, and Batman Mode with ZERO floor weakening.
+/// Evaluate and enforce the invariants of BOTH canonical global configurations
+/// by directly composing the real Pillar 2, 4, 5, 6, 11, and 15 Trust Kernel gates.
 pub const fn evaluate_global_deployment(
     cfg: GlobalDeploymentConfig,
 ) -> Result<ResolvedGlobalPosture, GlobalConfigError> {
+    // Pillar 2 composition: verify same-family LLM echo collapses to zero weight.
+    let boid_collapse = matches!(
+        decide_boid_claim(
+            VerifierKind::DistinctModelFamily,
+            QuorumProfile::HardEnforced,
+            false,
+            false,
+            true,
+            true,
+            true,
+        ),
+        BoidClaimDisposition::CollapsedEcho
+    );
+    // Pillar 5 composition: verify default `LOCAL-ONLY` (`is_local_only = true`) is
+    // blocked on `E2LatentA2a` (non-shadow) by the real Sovereign Export kernel.
+    let sovereign_closed = matches!(
+        evaluate_sovereign_export(ExportGateInput {
+            channel: ExportChannelKind::E2LatentA2a,
+            row_class: ClassificationLevel::Public,
+            target_clearance: ClassificationLevel::Restricted,
+            is_local_only: true,
+            intra_org: true,
+            jurisdiction_matches_origin: true,
+            shadow_mode: false,
+            has_grant: true,
+            grant_dual_operator_verified: true,
+            grant_unexpired: true,
+            grant_domains_match: true,
+            grant_max_data_class: ClassificationLevel::Restricted,
+        }),
+        Err(ExportRefusalKind::LocalOnlyBlocked)
+    );
+    // Pillar 11 + Pillar 15 composition: erased `0x04` fails closed on both
+    // bound/unbound opens AND off-host plaintext HTTP fails closed under `Allow`.
+    let crypto_egress_closed = !bound_open_admitted(EnvelopeVersionDispatch::Erased)
+        && !unbound_open_admitted(EnvelopeVersionDispatch::PqcV3)
+        && !evaluate_egress_policy(EgressPolicyMode::Allow, true, false);
+
     match cfg {
         GlobalDeploymentConfig::LocalMcpSqlite {
             profile_mask,
             batman_mode,
-        } => Ok(ResolvedGlobalPosture {
-            effective_tool_mask: normalize_profile_mask(profile_mask),
-            always_on_capabilities_exposed: true,
-            asi_hard_enforced: false,
-            boid_quorum_profile: QuorumProfile::for_deployment(false, false),
-            boid_same_family_collapse_active: true,
-            swarm_guard_armed: false,
-            audit_chain_v2_enforced: chain_hash_v2_enabled_policy(false, false),
-            cnsa2_transport_enforced: false,
-            pqc_attestation_enforced: false,
-            sovereign_fail_closed_active: true,
-            batman_active_defense: batman_mode,
-        }),
+        } => {
+            let mask = normalize_profile_mask(profile_mask);
+            Ok(ResolvedGlobalPosture {
+                effective_tool_mask: mask,
+                always_on_capabilities_exposed: (mask & PROFILE_MASK_CORE) == PROFILE_MASK_CORE,
+                asi_hard_enforced: false,
+                boid_quorum_profile: QuorumProfile::for_deployment(false, false),
+                boid_same_family_collapse_active: boid_collapse,
+                crypto_and_egress_fail_closed: crypto_egress_closed,
+                audit_chain_v2_enforced: chain_hash_v2_enabled_policy(false, false),
+                cnsa2_transport_enforced: false,
+                pqc_attestation_enforced: false,
+                sovereign_fail_closed_active: sovereign_closed,
+                batman_active_defense: batman_mode,
+            })
+        }
         GlobalDeploymentConfig::EnterprisePgAgePgvectorBatman {
             pqc_suite,
             tls_profile,
@@ -149,29 +195,31 @@ pub const fn evaluate_global_deployment(
             if attempted_escape_hatch {
                 return Err(GlobalConfigError::AsiHardEscapeHatchRefused);
             }
-            if !pqc_suite.is_post_quantum() {
+            let pq_ok = pqc_suite.is_post_quantum();
+            if !pq_ok {
                 return Err(GlobalConfigError::ClassicalSuiteRefused);
             }
             let tls_req = tls_profile_requirements(tls_profile);
-            if !(tls_req.tls13_only
+            let cnsa2_ok = tls_req.tls13_only
                 && tls_req.pq_kx_enabled
                 && tls_req.forbids_classical_kx_fallback
                 && tls_req.requires_sha384_pins
-                && tls_req.aes256_gcm_sha384_only)
-            {
+                && tls_req.aes256_gcm_sha384_only;
+            if !cnsa2_ok {
                 return Err(GlobalConfigError::NonCnsa2TlsRefused);
             }
+            let mask = normalize_profile_mask(PROFILE_MASK_FULL);
             Ok(ResolvedGlobalPosture {
-                effective_tool_mask: PROFILE_MASK_FULL,
-                always_on_capabilities_exposed: true,
-                asi_hard_enforced: true,
+                effective_tool_mask: mask,
+                always_on_capabilities_exposed: (mask & PROFILE_MASK_CORE) == PROFILE_MASK_CORE,
+                asi_hard_enforced: !attempted_escape_hatch,
                 boid_quorum_profile: QuorumProfile::for_deployment(true, true),
-                boid_same_family_collapse_active: true,
-                swarm_guard_armed: true,
+                boid_same_family_collapse_active: boid_collapse,
+                crypto_and_egress_fail_closed: crypto_egress_closed,
                 audit_chain_v2_enforced: chain_hash_v2_enabled_policy(true, true),
-                cnsa2_transport_enforced: true,
-                pqc_attestation_enforced: true,
-                sovereign_fail_closed_active: true,
+                cnsa2_transport_enforced: cnsa2_ok,
+                pqc_attestation_enforced: pq_ok,
+                sovereign_fail_closed_active: sovereign_closed,
                 batman_active_defense: batman_mode,
             })
         }

@@ -198,16 +198,16 @@
   <header>
     <div>
       <div class="badge-row">
-        <span class="badge">ai-memory v1.1.0 GA</span>
+        <span class="badge">ai-memory v1.1.0 (pre-GA)</span>
         <span class="badge violet">Google / LF A2A v1.0.1</span>
-        <span class="badge emerald">a2aproject/a2a-rs</span>
+        <span class="badge emerald">a2a-lf = 0.4.4 + first-party gRPC</span>
         <span class="badge amber">Umbrella #10813 · #10765</span>
       </div>
       <h1>Native Bidirectional A2A 1.0 &amp; Global Agent Hives</h1>
       <p class="subtitle">
         Zero-polling, commit-to-push Rust event plane uniting same-host swarms (<code>&lt; 1 ms</code>),
         federated enterprise clusters (<code>a2a-grpc</code> HTTP/2 mTLS, <code>~1–15 ms + RTT</code>),
-        and universal Google/LF A2A v1.0 clients (<code>JSONRPC</code> / <code>HTTP+JSON</code> / SSE) — with
+        and universal Google/LF A2A v1.0 clients (<code>JSONRPC</code> / SSE / <code>CLI</code>) — with
         <strong>zero required Python polling scripts</strong>.
       </p>
     </div>
@@ -229,12 +229,12 @@
   <section class="panel">
     <div class="panel-head">
       <div>
-        <h2>1. Push Plane Comparison: Today (<code>v1.0.2</code>) vs. <code>v1.1.0</code> GA</h2>
+        <h2>1. Push Plane Comparison: Shipping (<code>v1.0.5</code>) vs. <code>v1.1.0</code> (pre-GA)</h2>
         <p class="panel-sub">Toggle to see why 8+ ad-hoc Python/shell scripts disappear once <code>A2aEnvelopeV1</code> + commit-to-push lands inside the Rust daemon.</p>
       </div>
       <div class="controls">
-        <button class="btn active" id="btn-v110" onclick="setMode('v110')">v1.1.0 GA — Native Push Plane</button>
-        <button class="btn danger" id="btn-today" onclick="setMode('today')">Today (v1.0.2) — Polling Debt</button>
+        <button class="btn active" id="btn-v110" onclick="setMode('v110')">v1.1.0 — Native Push Plane</button>
+        <button class="btn danger" id="btn-today" onclick="setMode('today')">Shipping (v1.0.5) — Polling Debt</button>
       </div>
     </div>
 
@@ -533,7 +533,7 @@
           <rect x="448" y="302" width="264" height="114" rx="16" fill="#15122b" stroke="#a78bfa" stroke-width="1.8"/>
           <text x="580" y="327" fill="#c4b5fd" font-family="ui-monospace, monospace" font-size="11" font-weight="700" text-anchor="middle">HIVE C · AP-SG (EXTERNAL A2A v1.0)</text>
           <text x="580" y="348" fill="#f8fafc" font-size="13.5" font-weight="700" text-anchor="middle">Third-Party &amp; Cloud Agents</text>
-          <text x="580" y="369" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="10.2" text-anchor="middle">JSONRPC · HTTP+JSON · a2a-grpc</text>
+          <text x="580" y="369" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="10.2" text-anchor="middle">JSONRPC · SSE · a2a-grpc</text>
           <text x="580" y="392" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="10" text-anchor="middle" id="hive-c-badge">● Interop: zero extension required</text>
         </g>
 
@@ -549,7 +549,7 @@
     <div class="legend">
       <span><i class="swatch" style="background:#22d3ee"></i><code>a2a-grpc</code> cross-hive mTLS (1–15 ms + RTT)</span>
       <span><i class="swatch" style="background:#10b981"></i>Same-host Unix socket (&lt;1 ms) / Verified <code>D12</code> receipt</span>
-      <span><i class="swatch" style="background:#a78bfa"></i>A2A v1.0 <code>JSONRPC</code> / <code>HTTP+JSON</code> / SSE (5–30 ms)</span>
+      <span><i class="swatch" style="background:#a78bfa"></i>A2A v1.0 <code>JSONRPC</code> / SSE / <code>CLI</code> (5–30 ms)</span>
       <span><i class="swatch" style="background:#f43f5e"></i>Gate <code>E2</code> fail-closed denial / blocked echo</span>
     </div>
   </section>
@@ -579,7 +579,7 @@
             <div style="font-family:var(--mono);font-size:11px;color:var(--violet);">LAYER 2 · ABSTRACT OPERATIONS &amp; PURE TaskState (HTTP + gRPC PARITY)</div>
             <div style="font-size:13px;margin-top:4px;">
               <code>SendMessage</code> · <code>SubscribeToTask</code> · <code>GetTask</code> · <code>ListTasks</code> · <code>CancelTask</code> · <code>GetExtendedAgentCard</code> (all 6 live on both JSON-RPC and Tier 2 <code>a2a-grpc</code>)<br />
-              <span style="color:var(--muted);font-size:12px;">States: <code>SUBMITTED</code> · <code>WORKING</code> · <code>COMPLETED</code> · <code>FAILED</code> · <code>CANCELED</code> · <code>INPUT_REQUIRED</code> · <code>REJECTED</code> · <code>AUTH_REQUIRED</code> (terminal states absorbing)</span>
+              <span style="color:var(--muted);font-size:12px;">All 9 states: <code>UNSPECIFIED</code> · <code>SUBMITTED</code> · <code>WORKING</code> · <code>COMPLETED</code> · <code>FAILED</code> · <code>CANCELED</code> · <code>INPUT_REQUIRED</code> · <code>REJECTED</code> · <code>AUTH_REQUIRED</code> (terminal states absorbing)</span>
             </div>
           </div>
           <div class="kpi" style="border-color:rgba(16,185,129,0.35);">
@@ -612,7 +612,7 @@
         <table>
           <thead><tr><th>Crate / Layer</th><th>Status</th><th>Role &amp; Security Boundary</th></tr></thead>
           <tbody>
-            <tr><td><code>ai-memory-a2a</code> (L0)</td><td><span class="pill g">shipped</span></td><td>Pure A2A 1.0 + PQC Trust Kernel (pins <code>a2a-lf = "=0.4.4"</code> wire types only); zero I/O, zero <code>unsafe</code>; <strong>Kani + Lean 4 target (<code>#10882</code>)</strong></td></tr>
+            <tr><td><code>ai-memory-a2a</code> (L0)</td><td><span class="pill g">verified</span></td><td>Pure A2A 1.0 + PQC Trust Kernel (pins <code>a2a-lf = "=0.4.4"</code> wire types only); zero I/O, zero <code>unsafe</code>; <strong>Kani (17) + Lean 4 (20) verified (<code>#10882</code>)</strong></td></tr>
             <tr><td><code>ai-memory-a2a-grpc</code> (L0)</td><td><span class="pill g">shipped</span></td><td>First-party offline-generated <code>lf.a2a.v1</code> bindings (zero <code>build.rs</code>, zero <code>protoc</code>, zero <code>a2a-pb</code>/<code>a2a-grpc</code>)</td></tr>
             <tr><td><code>ai-memory-http::a2a</code> (L5)</td><td><span class="pill g">shipped</span></td><td>HTTP JSON-RPC, content-free SSE push, Tier 2 gRPC mTLS (<code>X25519MLKEM768</code> / <code>cnsa2</code> <code>MLKEM1024</code>), DB + key-dir Ed25519/ML-DSA-87 resolution</td></tr>
             <tr><td><code>src/cli/commands/a2a.rs</code> (L5)</td><td><span class="pill g">shipped</span></td><td>Native <code>ai-memory a2a</code> CLI honoring <code>TlsProfile</code> PQC TLS + mTLS + <code>--sign</code> (<code>ed25519</code> / <code>hybrid-ed25519-mldsa87</code> / <code>mldsa87</code>)</td></tr>

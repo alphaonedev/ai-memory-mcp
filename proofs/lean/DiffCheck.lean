@@ -104,10 +104,10 @@ def main : IO Unit := do
   IO.println s!"CANON_V2,a,bc,t,mldsa87,x,{toHex bLeft}"
   IO.println s!"CANON_V2,ab,c,t,mldsa87,x,{toHex bRight}"
 
-  -- 6. TASK_STATE (9)
+  -- 6. TASK_STATE (9 — both isTerminal and isNonTerminalCas!)
   let states := [TaskState.unspecified, .submitted, .working, .completed, .failed, .canceled, .inputRequired, .rejected, .authRequired]
   for st in states do
-    IO.println s!"TASK_STATE,{taskStateStr st},{st.isTerminal}"
+    IO.println s!"TASK_STATE,{taskStateStr st},{st.isTerminal},{st.isNonTerminalCas}"
 
   -- 7. JWS_ALG (7)
   for alg in ["EdDSA", "ML-DSA-87", "none", "NONE", "HS256", "RS256", ""] do
@@ -149,7 +149,7 @@ def main : IO Unit := do
       | .ok (some k) => s!"OK:{k}"
       | .error e => s!"ERR:{e}"
     IO.println s!"HISTLEN,{inStr},{outStr}"
-  for v in [none, some "1.0", some " 1.0 ", some "", some "2.0", some "1.0.0"] do
+  for v in [none, some "1.0", some " 1.0 ", some "\u00a01.0", some "", some "2.0", some "1.0.0"] do
     let inStr := match v with | none => "NONE" | some s => s
     IO.println s!"VERSION,{inStr},{checkVersion v}"
   for code in [-32700, -32600, -32601, -32602, -32603, -32001, -32004, -32006, 0] do

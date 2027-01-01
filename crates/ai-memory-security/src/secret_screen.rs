@@ -61,7 +61,9 @@ pub fn apply_screened_inbound(
     };
     let signed_surface_mutated = screened.content != mem.content || screened.title != mem.title;
     *mem = screened;
-    if !signed_surface_mutated {
+    if !ai_memory_core::trust_kernel::egress_and_screen::should_drop_write_signature_after_screen(
+        signed_surface_mutated,
+    ) {
         return false;
     }
     let dropped = mem.metadata.as_object_mut().is_some_and(|obj| {

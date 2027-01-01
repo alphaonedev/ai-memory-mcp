@@ -163,7 +163,7 @@ pub fn enroll_attestation_verifying_key(
 /// Enroll a raw 2,592-byte FIPS 204 ML-DSA-87 verifying key bound strictly to
 /// `agent_id` and `kid` for PQC A2A attestation (`#10881`).
 pub fn enroll_attestation_pq_verifying_key(agent_id: String, kid: String, pk: Vec<u8>) {
-    if pk.len() == a2a::MLDSA87_PUBLIC_KEY_LEN
+    if pk.len() == a2a::A2A_MLDSA87_PUBLIC_KEY_LEN
         && let Ok(mut guard) = attest_pq_keys_slot().write()
     {
         guard.insert((agent_id, kid), pk);

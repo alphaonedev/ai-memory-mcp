@@ -22,9 +22,9 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
 use crate::a2a::{
-    A2A_DELIVERY_DEFAULT_LIMIT, A2A_PROTOCOL_VERSION, A2aAttestationEnvelope, A2aAttestationSuite,
-    A2aDeliveryEventKind, AGENT_CARD_PATH, HEADER_A2A_ATTESTATION, HEADER_A2A_VERSION,
-    MLDSA87_PUBLIC_KEY_LEN, NewA2aDeliveryEvent, canonical_attestation_bytes,
+    A2A_DELIVERY_DEFAULT_LIMIT, A2A_MLDSA87_PUBLIC_KEY_LEN, A2A_PROTOCOL_VERSION,
+    A2aAttestationEnvelope, A2aAttestationSuite, A2aDeliveryEventKind, AGENT_CARD_PATH,
+    HEADER_A2A_ATTESTATION, HEADER_A2A_VERSION, NewA2aDeliveryEvent, canonical_attestation_bytes,
     canonical_attestation_bytes_v2, now_timestamp, verify_raw_agent_card_jws_pqc_selective,
 };
 use crate::cli::CliOutput;
@@ -546,7 +546,7 @@ fn cmd_send(
     let client = http_client(&args.tls, Some(Duration::from_secs(HTTP_SEND_TIMEOUT_SECS)))?;
     let mut req = client
         .post(crate::a2a::rpc_url(&base))
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::CONTENT_TYPE, crate::MIME_JSON)
         .header(HEADER_A2A_VERSION, A2A_PROTOCOL_VERSION)
         .header(crate::HEADER_API_KEY, key);
     if let Some(agent_id) = cli_agent_id {
@@ -900,7 +900,7 @@ fn cmd_ack(
 fn load_pq_pubkey_file(path: &Path) -> Result<Vec<u8>> {
     let raw = std::fs::read(path)
         .with_context(|| format!("failed to read --pq-pubkey-file {}", path.display()))?;
-    if raw.len() == MLDSA87_PUBLIC_KEY_LEN {
+    if raw.len() == A2A_MLDSA87_PUBLIC_KEY_LEN {
         return Ok(raw);
     }
     let text = std::str::from_utf8(&raw)

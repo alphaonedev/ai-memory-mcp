@@ -492,22 +492,37 @@ impl Permissions {
         let matched = matched_rules(ctx, rules);
         let rule_outcomes: Vec<&PermissionRule> = matched;
 
-        // Pass 1: deny-first across all sources. Rules first
-        // (declarative intent should win against an over-permissive
-        // hook), then hooks.
-        for r in &rule_outcomes {
-            if matches!(r.decision, RuleDecision::Deny) {
-                return Decision::Deny(r.reason.clone().unwrap_or_else(|| {
-                    format!(
-                        "denied by permission rule (namespace_pattern={}, op={}, agent_pattern={})",
-                        r.namespace_pattern, r.op, r.agent_pattern
-                    )
-                }));
+        // Pass 1 + Pass 2 arbitration via the Kani/Lean-proved Trust Kernel
+        // combiner (deny-first + H8 namespace-laundering anti-escalation).
+        let any_rule_deny = rule_outcomes
+            .iter()
+            .any(|r| matches!(r.decision, RuleDecision::Deny));
+        let any_hook_deny = hook_outcomes.iter().any(|h| matches!(h, Decision::Deny(_)));
+        if matches!(
+            ai_memory_core::trust_kernel::governance_rules::combine_governance_decisions(
+                false,
+                any_rule_deny,
+                any_hook_deny,
+                false,
+                false,
+                false,
+            ),
+            ai_memory_core::trust_kernel::governance_rules::GovCombinedOutcome::Deny
+        ) {
+            for r in &rule_outcomes {
+                if matches!(r.decision, RuleDecision::Deny) {
+                    return Decision::Deny(r.reason.clone().unwrap_or_else(|| {
+                        format!(
+                            "denied by permission rule (namespace_pattern={}, op={}, agent_pattern={})",
+                            r.namespace_pattern, r.op, r.agent_pattern
+                        )
+                    }));
+                }
             }
-        }
-        for h in hook_outcomes {
-            if let Decision::Deny(reason) = h {
-                return Decision::Deny(reason.clone());
+            for h in hook_outcomes {
+                if let Decision::Deny(reason) = h {
+                    return Decision::Deny(reason.clone());
+                }
             }
         }
 

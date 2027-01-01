@@ -788,6 +788,17 @@ impl SwarmGuard {
                 now,
             ));
         }
+        let step = ai_memory_core::trust_kernel::swarm_fsm::evaluate_swarm_thresholds(
+            0,
+            usize::MAX,
+            token_sum,
+            max_tokens,
+            0,
+            usize::MAX,
+            false,
+            now,
+            guard.cfg.cooldown_secs,
+        );
         if recalls > max_recalls {
             return Some(guard.trip(
                 namespace,
@@ -800,7 +811,14 @@ impl SwarmGuard {
                 now,
             ));
         }
-        if token_sum > max_tokens {
+        if matches!(
+            step,
+            ai_memory_core::trust_kernel::swarm_fsm::SwarmPostWriteOutcome::Trip {
+                trigger:
+                    ai_memory_core::trust_kernel::swarm_fsm::SwarmTripTrigger::TokenBurnVelocity,
+                ..
+            }
+        ) {
             return Some(guard.trip(
                 namespace,
                 TripReason::TokenBurnVelocity {
@@ -857,7 +875,25 @@ impl SwarmGuard {
             win.contradictions.len()
         };
 
-        if count > max_contradictions {
+        let step = ai_memory_core::trust_kernel::swarm_fsm::evaluate_swarm_thresholds(
+            0,
+            usize::MAX,
+            0,
+            u64::MAX,
+            count,
+            max_contradictions,
+            false,
+            now,
+            guard.cfg.cooldown_secs,
+        );
+        if matches!(
+            step,
+            ai_memory_core::trust_kernel::swarm_fsm::SwarmPostWriteOutcome::Trip {
+                trigger:
+                    ai_memory_core::trust_kernel::swarm_fsm::SwarmTripTrigger::ContradictionStorm,
+                ..
+            }
+        ) {
             return Some(guard.trip(
                 namespace,
                 TripReason::ContradictionStorm {

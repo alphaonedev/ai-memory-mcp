@@ -144,13 +144,15 @@ pub trait AuthFailureStore: Send {
 }
 
 /// Backoff for a failure count past the threshold: `BASE * 2^n` capped at
-/// `MAX`, with the shift bounded so it cannot overflow.
+/// `MAX`, delegated directly to the Kani/Lean-proved Trust Kernel.
 fn backoff_for(failures_past_free: u32) -> Duration {
-    let shift = failures_past_free.min(MAX_DOUBLINGS);
-    let secs = BASE_BACKOFF_SECS
-        .saturating_mul(1u64 << shift)
-        .min(MAX_BACKOFF_SECS);
-    Duration::from_secs(secs.max(1))
+    let secs = ai_memory_core::trust_kernel::replay_and_backoff::compute_auth_backoff_secs(
+        failures_past_free,
+        BASE_BACKOFF_SECS,
+        MAX_DOUBLINGS,
+        MAX_BACKOFF_SECS,
+    );
+    Duration::from_secs(secs)
 }
 
 /// Bounded per-source failure table: `HashMap` plus a recency queue, cap +
