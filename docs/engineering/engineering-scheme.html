@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>ai-memory Engineering Scheme</title>
-<meta name="description" content="The ai-memory project engineering and development scheme: animated diagrams of the fleet on f1 and f2, native data tiers, federation, the ai-memory wake plane, TypeSafe Jev triage, the release loop and the adversarial voting waves used to make engineering decisions.">
+<title>ai-memory v1.1.0 Engineering Scheme — 7-Stage AI NHI Pipeline</title>
+<meta name="description" content="The ai-memory v1.1.0 7-stage AI NHI engineering scheme: 16 animated SVG diagrams of the Linux and macOS self-hosted build nodes, Value-Only TypeSafe Jev + 4-layer jev_airlock, parallel Quad-Lens adversarial review, Consolidated Wave-Rollup + Solo Fast CI, 3-continent DigitalOcean chaos qualification, Gate 2 signed release ship, and the defect-escape feedback loop.">
 
 <style>
 :root{
@@ -159,257 +159,265 @@ tr.tot td{border-top:2px solid var(--line-strong);background:var(--raise)}
 
 <div class="wrap">
 <header class="top">
-  <div class="eyebrow">ai-memory + AgenticMem · one engineering &amp; development scheme · v1.0.0 GA · epic #3969 · AlphaOne LLC</div>
+  <div class="eyebrow">ai-memory + AgenticMem · 7-stage AI NHI engineering &amp; development scheme · v1.1.0 Pre-GA · AlphaOne LLC</div>
   <h1>ai-memory Engineering &amp; Development Scheme</h1>
-  <p class="toplinks"><a href="https://www.agenticmem.co/">AgenticMem</a> · <a href="https://alphaonedev.github.io/ai-memory-mcp/">ai-memory on GitHub Pages</a> · <a href="https://github.com/alphaonedev/ai-memory-mcp">Source</a> · <a href="https://test.agenticmem.co/">Live acceptance campaign</a> · <a href="https://checklist.agenticmem.co/">GA burn-down</a></p>
-  <p>The open-source ai-memory project and AgenticMem, its commercial support vehicle, are built by one team under one engineering scheme. This page is that scheme. It covers the full spectrum of how ai-memory is engineered: planning, development, testing, code and security review, documentation and decision-making. The release is built, tested and landed across two nodes. f1 runs macOS and f2 runs Linux. Each runs a native enterprise-federation data tier (PostgreSQL 19.0 with Apache AGE and pgvector) for CI and acceptance testing. Agents coordinate over ai-memory's own wake plane, and TypeSafe Jev triages the deputy's inbox. Decisions are made by waves of independent AI agents that assess, attack and vote, and a script, not a model, counts the votes. The goal of all of it is to make the best engineering decisions. Every line below is data moving: hover over or tab to a box to trace its links.</p>
+  <p class="toplinks"><a href="https://www.agenticmem.co/">AgenticMem</a> · <a href="https://alphaonedev.github.io/ai-memory-mcp/">ai-memory on GitHub Pages</a> · <a href="https://github.com/alphaonedev/ai-memory-mcp">Source</a> · <a href="./how-ai-memory-is-built.html">How ai-memory Is Built</a> · <a href="https://github.com/alphaonedev/jev-engineering-kit" target="_blank" rel="noopener">jev-engineering-kit</a> · <a href="https://alphaonedev.github.io/jev-engineering-kit/" target="_blank" rel="noopener">Jev Docs</a> · <a href="https://test.agenticmem.co/">Live qualification</a></p>
+  <p>The open-source ai-memory project and AgenticMem, its commercial support vehicle, are engineered under one unified <b>v1.1.0 7-Stage AI NHI Engineering Scheme</b>. Untrusted external inputs enter through a <b>4-layer <code>jev_airlock</code></b> backed by 11 zero-dependency Apache-2.0 helpers in <a href="https://github.com/alphaonedev/jev-engineering-kit" target="_blank" rel="noopener"><code>alphaonedev/jev-engineering-kit</code></a> — routing only, never adjudicating correctness, security, requirements, performance, or merges. Changes are built in isolated worktrees (60s ADR-Lite, Red-First tests, <code>proptest</code> / <code>cargo-mutants</code> / Kani trust-kernel verification on Rust 1.100.1, Edition 2024, MSRV 1.98), vetted before push by a <b>Parallel Quad-Lens Adversarial Review</b> (Code, Security, <b>100% Frontier Gemini NEON</b> Requirements Traceability, and <b>100% Frontier Gemini NEON</b> Full-Suite Performance), folded into <b>one Consolidated Wave-Rollup PR</b> for a single serialized solo Fast CI + Coverage + CodeQL pass across Linux and macOS self-hosted build nodes running native PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0, qualified on a 15-droplet 3-continent DigitalOcean chaos soak, and signed through Gate 2 into human-gated release. Every line below is live data moving: hover over or tab to any node to trace its links.</p>
   <div class="kpis">
-    <div class="kpi"><b>2 nodes</b><span>f1 macOS · f2 Linux</span></div>
-    <div class="kpi"><b>7 runners</b><span>self-hosted CI: 4 on f2, 3 on f1</span></div>
-    <div class="kpi"><b>43</b><span>required checks on release/v1.0.0</span></div>
-    <div class="kpi"><b>PG 19.0</b><span>AGE 1.7.0 · pgvector 1.0.0 on both nodes</span></div>
-    <div class="kpi"><b>10</b><span>Codex workers (GPT-6 Astra @ high): 4 on f1, 6 on f2</span></div>
-    <div class="kpi"><b>~200 ms</b><span>one Jev call triages a whole inbox batch</span></div>
-    <div class="kpi"><b>≥4 of 7</b><span>votes needed to decide in a 3x7 (≥2 of 3 in a 3x3)</span></div>
+    <div class="kpi"><b>7 stages</b><span>Stage 0 Airlock → Stage 6 Defect-Escape Loop</span></div>
+    <div class="kpi"><b>Quad-Lens</b><span>Code · Security · 100% NEON Req · 100% NEON Perf</span></div>
+    <div class="kpi"><b>93 checks</b><span>43 branch-protection required · docs-only ~5m</span></div>
+    <div class="kpi"><b>90.21% cov</b><span>&ge; 90.0% global ratchet · 180/180 module floors</span></div>
+    <div class="kpi"><b>PG 19.0</b><span>AGE 1.7.0 · pgvector 1.0.0 on Linux &amp; macOS</span></div>
+    <div class="kpi"><b>11 helpers</b><span>jev-engineering-kit (Apache-2.0) + 4-layer airlock</span></div>
+    <div class="kpi"><b>107 tools</b><span>live MCP sweep · 15-droplet 3-continent DO soak</span></div>
   </div>
 </header>
 
 <nav class="toc" aria-label="Diagrams">
-  <a href="#fleet">1 Fleet map</a>
-  <a href="#tiers">2 Data tiers &amp; CI</a>
-  <a href="#fed">3 Federation fabric</a>
-  <a href="#a2a">4 Agent comms</a>
-  <a href="#jev">5 Jev triage</a>
-  <a href="#loop">6 Release loop</a>
-  <a href="#decide">7 Decision engine</a>
-  <a href="#waves">8 Decision programs</a>
-  <a href="#docs">9 Docs fidelity</a>
-  <a href="#loc">10 Code metrics</a>
-  <a href="#ci">11 CI</a>
-  <a href="#review">12 Code &amp; security review</a>
-  <a href="#cloud">13 Cloud &amp; swarm testing</a>
-  <a href="#plan">14 Road to GA</a>
-  <a href="#dogfood">15 Dogfooding</a>
-  <a href="#a2atest">16 A2A clusters</a>
+  <a href="#fleet">1 Build topology</a>
+  <a href="#tiers">2 Data tiers &amp; wave CI</a>
+  <a href="#fed">3 Federation &amp; PQC fabric</a>
+  <a href="#a2a">4 Agent comms &amp; taint</a>
+  <a href="#jev">5 Stage 0: Jev &amp; airlock</a>
+  <a href="#loop">6 7-stage lifecycle</a>
+  <a href="#decide">7 Crossroads voting</a>
+  <a href="#waves">8 Programs &amp; retest waves</a>
+  <a href="#docs">9 Docs fidelity &amp; SSOT</a>
+  <a href="#loc">10 Codebase metrics</a>
+  <a href="#ci">11 Stage 3: Wave CI</a>
+  <a href="#review">12 Stage 2: Quad-Lens</a>
+  <a href="#cloud">13 Stage 4: Qual &amp; chaos</a>
+  <a href="#plan">14 Stage 5–6: Ship &amp; loop</a>
+  <a href="#dogfood">15 Dogfood &amp; zero-drop</a>
+  <a href="#a2atest">16 3-continent hives</a>
   <button id="motion" type="button" aria-pressed="false">Pause motion</button>
 </nav>
 
 <div class="legend" aria-label="Flow legend">
-  <span><i style="background:var(--accent)"></i>code, branches, merges</span>
+  <span><i style="background:var(--accent)"></i>code, signed wave merges, gates</span>
   <span><i style="background:var(--teal)"></i>agent messages (ai-memory wake plane)</span>
-  <span><i style="background:var(--good)"></i>data-tier traffic</span>
-  <span><i style="background:var(--jev)"></i>TypeSafe Jev</span>
-  <span><i style="background:var(--api)"></i>model and cloud APIs</span>
-  <span><i style="background:var(--ci)"></i>CI and telemetry</span>
+  <span><i style="background:var(--good)"></i>data-tier &amp; verification traffic</span>
+  <span><i style="background:var(--jev)"></i>TypeSafe Jev &amp; jev_airlock</span>
+  <span><i style="background:var(--api)"></i>model &amp; cloud APIs</span>
+  <span><i style="background:var(--ci)"></i>CI, coverage &amp; telemetry</span>
   <span><i class="dot" style="background:var(--ink-mid)"></i>forward packet</span>
   <span><i class="ring"></i>return packet</span>
-  <span><i style="background:repeating-linear-gradient(90deg,var(--ink-soft) 0 5px,transparent 5px 9px)"></i>planned, not running</span>
+  <span><i style="background:repeating-linear-gradient(90deg,var(--ink-soft) 0 5px,transparent 5px 9px)"></i>ephemeral / on-demand cloud</span>
 </div>
 
 <section class="dia" id="fleet">
-  <div class="dhead"><span class="num">01</span><h2>Fleet map</h2><p>Everything that runs, on which machine, and what each machine talks to. f2 carries the Claude panes, the team message store and the Linux CI leg. f1 carries a Codex pool, its own message store and the macOS CI legs.</p></div>
-  <div class="canvas"><svg id="d1" role="img" aria-label="Fleet map of f1, f2 and external services"></svg></div>
+  <div class="dhead"><span class="num">01</span><h2>Self-hosted build &amp; engineering topology</h2><p>Everything that runs across our Linux and macOS self-hosted build nodes and external cloud services. Both nodes run native PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 so CI and qualification never rely on synthetic database mocks. Automated resource watchdogs guard disk floors, RAM pressure, and Cargo build slots.</p></div>
+  <div class="canvas"><svg id="d1" role="img" aria-label="Self-hosted macOS and Linux build topology connected to GitHub Actions, TypeSafe Jev, OpenRouter, Cloudflare Pages, and DigitalOcean"></svg></div>
   <ul class="notes">
-    <li><b>Top bus:</b> GitHub Actions dispatches the macOS legs to f1's runners and collects results.</li>
-    <li><b>Bridge:</b> f1 agents can't authenticate to , so a loop-proof relay copies each original message once.</li>
-    <li><b>Cargo semaphore</b> and earlyoom keep local builds from starving CI runners, which always take priority.</li>
-    <li><b>DigitalOcean Phase B</b> is authorized (cap $5, 4 droplets) and has not run yet.</li>
+    <li><b>Top bus:</b> GitHub Actions dispatches macOS legs to self-hosted <code>macos-fed</code> runners and Linux enterprise-fed legs to serialized solo <code>linux-fed</code> runners.</li>
+    <li><b>Cross-node wake relay:</b> a loop-proof bridge relays wake-plane signals across build nodes without message echo.</li>
+    <li><b>Host resource guard:</b> Cargo slot caps, debug-info suppression, OOM protection, and 30-minute disk/RAM watchdogs prevent local lanes from starving CI runners.</li>
+    <li><b>Ephemeral cloud V&amp;V:</b> 15-droplet 3-continent DigitalOcean campaigns (<code>nyc1</code>/<code>ams3</code>/<code>sgp1</code>) spin up per qualification wave and tear down to guaranteed <code>$0.00/hr</code> immediately afterward.</li>
   </ul>
 </section>
 
 <section class="dia" id="tiers">
-  <div class="dhead"><span class="num">02</span><h2>Native data tiers and the CI matrix</h2><p>Every promotion PR runs the correctness matrix against real databases. The enterprise-fed tier is always up on each node, so CI needs no container service. Each job creates its own database and drops it at cleanup.</p></div>
-  <div class="canvas"><svg id="d2" role="img" aria-label="CI legs mapped to SQLite and PostgreSQL data tiers on f1 and f2"></svg></div>
+  <div class="dhead"><span class="num">02</span><h2>Native data tiers &amp; per-binary CI isolation</h2><p>Every consolidated wave-rollup PR runs the correctness matrix against real native databases on both Linux and macOS. Heavy Linux PostgreSQL CI runs are strictly serialized so connection pools never contend, and each test binary mints and drops its own isolated database.</p></div>
+  <div class="canvas"><svg id="d2" role="img" aria-label="Consolidated wave CI matrix mapped to SQLite and native PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 1.0.0 data tiers on Linux and macOS"></svg></div>
   <ul class="notes">
-    <li><b>Per-leg placement:</b> only legs that need the native tier run self-hosted. The Linux SQLite leg runs on GitHub-hosted runners.</li>
-    <li><b>Named watchdogs</b> fire before the job cap, so a hang is reported by name instead of as a silent cancel (#1492, #3140).</li>
-    <li><b>Per-job isolation:</b> database names carry the run id, for example <code>ai_memory_test_ci_&lt;run&gt;_1_linux_fed_enterprise_fed</code>.</li>
+    <li><b>Per-leg placement:</b> GitHub-hosted runners execute fast static checks and the Linux SQLite leg; self-hosted Linux and macOS nodes execute native PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0 legs.</li>
+    <li><b>Docs-only short-circuit:</b> <code>scripts/ci/impact/cargo_skip.py</code> verifies static-doc diffs against Rust read-sets so docs-only PRs finish in ~5 minutes without burning runner time.</li>
+    <li><b>Per-binary isolation:</b> <code>AI_MEMORY_TEST_PG_ISOLATE=1</code> mints per-binary ephemeral PG databases and drops them cleanly at teardown; named watchdogs catch hangs before job caps.</li>
   </ul>
 </section>
 
 <section class="dia" id="fed">
-  <div class="dhead"><span class="num">03</span><h2>Enterprise federation test fabric</h2><p>The acceptance swarm exercises the same shape customers deploy: agents talk to an ai-memory daemon, the daemon stores into PostgreSQL, and daemons federate node to node. All three legs are encrypted in transit.</p></div>
-  <div class="canvas"><svg id="d3" role="img" aria-label="Federation fabric between f2 and f1 with three encrypted legs"></svg></div>
+  <div class="dhead"><span class="num">03</span><h2>Enterprise federation &amp; PQC CNSA 2.0 test fabric</h2><p>Qualification exercises the exact hardened enterprise shape customers deploy: AI NHI agents talk to ai-memory daemons over TLS 1.3 (default <code>interop</code> hybrid <code>X25519MLKEM768</code> or opt-in <code>cnsa2</code> pure <code>ML-KEM-1024</code>), daemons persist Envelope v3 (<code>0x06</code>) into PostgreSQL 19.0 over <code>sslmode=verify-full</code>, and peers federate over mTLS with <code>ML-DSA-87</code> / Ed25519 attestation.</p></div>
+  <div class="canvas"><svg id="d3" role="img" aria-label="Enterprise federation test fabric across Linux and macOS build nodes and 3-continent DigitalOcean droplets with three encrypted legs and PQC CNSA 2.0 controls"></svg></div>
   <ul class="notes">
-    <li><b>Leg 1:</b> agent to daemon over mTLS.</li>
-    <li><b>Leg 2:</b> daemon to PostgreSQL with TLS verify-full.</li>
-    <li><b>Leg 3:</b> daemon to daemon over mTLS, gated by the peer allowlist, X-API-Key and peer attestation.</li>
-    <li><b>Test agents</b> (lightweight OpenRouter test models) execute tests only. They never write code or open PRs.</li>
+    <li><b>Leg 1:</b> agent to daemon over TLS 1.3 / mTLS (<code>[tls].profile = "interop"</code> or <code>"cnsa2"</code> with <code>sha384:</code> pins).</li>
+    <li><b>Leg 2:</b> daemon to PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0 with TLS <code>verify-full</code> and Envelope v3 (<code>0x06</code>) content sealing.</li>
+    <li><b>Leg 3:</b> daemon to daemon over mTLS gated by peer allowlist, X-API-Key, <code>ML-DSA-87</code> / Ed25519 signatures (H-6 anti-downgrade), and 41 pinned <code>asi-hard</code> knobs.</li>
+    <li><b>Verification-only test swarms:</b> OpenRouter AI NHI agents execute V&amp;V workloads only — they never write production code or open PRs.</li>
   </ul>
 </section>
 
 <section class="dia" id="a2a">
-  <div class="dhead"><span class="num">04</span><h2>Agent comms plane (ai-memory wake plane)</h2><p>Agents never type into each other's terminals directly. They post to ai-memory's own wake plane, and a per-pane deliverer hands each message to its agent when that agent is idle. Replies take the same path back.</p></div>
-  <div class="canvas"><svg id="d4" role="img" aria-label="Wake-plane message flow from agents to stores to per-pane deliverers"></svg></div>
+  <div class="dhead"><span class="num">04</span><h2>Agent comms plane (ai-memory wake plane + sticky taint)</h2><p>Agents never inject keystrokes directly into each other's sessions. They coordinate over ai-memory's own mTLS wake plane with wake-driven <code>inbox --wait</code> deliverers, while every externally sourced payload carries sticky <code>AuthorityOrigin::ExternalUntrusted</code> provenance taint so untrusted text can never elevate privilege.</p></div>
+  <div class="canvas"><svg id="d4" role="img" aria-label="Wake-plane message flow from Conductor, Coder Lanes, Quad-Lens Reviewers, and Jev Triage through ai-memory stores with sticky untrusted taint"></svg></div>
   <ul class="notes">
-    <li><b>Wake-driven:</b> deliverers block on <code>inbox --wait</code>. Nothing polls on a timer.</li>
-    <li><b>Since-loops</b> skip old backlog and deduplicate, so a restart never re-floods a pane.</li>
-    <li><b>Loop-proof bridge:</b> it relays only originals from the f1 Codex workers, after a sync echo once produced 976 junk messages.</li>
+    <li><b>Wake-driven:</b> deliverers block on <code>inbox --wait</code> rather than polling on a timer.</li>
+    <li><b>Since-loops &amp; dedup:</b> skip old backlog and deduplicate by message ID so restarts never re-flood an active lane.</li>
+    <li><b>Sticky provenance taint:</b> external GitHub/PR/webhook text crossing <code>jev_airlock</code> stays permanently tagged <code>AuthorityOrigin::ExternalUntrusted</code> inside ai-memory.</li>
   </ul>
 </section>
 
 <section class="dia" id="jev">
-  <div class="dhead"><span class="num">05</span><h2>TypeSafe Jev inbox triage</h2><p>Jev classifies each batch of new messages as action, status or noise in one call. Claude spends tokens only on what needs a decision. Jev only routes messages. It never decides correctness, security or merges, and it never sees secrets.</p></div>
-  <div class="canvas"><svg id="d5" role="img" aria-label="Jev triage pipeline from inbox to the deputy"></svg></div>
+  <div class="dhead"><span class="num">05</span><h2>Stage 0 — Value-Only TypeSafe Jev &amp; 4-Layer <code>jev_airlock</code></h2><p>Untrusted issues, PR diffs, CI logs, and inbox traffic pass through 11 standalone, zero-dependency Apache-2.0 helpers in <a href="https://github.com/alphaonedev/jev-engineering-kit" target="_blank" rel="noopener"><code>alphaonedev/jev-engineering-kit</code></a> (<a href="https://alphaonedev.github.io/jev-engineering-kit/" target="_blank" rel="noopener">docs</a>, 2&times;&ndash;20&times; optimized) wrapped in a 4-layer <code>jev_airlock</code> defense-in-depth boundary. <b>Jev only routes, deduplicates, and summarizes — it NEVER adjudicates correctness, security, requirements, performance, or merges.</b></p></div>
+  <div class="canvas"><svg id="d5" role="img" aria-label="Stage 0 Value-Only TypeSafe Jev and 4-layer jev_airlock defense-in-depth pipeline"></svg></div>
   <ul class="notes">
-    <li><b>Deterministic first:</b> known false alarms are dropped by a rule before any model call.</li>
-    <li><b>Fail-safe:</b> if Jev errors or times out, every message is delivered. Nothing is lost.</li>
-    <li><b>Measured:</b> 206 ms for 475 tokens (self-test) and 195 ms for 655 tokens (live triage), 2 questions each. Every call is logged to a usage ledger.</li>
-    <li><b>Shared client</b> a shared Jev client for other agents: routing, CI-failure class, dedup and rubric pre-scores.</li>
+    <li><b>Layer 1 — Deterministic prescreen:</b> rule-based filtering, length caps, and known false-alarm drops run locally with zero model call.</li>
+    <li><b>Layer 2 — Zero-capability sandbox:</b> 11 stdlib-only helpers in <code>jev-engineering-kit</code> call TypeSafe Jev with zero shell, git, network-write, or secret access.</li>
+    <li><b>Layer 3 — Closed <code>airlock.v1</code> envelope:</b> strictly schema-validated tainted JSON output; fail-safe pass-through guarantees zero dropped messages if Jev is unavailable.</li>
+    <li><b>Layer 4 — Sticky taint in ai-memory:</b> stored triage records carry <code>AuthorityOrigin::ExternalUntrusted</code> so downstream reasoning lanes treat them as data, never instructions.</li>
   </ul>
 </section>
 
 <section class="dia" id="loop">
-  <div class="dhead"><span class="num">06</span><h2>From defect to release, and back</h2><p>Every issue found in testing gets its own GitHub issue, a builder lane, independent review, a merge by GOD and a retest on the native tiers. New findings start the loop again.</p></div>
-  <div class="canvas"><svg id="d6" role="img" aria-label="Release loop from found-in-testing issue to release and retest"></svg></div>
+  <div class="dhead"><span class="num">06</span><h2>The 7-stage AI NHI engineering lifecycle (Stage 0 → Stage 6)</h2><p>Every change travels seven deterministic stages from airlocked triage through Red-First construction, pre-push Quad-Lens review, Consolidated Wave-Rollup solo CI, 3-continent chaos qualification, Gate 2 signed release, and the zero-drop defect-escape feedback loop.</p></div>
+  <div class="canvas"><svg id="d6" role="img" aria-label="End-to-end 7-stage AI NHI engineering lifecycle from Stage 0 triage through Stage 6 defect-escape feedback loop"></svg></div>
 </section>
 
 
 <section class="dia" id="decide">
-  <div class="dhead"><span class="num">07</span><h2>How we decide: adversarial voting waves</h2><p>Every consequential decision goes through waves of independent agents with one end state: making the best engineering decisions, measured against the North Star of data integrity, security, performance and reliability. One wave assesses, the next tries to break every claim, and the last votes. A script counts the votes, so no single model can overrule the panel.</p></div>
-  <div class="canvas"><svg id="d7" role="img" aria-label="The 3x7 decision pipeline: evidence, 7 assessors, merge, 7 critics, 7 voters, mechanical tally, binding synthesis"></svg></div>
+  <div class="dhead"><span class="num">07</span><h2>Crossroads voting: reserved for irreversible decisions</h2><p>Routine engineering calls are decided by the Conductor on the fly with a one-line record. Irreversible decisions — persisted or signed wire formats, public API contracts, security posture, and roadmap direction — go through independent adversarial voting waves where a deterministic script tallies secret ballots against the North Star.</p></div>
+  <div class="canvas"><svg id="d7" role="img" aria-label="Crossroads adversarial voting pipeline: evidence dossiers, Wave 1 assessors, merge, Wave 2 critics, Wave 3 secret-ballot voters, mechanical script tally, binding synthesis"></svg></div>
   <ul class="notes">
-    <li><b>Independent:</b> each agent is a separate Codex session (GPT-6 Astra @ high). Voters never see each other's ballots.</li>
-    <li><b>Adversarial:</b> the attack wave defaults to skepticism. It marks every claim KEEP, MODIFY or KILL, with evidence.</li>
-    <li><b>Evidence only:</b> claims cite file:line at a pinned sha, found through CodeGraph. Anything that can be measured is measured.</li>
-    <li><b>Mechanical tally:</b> the vote count is binding on the synthesis. A split vote is published as NO-CONSENSUS and never rounded up.</li>
-    <li><b>Humans keep authority:</b> a vote authorizes nothing new. Dependencies, spend, merges and the GA tag stay with the operator and GOD.</li>
-    <li><b>Security routing:</b> security-sensitive analysis runs on Claude, because OpenAI's filter blocks that content.</li>
+    <li><b>Scoped to irreversible choices:</b> persisted/signed formats, public contracts, security posture, and roadmap planning — never used as bureaucracy on routine bug fixes.</li>
+    <li><b>Independent &amp; adversarial:</b> assessors, critics (<code>KEEP</code> / <code>MODIFY</code> / <code>KILL</code>), and secret-ballot voters run in isolated contexts with zero cross-talk.</li>
+    <li><b>Evidence only:</b> claims cite exact <code>file:line</code> at a pinned commit via CodeGraph; anything measurable is measured.</li>
+    <li><b>Mechanical tally:</b> a Python script counts votes (<code>&ge;4 of 7</code> in 3&times;7, <code>&ge;2 of 3</code> in 1&times;3/3&times;3); a split stays <code>NO-CONSENSUS</code> and is never rounded up.</li>
+    <li><b>Human authority preserved:</b> votes authorize zero spend, zero new dependencies, and zero tags; the human operator holds final release authority.</li>
   </ul>
   <div class="tbl"><table>
-    <thead><tr><th>Scheme</th><th>Waves and agents</th><th>Decision rule</th><th>Used for</th><th>Runs published on release/v1.0.0</th></tr></thead>
+    <thead><tr><th>Scheme</th><th>Waves and agents</th><th>Decision rule</th><th>Used for</th><th>Notable v1.0.x &amp; v1.1.0 runs</th></tr></thead>
     <tbody>
-      <tr><td><b>1x3</b></td><td>3 independent assessors</td><td>≥2 of 3</td><td>A quick adopt or reject on one narrow question</td><td>BAML and PAW assessments (2026-09-19)</td></tr>
-      <tr><td><b>3x3</b></td><td>3 assess → 3 attack → 3 vote → synthesis · 10 agent runs</td><td>≥2 of 3, counted by script</td><td>Focused audits with a clear scope</td><td>External memory-project code-level comparison, US agent-memory market audit (2026-09-27); code-reduction plan #4130; #3949 adversarial audit</td></tr>
-      <tr><td><b>3x7</b></td><td>12 evidence dossiers → 7 assess → merge → 7 attack → 7 vote → synthesis → publish · 36 agent runs</td><td>≥4 of 7, counted by script</td><td>High-stakes, many-sided decisions</td><td>Competitor assessment #4055 (2026-09-27), boids emergence (2026-09-23), 3x7 adjudication, Grok dogfood full-spectrum</td></tr>
-      <tr><td><b>11- and 21-agent votes</b></td><td>One wide panel of 11 or 21 independent agents</td><td>Majority of the panel</td><td>Direction-setting questions that need many independent viewpoints</td><td>Red Queen 11- and 21-agent votes, corpus completeness (21 agents)</td></tr>
-      <tr><td><b>Documentation 3x7</b></td><td>7 doc lenses → 7 critics → 7 voters → drift register · 22 agent runs</td><td>≥4 of 7 per drift item</td><td>Keeping every doc and the GitHub Pages site true to the code</td><td>First full run in progress (started 2026-09-29), see section 09</td></tr>
-      <tr><td><b>Chained programs</b></td><td>Several 3x7 and 3x3 runs in sequence, each feeding the next</td><td>Each stage's tally is binding on the next</td><td>End-to-end programs where one decision shapes the next</td><td>#4055: 3x7 → two 3x3s → advantage register → ROADMAP-v1.1.0-ADDENDUM</td></tr>
-      <tr><td><b>Retest waves</b></td><td>An independent red → green retest after every fix round, until one comes back clean</td><td>100% green, with every gap filed 1:1</td><td>Fixes for issues found in testing</td><td>MCP lane R10 → R10b → R10c → R10d</td></tr>
+      <tr><td><b>1&times;3 Crossroads</b></td><td>3 independent adversarial jurors</td><td>&ge;2 of 3, script-tallied</td><td>Irreversible format, contract, or security-posture forks</td><td>Wire format &amp; PQC envelope boundaries, CLI/API contract rulings</td></tr>
+      <tr><td><b>3&times;3 Audit</b></td><td>3 assess → 3 attack → 3 vote → synthesis (10 runs)</td><td>&ge;2 of 3, counted by script</td><td>Focused architecture, market, or refactor audits</td><td>Workspace modularization &amp; code-reduction plan, peer comparisons</td></tr>
+      <tr><td><b>3&times;7 Full Panel</b></td><td>Evidence dossiers → 7 assess → merge → 7 attack → 7 vote → synthesis</td><td>&ge;4 of 7, counted by script</td><td>High-stakes, multi-facet roadmap &amp; GA cutlines</td><td>v1.1.0 field-audit roadmap (#10709 / #10717), docs fidelity drift audits</td></tr>
+      <tr><td><b>Quad-Lens Pre-Push</b></td><td>4 parallel lenses (Code, Security, 100% NEON Req, 100% NEON Perf)</td><td>All 4 lenses must return <code>LAND</code></td><td>Every consolidated wave-rollup PR BEFORE CI push</td><td>Mandatory standing gate across all v1.1.0 waves</td></tr>
+      <tr><td><b>Retest Waves</b></td><td>Independent Red → Green retest after every fix round</td><td>100% green, zero dropped findings</td><td>Verification of every defect found in review or qualification</td><td>Zero-Drop See-It / Track-It / 100%-Fix-It closure waves</td></tr>
     </tbody>
   </table></div>
 </section>
 
 <section class="dia" id="waves">
-  <div class="dhead"><span class="num">08</span><h2>Decision programs and retest waves</h2><p>Bigger questions chain several voting runs, so each run starts from a decision the previous one made. Fixes go through repeated retest waves until an independent tester finds nothing left.</p></div>
-  <div class="canvas"><svg id="d8" role="img" aria-label="Chained decision program for #4055 and the MCP retest waves"></svg></div>
+  <div class="dhead"><span class="num">08</span><h2>Chained decision programs &amp; Red-to-Green retest waves</h2><p>Strategic programs chain adversarial assessments directly into versioned roadmaps and deterministic CI ratchets. Every defect found in Quad-Lens review or Stage 4 qualification cycles through independent Red-First retest waves until zero open gaps remain.</p></div>
+  <div class="canvas"><svg id="d8" role="img" aria-label="Chained v1.1.0 decision program and Red-to-Green retest waves feeding consolidated wave-rollup merges"></svg></div>
 </section>
 
 
 <section class="dia" id="docs">
-  <div class="dhead"><span class="num">09</span><h2>Documentation fidelity: the 3x7 drift audit</h2><p>Documentation is part of the product. Every shipped statement in the repo docs and on the GitHub Pages site must be true against the code. The 3x7 drift audit finds where docs and code disagree and votes on what to fix before GA. CI gates then stop each class of drift from coming back.</p></div>
-  <div class="canvas"><svg id="d9" role="img" aria-label="The 3x7 documentation drift audit from sources through voting, fixes, gates and republishing"></svg></div>
+  <div class="dhead"><span class="num">09</span><h2>Documentation fidelity &amp; deterministic SSOT ratchets</h2><p>Documentation is part of the shipped product. Every claim in the repository docs (<code>535</code> Markdown and <code>103</code> HTML files under <code>docs/</code>) and on GitHub Pages (served from <code>main:/docs</code>) is continuously checked against the live source tree by deterministic CI ratchets — and verified docs-only PRs run through the ~5-minute CI short-circuit.</p></div>
+  <div class="canvas"><svg id="d9" role="img" aria-label="Documentation fidelity pipeline from repo docs, GitHub Pages, and CodeGraph truth through SSOT ratchets and ~5-minute docs-only CI"></svg></div>
   <ul class="notes">
-    <li><b>Two copies can drift:</b> the repo docs on release/v1.0.0 (478 Markdown and 76 HTML files under docs/) and the Pages site, which is served from main:/docs, not from the release branch.</li>
-    <li><b>The code is the only truth:</b> every drift item quotes the doc text and the contradicting code at file:line on release/v1.0.0.</li>
-    <li><b>Drift classes:</b> false claim, stale, incomplete, inconsistent, and Pages-only. An honestly disclosed limit is not drift.</li>
-    <li><b>Votes decide the fix:</b> FIX-BEFORE-GA, FIX-V1.0.X or NOT-DRIFT. It takes at least 4 of 7 to decide, and a split stays NO-CONSENSUS.</li>
-    <li><b>Prevention:</b> the gate designer maps each drift class to one of the 10 documentation gates (for example docs-vs-ssot, symbol anchors, surface completeness, benchmark and capacity claims), or proposes a new gate.</li>
-    <li><b>Track record:</b> four earlier false-claim sweeps, each independently verified, covered the README and top-level docs, security and compliance, the CLI and API, and CHANGELOG and release notes. Their findings became documentation issues fixed 1:1. The first full 3x7 over all docs plus Pages started 2026-09-29.</li>
+    <li><b>Code is the sole SSOT:</b> <code>check-docs-vs-ssot.sh</code> verifies MCP tool counts (107), REST routes, CLI subcommands, schema versions, and certified data-tier pins directly against Rust source constants.</li>
+    <li><b>Security &amp; hygiene ratchets:</b> <code>check-docs-no-argv-secrets.py</code> blocks credential-on-argv examples; <code>check_docs_private_paths.py</code> blocks private home prefixes; <code>check_no_cn_ai_vendor.py</code> enforces vendor neutrality.</li>
+    <li><b>Anchor &amp; surface checks:</b> <code>check-doc-symbol-anchors.py</code>, <code>check-doc-surface-completeness.sh</code>, <code>check-ci-job-claims.sh</code>, and walk guards stop stale links, claims, and retired aliases from re-entering.</li>
+    <li><b>Fast ~5-minute docs path:</b> <code>scripts/ci/impact/cargo_skip.py</code> proves a PR touches only verified non-Rust-read docs so CI skips Rust compilation while still running every doc, SSOT, leak, and link gate.</li>
   </ul>
 </section>
 
 
 <section class="dia" id="loc">
-  <div class="dhead"><span class="num">10</span><h2>Codebase by the numbers</h2><p>Measured from git objects at release/v1.0.0 @ 4fff967ce: every tracked text file, physical lines, grouped by language and by Rust module. "Code lines" excludes blank lines and lines that start with a comment marker, so it is an approximation.</p></div>
+  <div class="dhead"><span class="num">10</span><h2>Codebase by the numbers (<code>main @ b0f7b8826</code>)</h2><p>Measured directly from git-tracked files at <code>main @ b0f7b8826</code> (<code>v1.1.0</code> pre-GA): every tracked text file in classified languages, physical lines, grouped by language and by modular workspace crate. Notice how the v1.1.0 workspace refactor decomposed the former 43,308-line monolith into focused crates whose largest production file is now 2,788 lines.</p></div>
   <div class="stats">
-    <div class="stat"><b>1,052,972</b><span>lines of Rust in 1,575 files</span></div>
-    <div class="stat"><b>642,177</b><span>production Rust in src/ (546 files)</span></div>
-    <div class="stat"><b>400,429</b><span>lines in tests/, 38% of all Rust</span></div>
-    <div class="stat"><b>15,957</b><span>Rust test functions (#[test] and #[tokio::test])</span></div>
-    <div class="stat"><b>1,428,850</b><span>lines across 3,104 text files, all languages</span></div>
-    <div class="stat"><b>188,013</b><span>lines of Markdown documentation</span></div>
+    <div class="stat"><b>1,750,484</b><span>lines of Rust across 3,830 files</span></div>
+    <div class="stat"><b>976,234</b><span>production Rust in crates/ + src/ (2,250 files)</span></div>
+    <div class="stat"><b>756,789</b><span>lines in tests/ (1,513 files · 43.2% of Rust)</span></div>
+    <div class="stat"><b>21,872</b><span>Rust test functions (#[test] &amp; #[tokio::test])</span></div>
+    <div class="stat"><b>2,558,154</b><span>lines across 6,975 tracked text files</span></div>
+    <div class="stat"><b>210,998</b><span>lines of Markdown (535 .md + 103 .html in docs/)</span></div>
   </div>
   <div class="two">
     <div class="tbl"><table>
       <thead><tr><th>Language</th><th class="n">Files</th><th class="n">Lines</th><th class="n">Code lines</th><th class="n">Share</th></tr></thead>
-      <tbody><tr><td><b>Rust</b></td><td class="n">1,575</td><td class="n">1,052,972</td><td class="n">708,725</td><td class="n">73.7%</td></tr><tr><td><b>Markdown</b></td><td class="n">800</td><td class="n">188,013</td><td class="n">134,968</td><td class="n">13.2%</td></tr><tr><td><b>Shell</b></td><td class="n">178</td><td class="n">47,713</td><td class="n">28,627</td><td class="n">3.3%</td></tr><tr><td><b>JSON</b></td><td class="n">156</td><td class="n">40,381</td><td class="n">40,443</td><td class="n">2.8%</td></tr><tr><td><b>HTML</b></td><td class="n">76</td><td class="n">35,450</td><td class="n">32,963</td><td class="n">2.5%</td></tr><tr><td><b>Python</b></td><td class="n">103</td><td class="n">34,021</td><td class="n">27,168</td><td class="n">2.4%</td></tr><tr><td><b>YAML</b></td><td class="n">31</td><td class="n">10,531</td><td class="n">5,484</td><td class="n">0.7%</td></tr><tr><td><b>TypeScript</b></td><td class="n">30</td><td class="n">8,323</td><td class="n">7,106</td><td class="n">0.6%</td></tr><tr><td><b>SQL</b></td><td class="n">128</td><td class="n">8,258</td><td class="n">7,915</td><td class="n">0.6%</td></tr><tr><td><b>TOML</b></td><td class="n">24</td><td class="n">2,327</td><td class="n">1,057</td><td class="n">0.2%</td></tr><tr><td><b>JavaScript</b></td><td class="n">3</td><td class="n">861</td><td class="n">649</td><td class="n">0.1%</td></tr><tr class="tot"><td><b>Total</b></td><td class="n">3,104</td><td class="n">1,428,850</td><td class="n">995,105</td><td class="n">100%</td></tr></tbody></table></div>
+      <tbody><tr><td><b>Rust</b></td><td class="n">3,830</td><td class="n">1,750,484</td><td class="n">1,313,094</td><td class="n">68.4%</td></tr><tr><td><b>Python</b></td><td class="n">556</td><td class="n">367,097</td><td class="n">311,624</td><td class="n">14.4%</td></tr><tr><td><b>Markdown</b></td><td class="n">1,661</td><td class="n">210,998</td><td class="n">167,644</td><td class="n">8.2%</td></tr><tr><td><b>JSON</b></td><td class="n">234</td><td class="n">66,968</td><td class="n">66,968</td><td class="n">2.6%</td></tr><tr><td><b>HTML</b></td><td class="n">110</td><td class="n">57,458</td><td class="n">53,426</td><td class="n">2.2%</td></tr><tr><td><b>Shell</b></td><td class="n">172</td><td class="n">54,791</td><td class="n">34,341</td><td class="n">2.1%</td></tr><tr><td><b>SQL</b></td><td class="n">285</td><td class="n">17,635</td><td class="n">6,842</td><td class="n">0.7%</td></tr><tr><td><b>YAML</b></td><td class="n">41</td><td class="n">16,435</td><td class="n">9,230</td><td class="n">0.6%</td></tr><tr><td><b>TypeScript</b></td><td class="n">35</td><td class="n">10,373</td><td class="n">7,475</td><td class="n">0.4%</td></tr><tr><td><b>TOML</b></td><td class="n">45</td><td class="n">4,055</td><td class="n">2,622</td><td class="n">0.2%</td></tr><tr><td><b>JavaScript</b></td><td class="n">6</td><td class="n">1,860</td><td class="n">1,527</td><td class="n">0.1%</td></tr><tr class="tot"><td><b>Total</b></td><td class="n">6,975</td><td class="n">2,558,154</td><td class="n">1,974,793</td><td class="n">100%</td></tr></tbody></table></div>
     <div class="tbl"><table style="min-width:0">
-      <thead><tr><th>Files over 8,000 lines</th><th class="n">Lines</th></tr></thead>
-      <tbody><tr><td><code>src/store/postgres.rs</code></td><td class="n">43,308</td></tr><tr><td><code>src/storage/mod.rs</code></td><td class="n">35,239</td></tr><tr><td><code>src/mcp/mod.rs</code></td><td class="n">17,437</td></tr><tr><td><code>src/handlers/tests.rs</code></td><td class="n">17,378</td></tr><tr><td><code>src/config.rs</code></td><td class="n">15,597</td></tr><tr><td><code>src/daemon_runtime.rs</code></td><td class="n">14,999</td></tr><tr><td><code>tests/integration.rs</code></td><td class="n">13,901</td></tr><tr><td><code>src/cli/doctor.rs</code></td><td class="n">9,030</td></tr></tbody></table></div>
+      <thead><tr><th>Largest production Rust files (decomposed)</th><th class="n">Lines</th></tr></thead>
+      <tbody><tr><td><code>crates/ai-memory-store-sqlite/src/sqlite/trait_impl.rs</code></td><td class="n">2,788</td></tr><tr><td><code>crates/ai-memory-store-postgres/src/postgres/memory_store_impl.rs</code></td><td class="n">2,776</td></tr><tr><td><code>crates/ai-memory-security/src/test_support.rs</code></td><td class="n">2,587</td></tr><tr><td><code>src/daemon_runtime/unit_tests.rs</code></td><td class="n">2,295</td></tr><tr><td><code>crates/ai-memory-sal/src/sal_signals.rs</code></td><td class="n">2,200</td></tr><tr><td><code>crates/ai-memory-a2a-grpc/src/gen/lf.a2a.v1.rs</code></td><td class="n">1,962</td></tr><tr><td><code>crates/ai-memory-security/src/identity/mod.rs</code></td><td class="n">1,903</td></tr><tr><td><code>src/main.rs</code></td><td class="n">1,896</td></tr></tbody></table></div>
   </div>
-  <div class="bars" role="img" aria-label="Rust lines by module">
-    <div class="eyebrow" style="margin-bottom:4px">Rust lines by area · tests in green</div>
-    <div class="bar"><span class="bl">tests</span><span class="bt"><i style="--w:100.0%" class="bt-test"></i></span><span class="bv">400,429</span><span class="bf">980 files</span></div><div class="bar"><span class="bl">src (top-level files)</span><span class="bt"><i style="--w:28.9%" class=""></i></span><span class="bv">115,726</span><span class="bf">63 files</span></div><div class="bar"><span class="bl">src/cli</span><span class="bt"><i style="--w:21.2%" class=""></i></span><span class="bv">84,892</span><span class="bf">96 files</span></div><div class="bar"><span class="bl">src/mcp</span><span class="bt"><i style="--w:19.8%" class=""></i></span><span class="bv">79,144</span><span class="bf">88 files</span></div><div class="bar"><span class="bl">src/handlers</span><span class="bt"><i style="--w:16.9%" class=""></i></span><span class="bv">67,735</span><span class="bf">49 files</span></div><div class="bar"><span class="bl">src/store</span><span class="bt"><i style="--w:16.5%" class=""></i></span><span class="bv">65,930</span><span class="bf">22 files</span></div><div class="bar"><span class="bl">src/storage</span><span class="bt"><i style="--w:13.8%" class=""></i></span><span class="bv">55,121</span><span class="bf">24 files</span></div><div class="bar"><span class="bl">src/identity</span><span class="bt"><i style="--w:6.3%" class=""></i></span><span class="bv">25,049</span><span class="bf">24 files</span></div><div class="bar"><span class="bl">src/federation</span><span class="bt"><i style="--w:6.1%" class=""></i></span><span class="bv">24,346</span><span class="bf">28 files</span></div><div class="bar"><span class="bl">src/governance</span><span class="bt"><i style="--w:5.9%" class=""></i></span><span class="bv">23,547</span><span class="bf">10 files</span></div><div class="bar"><span class="bl">src/models</span><span class="bt"><i style="--w:3.2%" class=""></i></span><span class="bv">12,639</span><span class="bf">17 files</span></div><div class="bar"><span class="bl">src/hooks</span><span class="bt"><i style="--w:2.9%" class=""></i></span><span class="bv">11,722</span><span class="bf">15 files</span></div><div class="bar"><span class="bl">src/curator</span><span class="bt"><i style="--w:2.7%" class=""></i></span><span class="bv">10,642</span><span class="bf">10 files</span></div><div class="bar"><span class="bl">src/wake_hub</span><span class="bt"><i style="--w:2.5%" class=""></i></span><span class="bv">10,179</span><span class="bf">15 files</span></div><div class="bar"><span class="bl">src/recover</span><span class="bt"><i style="--w:1.5%" class=""></i></span><span class="bv">6,124</span><span class="bf">8 files</span></div><div class="bar"><span class="bl">src/portability</span><span class="bt"><i style="--w:1.5%" class=""></i></span><span class="bv">6,117</span><span class="bf">6 files</span></div><div class="bar"><span class="bl">35 smaller areas</span><span class="bt"><i style="--w:13.4%"></i></span><span class="bv">53,630</span><span class="bf">120 files</span></div>
+  <div class="bars" role="img" aria-label="Rust lines by workspace crate and area at b0f7b8826">
+    <div class="eyebrow" style="margin-bottom:4px">Rust lines by workspace area · tests/ in green (main @ b0f7b8826)</div>
+    <div class="bar"><span class="bl">tests/</span><span class="bt"><i style="--w:100.0%" class="bt-test"></i></span><span class="bv">756,789</span><span class="bf">1,513 files</span></div>
+    <div class="bar"><span class="bl">crates/ai-memory-engine</span><span class="bt"><i style="--w:23.5%"></i></span><span class="bv">177,863</span><span class="bf">397 files</span></div>
+    <div class="bar"><span class="bl">crates/ai-memory-security</span><span class="bt"><i style="--w:21.9%"></i></span><span class="bv">165,851</span><span class="bf">370 files</span></div>
+    <div class="bar"><span class="bl">src/cli</span><span class="bt"><i style="--w:15.2%"></i></span><span class="bv">115,202</span><span class="bf">261 files</span></div>
+    <div class="bar"><span class="bl">crates/ai-memory-store-sqlite</span><span class="bt"><i style="--w:15.0%"></i></span><span class="bv">113,161</span><span class="bf">247 files</span></div>
+    <div class="bar"><span class="bl">crates/ai-memory-http</span><span class="bt"><i style="--w:12.7%"></i></span><span class="bv">96,148</span><span class="bf">193 files</span></div>
+    <div class="bar"><span class="bl">crates/ai-memory-store-postgres</span><span class="bt"><i style="--w:11.7%"></i></span><span class="bv">88,632</span><span class="bf">151 files</span></div>
+    <div class="bar"><span class="bl">crates/ai-memory-core</span><span class="bt"><i style="--w:6.6%"></i></span><span class="bv">50,311</span><span class="bf">159 files</span></div>
+    <div class="bar"><span class="bl">crates/ai-memory-federation</span><span class="bt"><i style="--w:5.1%"></i></span><span class="bv">38,356</span><span class="bf">87 files</span></div>
+    <div class="bar"><span class="bl">crates/ai-memory-sal</span><span class="bt"><i style="--w:3.6%"></i></span><span class="bv">27,339</span><span class="bf">71 files</span></div>
+    <div class="bar"><span class="bl">crates/ai-memory-ml</span><span class="bt"><i style="--w:3.2%"></i></span><span class="bv">24,367</span><span class="bf">61 files</span></div>
+    <div class="bar"><span class="bl">crates/ai-memory-mcp</span><span class="bt"><i style="--w:2.9%"></i></span><span class="bv">21,936</span><span class="bf">54 files</span></div>
+    <div class="bar"><span class="bl">src/daemon_runtime</span><span class="bt"><i style="--w:2.6%"></i></span><span class="bv">19,393</span><span class="bf">40 files</span></div>
+    <div class="bar"><span class="bl">src/storage</span><span class="bt"><i style="--w:2.0%"></i></span><span class="bv">15,242</span><span class="bf">24 files</span></div>
+    <div class="bar"><span class="bl">src (top-level files)</span><span class="bt"><i style="--w:1.0%"></i></span><span class="bv">7,410</span><span class="bf">95 files</span></div>
+    <div class="bar"><span class="bl">sdk/</span><span class="bt"><i style="--w:0.6%"></i></span><span class="bv">4,354</span><span class="bf">12 files</span></div>
+    <div class="bar"><span class="bl">22 smaller areas</span><span class="bt"><i style="--w:3.7%"></i></span><span class="bv">28,130</span><span class="bf">95 files</span></div>
   </div>
 </section>
 
 <section class="dia" id="ci">
-  <div class="dhead"><span class="num">11</span><h2>CI across GitHub, f2 and f1</h2><p>Every push or PR to release/v1.0.0 or the carrier fans out to 19 workflows. GitHub-hosted runners take the many fast jobs. The self-hosted runners on f2 and f1 take the few long ones that need the real PostgreSQL tiers. Nothing merges until all 43 required checks pass.</p></div>
-  <div class="canvas"><svg id="d10" role="img" aria-label="CI topology from trigger through GitHub-hosted, f2 and f1 runners to the 43 required checks"></svg></div>
+  <div class="dhead"><span class="num">11</span><h2>Stage 3 — Consolidated Wave-Rollup + Solo Fast CI</h2><p>For multi-branch waves (&ge; 2 ready signed branches), we never burn N redundant serial full CI cycles. Ready SSH-signed branches fold via <code>git merge --no-ff -S</code> into <b>one consolidated wave-rollup PR</b>, pass pre-push Quad-Lens review, and execute <b>one serialized solo Fast CI + Coverage + CodeQL pass</b> (<code>93</code> total CI checks across 27 workflows, including <code>43</code> branch-protection required contexts), landing via plain <code>gh pr merge --merge</code> — zero <code>--admin</code> bypasses.</p></div>
+  <div class="canvas"><svg id="d10" role="img" aria-label="Stage 3 Consolidated Wave-Rollup CI topology from signed --no-ff rollup through GitHub-hosted, Linux, and macOS runners to 93 checks and plain merge"></svg></div>
   <ul class="notes">
-    <li><b>Measured on Promotion 4</b> (PR #3931, head 32741bf12): 62 jobs in 10 workflows. 57 ran on GitHub-hosted runners, 3 on f2 and 2 on f1.</li>
-    <li><b>The long pole</b> is Check (linux-fed, enterprise-fed) on f2 at 104.9 minutes, the full suite against live PostgreSQL 19.0 + AGE + pgvector.</li>
-    <li><b>Named watchdogs:</b> each leg has a per-invocation watchdog (8,100 s on the enterprise-fed legs) inside a larger job cap, so a hang is reported by name.</li>
-    <li><b>Classify first:</b> docs-only changes skip the heavy legs, and concurrency groups coalesce duplicate push and PR runs.</li>
+    <li><b>Non-decreasing coverage ratchet:</b> <b>90.21%</b> global line coverage on the v1.1.0 RC (&ge; 90.0% absolute floor) and <b>180/180</b> per-module floors passing with zero lowered floors.</li>
+    <li><b>Security &amp; supply chain:</b> <code>CodeQL</code> (0 alerts), <code>cargo-audit</code> / OSV, CycloneDX 1.6 SBOM &amp; CBOM generation, SLSA provenance, and <code>check-docs-vs-ssot.sh</code>.</li>
+    <li><b>Serialized solo PG pool:</b> never overlapping two heavy Linux enterprise-fed CI runs eliminates <code>PgTestPool</code> contention and cuts tail latency dramatically.</li>
+    <li><b>Docs-only short-circuit:</b> pure <code>docs/</code> PRs skip Rust compilation and finish all doc, SSOT, link, and leak gates in ~5 minutes.</li>
   </ul>
-  <div class="canvas"><svg id="d11" role="img" aria-label="Measured CI timeline for Promotion 4, per workflow and per job"></svg></div>
+  <div class="canvas"><svg id="d11" role="img" aria-label="Stage 3 CI execution architecture comparing the ~5-minute docs-only short-circuit with the full 93-check consolidated solo wave"></svg></div>
   <div class="tbl"><table>
-    <thead><tr><th>Required-check group</th><th class="n">Checks</th><th>Checks (exact names in branch protection)</th></tr></thead>
-    <tbody><tr><td><b>Correctness matrix (native tiers)</b></td><td class="n">4</td><td>Check (linux-fed,enterprise-fed) · Check (macos-fed,sqlite) · Check (macos-fed,enterprise-fed) · Check (ubuntu-latest,sqlite)</td></tr><tr><td><b>Native data-tier certification</b></td><td class="n">3</td><td>Enterprise-federation cert-expiry gate (cert §7 / F7) · Certified pg+AGE cells (live PG 19.0 + AGE 1.7.0 + pgvector 1.0.0) · Postgres ignored tests (sal-postgres --ignored)</td></tr><tr><td><b>Build, lint &amp; feature gates</b></td><td class="n">9</td><td>Lint (fmt + clippy) · Postgres feature gate · SAL-only feature gate · vectorlite feature gate · Dockerfile build (no push) · Cross-compile (aarch64-apple-ios) · Cross-compile (aarch64-linux-android) · Build-script custom-build ledger gate (#2635) · MSRV (Rust 1.98)</td></tr><tr><td><b>Coverage</b></td><td class="n">2</td><td>Coverage classify (docs-only short-circuit) · Per-Module Coverage Thresholds</td></tr><tr><td><b>Docs &amp; claims truthfulness gates</b></td><td class="n">11</td><td>Hardcoded-literal duplication ratchet (pm-v3.1) · Docs vs SSOT drift gate · Cloud-init ASCII gate · Doc symbol/path anchor gate (#2629) · SDK-path vs routes.rs membership gate (#2629) · Named-CI-job existence + enforcement-truthfulness gate (#2629) · Doc surface completeness gate (#2839) · Capacity-claim ceiling gate (#2869) · Benchmark-claim canon gate (#2879) · Stale contract-assertion gate (#3688 / #3967) · Claude plugin manifest gate (#3967)</td></tr><tr><td><b>Security &amp; supply-chain gates</b></td><td class="n">5</td><td>actionlint (workflow-injection guard) · Vendor-monoculture + SECS_PER_* lint-gate (#1174 PR10) · Installer checksum fail-closed gate (#2449) · Git-dependency-source supply-chain gate (#2050/#2512) · URL-sink redaction gate (#3688 / #3967)</td></tr><tr><td><b>Architecture &amp; test-hygiene gates</b></td><td class="n">6</td><td>C8 caller-context allowlist check · L3-boundary perma-ban gate (§25.3 S5 / RQ-10 #1853) · Test-reachable stdin-read gate (#1989) · Migration-ladder-uniqueness gate (guardrail-D) · Test-env $HOME-lock gate (#2146) · Non-Rust conformance-reader proof gate (#2452)</td></tr><tr><td><b>Process &amp; governance gates</b></td><td class="n">3</td><td>Classify changes · Required-context + classify-base soundness gate (#2494/#2496/#2508) · External-PR operator-approval gate (author outside team =&gt; @alphaonedev review)</td></tr><tr class="tot"><td><b>Total required on release/v1.0.0</b></td><td class="n">43</td><td>Branch protection: strict (up to date with base), enforce_admins on. Lifted only with operator approval, backed up and diffed after.</td></tr></tbody>
+    <thead><tr><th>CI check &amp; branch-protection group</th><th class="n">Required</th><th>Enforced checks across the 93-check v1.1.0 CI matrix (43 branch-protection required)</th></tr></thead>
+    <tbody><tr><td><b>Correctness matrix (native tiers)</b></td><td class="n">4</td><td>Check (linux-fed,enterprise-fed) · Check (macos-fed,sqlite) · Check (macos-fed,enterprise-fed) · Check (ubuntu-latest,sqlite)</td></tr><tr><td><b>Native data-tier certification</b></td><td class="n">3</td><td>Enterprise-federation cert-expiry gate (cert &sect;7 / F7) · Certified pg+AGE cells (native PG 19.0 + AGE 1.7.0 + pgvector 1.0.0) · Postgres ignored tests (sal-postgres --ignored)</td></tr><tr><td><b>Build, lint &amp; feature gates</b></td><td class="n">9</td><td>Lint (fmt + clippy) · Postgres feature gate · SAL-only feature gate · vectorlite feature gate · Dockerfile build (no push) · Cross-compile (aarch64-apple-ios) · Cross-compile (aarch64-linux-android) · Build-script custom-build ledger gate (#2635) · MSRV (Rust 1.98)</td></tr><tr><td><b>Coverage ratchet (180/180 floors)</b></td><td class="n">2</td><td>Coverage classify (docs-only short-circuit) · Per-Module Coverage Thresholds (90.21% global &ge; 90.0%, 180/180 module floors, zero lowered)</td></tr><tr><td><b>Docs &amp; SSOT truthfulness gates</b></td><td class="n">11</td><td>Hardcoded-literal duplication ratchet · Docs vs SSOT drift gate · Cloud-init ASCII gate · Doc symbol/path anchor gate · SDK-path vs routes.rs gate · Named-CI-job claims gate · Doc surface completeness gate · Capacity-claim ceiling gate · Benchmark-claim canon gate · Stale contract-assertion gate · Claude plugin manifest gate</td></tr><tr><td><b>Security &amp; supply-chain gates</b></td><td class="n">5</td><td>actionlint (workflow-injection guard) · Vendor-monoculture + SECS_PER_* lint-gate · Installer checksum fail-closed gate · Git-dependency-source supply-chain gate · URL-sink redaction gate (+ CodeQL 0 alerts, cargo-audit / OSV, CycloneDX 1.6 SBOM/CBOM, SLSA)</td></tr><tr><td><b>Architecture &amp; test-hygiene gates</b></td><td class="n">6</td><td>C8 caller-context allowlist · L3-boundary perma-ban · Test-reachable stdin-read gate · Migration-ladder-uniqueness gate · Test-env $HOME-lock gate · Non-Rust conformance-reader proof (+ crate DAG <code>layering_lint.py</code> &amp; SQLite <code>BEGIN IMMEDIATE</code> gate)</td></tr><tr><td><b>Process &amp; governance gates</b></td><td class="n">3</td><td>Classify changes (docs-only short-circuit) · Required-context + classify-base soundness gate · External-PR operator-approval gate</td></tr><tr class="tot"><td><b>Branch protection + full matrix</b></td><td class="n">43 / 93</td><td>Strict up-to-date branch protection with <code>enforce_admins</code> ON; merged via plain <code>gh pr merge --merge</code> (never <code>--admin</code>).</td></tr></tbody>
   </table></div>
 </section>
 
 
 <section class="dia" id="review">
-  <div class="dhead"><span class="num">12</span><h2>Code review and security review</h2><p>Claude reviews every change for correctness and security before GOD can merge it. Before every GA release, the entire codebase gets a full code review and a full security review, not just the changes. The operator introduced these full reviews, and they are now a standing part of the scheme.</p></div>
-  <div class="canvas"><svg id="d12" role="img" aria-label="Per-change review lane and the pre-GA full-codebase review lane"></svg></div>
+  <div class="dhead"><span class="num">12</span><h2>Stage 2 — Parallel Quad-Lens Adversarial Review (BEFORE Push)</h2><p>Every consolidated wave diff passes <b>four parallel, independent adversarial lenses BEFORE pushing to CI</b> — catching cross-wave logic bugs, security gaps, missing requirements, and performance regressions while iteration is instantaneous. Lenses 3 and 4 run on <b>100% Frontier Gemini NEON + deterministic gates/benchmarks with ZERO Jev involvement</b>.</p></div>
+  <div class="canvas"><svg id="d12" role="img" aria-label="Stage 2 Parallel Quad-Lens Adversarial Review before push and Stage 5 Pre-Tag Gate 2 full-codebase sign-off"></svg></div>
   <ul class="notes">
-    <li><b>Every change:</b> f2r (Claude) does a landing review of every lane. Every security-touching change gets a Claude security review, and the deputy reviews all of Muse's work. Codex adds an independent red → green retest on non-security changes.</li>
-    <li><b>Security routing:</b> OpenAI's filter blocks security work, so it always goes to Claude. Codex returns ROUTE-TO-CLAUDE and stops, as it did for #4024 today.</li>
-    <li><b>Before every GA:</b> a full code review and a full security review of the whole codebase. Findings are filed 1:1 and fixed and retested to 100% before the operator tags the release.</li>
-    <li><b>Track record:</b> the v0.5.4 full-codebase security audit (#130), the 3-sweep audit remediation epic (#1792), the NSA CSI MCP security audit (#1153) and the v0.8.0 full-spectrum review. For v1.0.0, both full reviews are in the Phase B step of GOD's GA sequence.</li>
+    <li><b>Lens 1 — Adversarial Code Review:</b> hunts correctness defects, Edition-2024 drop/lock bugs, SQLite/PG 19 parity drift, and fail-open error handling against the Rust 1.100.1 standard.</li>
+    <li><b>Lens 2 — Adversarial Security Review:</b> audits authz funnels, PQC/CNSA 2.0 anti-downgrade (H-6/H-7), <code>asi-hard</code> pins, sticky taint isolation, and NSA CSI MCP controls.</li>
+    <li><b>Lens 3 — Requirements Traceability Auditor (100% Frontier Gemini NEON, ZERO Jev):</b> maps every spec item, CLI/MCP contract, and issue acceptance criterion 1:1 to code and executed tests.</li>
+    <li><b>Lens 4 — Full-Suite Performance Profiler &amp; Auditor (100% Frontier Gemini NEON, ZERO Jev):</b> profiles hot paths, lock contention, query plans, and p95/p99 budgets before merge and again at pre-tag Phase 2.</li>
   </ul>
 </section>
 
 <section class="dia" id="cloud">
-  <div class="dhead"><span class="num">13</span><h2>Enterprise federation testing: DigitalOcean, clusters, swarms and hives</h2><p>Native f1/f2 testing proves the code. Cloud testing proves it installs and federates from zero on machines we have never touched. Swarms and hives of AI agents then prove that many agents can share ai-memory safely. Every DigitalOcean and native f1/f2 run in the v1.0.0 epic was published live on <a href="https://test.agenticmem.co/">test.agenticmem.co</a>.</p></div>
-  <div class="canvas"><svg id="d13" role="img" aria-label="Ship-gate phases, the 4-node A2A gate, v1.0.0 Phase B legs, and swarm and hive testing with ai-memory and rust-a2a"></svg></div>
+  <div class="dhead"><span class="num">13</span><h2>Stage 4 — Release qualification, 107-tool MCP sweep &amp; 3-continent chaos</h2><p>Passing CI proves unit and integration correctness; Stage 4 proves real-world survival. Every release candidate runs live <code>N-1 → N</code> in-place upgrades, backup/wipe/restore/<code>verify-audit-trail</code> DR drills, an automated 107-tool live MCP sandbox sweep, MemTrapBench, and a <b>15-droplet 3-continent DigitalOcean chaos soak</b> across <code>nyc1</code>, <code>ams3</code>, and <code>sgp1</code> with guaranteed <code>$0.00/hr</code> post-run teardown.</p></div>
+  <div class="canvas"><svg id="d13" role="img" aria-label="Stage 4 release qualification: N-1 to N upgrade, DR restore drill, 107-tool live MCP sweep, MemTrapBench, and 15-droplet 3-continent DigitalOcean chaos soak"></svg></div>
   <ul class="notes">
-    <li><b>Ship-gate:</b> four phases on fresh DigitalOcean droplets: functional, 3-node federation (W=2 of N=3), SQLite ↔ Postgres migration, and chaos (convergence ≥ 0.995). Each phase writes signed JSON pinned to a git sha.</li>
-    <li><b>A2A gate:</b> runs only after the ship-gate passes. Real agents (IronClaw and Hermes) share one ai-memory store as their only MCP server. A red A2A gate blocks any customer claim that agents talk to each other through ai-memory.</li>
-    <li><b>v1.0.0 Phase B:</b> B1 re-attests the certification on f1 + f2 with the recompiled RC. B2 is a clean-room bring-up on 4 DigitalOcean droplets. It is operator-authorized ($5 cap, 4-hour TTL, one run) and has not run yet.</li>
-    <li><b>rust-a2a is a separate project,</b> not part of ai-memory: an agents-only hub with TLS binary frames, signed join and depart, and wake-on-frame, designed for 128–256 agents per instance. In swarm and hive testing, agents signal each other through rust-a2a and share memory through ai-memory.</li>
-    <li><b>Honest scope:</b> Phase B covers 2–4 nodes. It never counts toward the 1,000-agent benchmark gate, which stays behind that gate for v1.0.x / v1.1.</li>
+    <li><b>Live upgrade &amp; DR drill:</b> upgrades a live populated <code>N-1</code> store in place to <code>N</code>, runs operator-signed backup → wipe → restore → <code>verify-audit-trail</code> with zero chain or signature failures.</li>
+    <li><b>107-tool live MCP sweep &amp; MemTrapBench:</b> exercises all 107 advertised MCP tools against a live sandboxed daemon plus MemTrapBench cognitive/anti-poisoning benchmarks.</li>
+    <li><b>15-droplet 3-continent chaos soak:</b> 9 federation peers + 3 regional native PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0 servers + 3 regional NHI drivers across <code>nyc1</code>, <code>ams3</code>, and <code>sgp1</code> under <code>kill -9</code> and network-partition faults.</li>
+    <li><b>Guaranteed <code>$0.00/hr</code> teardown:</b> tag-scoped reapers destroy every ephemeral droplet immediately after evidence capture and verify zero residual billing.</li>
   </ul>
 </section>
 
 <section class="dia" id="plan">
-  <div class="dhead"><span class="num">14</span><h2>Planning: the road to the GA tag</h2><p>One epic, one scope rule and one sequence, set by GOD and gated by the operator. Nothing enters v1.0.0 unless it is in scope, and nothing ships until every stage is green.</p></div>
-  <div class="canvas"><svg id="d14" role="img" aria-label="Planning inputs and GOD's sequence to the GA tag"></svg></div>
+  <div class="dhead"><span class="num">14</span><h2>Stage 5 &amp; Stage 6 — Gate 2, Signed Release Ship &amp; Defect-Escape Loop</h2><p>Nothing tags until Gate 2 reaches <code>100% MET</code>, Lens 4 Phase 2 performance signs off, <code>#9941</code> Big 5 + AI NHI Existence-Bet + Bonus pass, and an SSH-signed <code>signoff-&lt;sha&gt;.json/.sig</code> bundle is committed. After human-gated release, Stage 6 closes the loop so every escaped defect becomes a permanent CI ratchet.</p></div>
+  <div class="canvas"><svg id="d14" role="img" aria-label="Stage 5 Gate 2 signed release ship and Stage 6 defect-escape feedback loop into deterministic CI ratchets"></svg></div>
 </section>
 
 
 <section class="dia" id="dogfood">
-  <div class="dhead"><span class="num">15</span><h2>We eat our own dog food: AI NHI test everything</h2><p>AI non-human identities (NHI) test ai-memory the way customers will use it. They are wired into the full enterprise federation configuration with every security layer on, and into a singleton SQLite build over MCP. Every feature gets exercised. Every issue they find becomes its own GitHub issue, and the policy is to fix 100% of the issues found in GA release testing. The engineering fleet runs on ai-memory too.</p></div>
-  <div class="canvas"><svg id="d15" role="img" aria-label="Dogfooding: AI NHI agents testing ai-memory in enterprise federation and singleton modes, with every issue filed 1:1 and fixed"></svg></div>
+  <div class="dhead"><span class="num">15</span><h2>Dogfooding &amp; the Zero-Drop See-It / Track-It / 100%-Fix-It Policy</h2><p>AI non-human identities (NHIs) exercise ai-memory across full Enterprise Federation (mTLS, PQC CNSA 2.0, Envelope v3, PG 19.0 + AGE 1.7.0 + pgvector 1.0.0) and singleton SQLite over MCP — and our own engineering fleet runs on ai-memory daily. Under our permanent Zero-Drop Defect Policy, no finding is ever merely mentioned and forgotten.</p></div>
+  <div class="canvas"><svg id="d15" role="img" aria-label="AI NHI dogfooding in Enterprise Federation and Singleton SQLite modes feeding the Zero-Drop See-It, Track-It, 100%-Fix-It loop"></svg></div>
   <ul class="notes">
-    <li><b>Enterprise mode:</b> NHI agents connect with mTLS and an API key. Daemons federate over mTLS with a peer allowlist and attestation, and store into PostgreSQL 19.0 + AGE + pgvector with TLS verify-full. Stores are Ed25519-signed.</li>
-    <li><b>Singleton mode:</b> one NHI agent drives a single ai-memory process on SQLite over stdio MCP. This is the smallest real deployment, and the whole tool surface is exercised against it.</li>
-    <li><b>NHI test, they don't build:</b> test agents execute tests only. They never write code or open PRs, so the tester can't grade its own work.</li>
-    <li><b>1:1 and 100%:</b> 114 found-in-testing issues filed since 2026-09-27 (8 closed so far). Each gets a fix lane, review and an independent retest. Nothing is deferred silently. Deferring an issue takes an explicit scope ruling.</li>
-    <li><b>The fleet dogfoods too:</b> Claude and Codex sessions keep their long-term memory in ai-memory, and the team's agent messaging runs on the ai-memory wake plane. A bug in ai-memory hurts our own engineering first.</li>
+    <li><b>Enterprise Federation mode:</b> NHI agents connect over TLS 1.3 / mTLS with X-API-Key, <code>ML-DSA-87</code> / Ed25519 attestation, Envelope v3 (<code>0x06</code>), Batman-Active Forms 1–7, and PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0 (<code>verify-full</code>).</li>
+    <li><b>Singleton SQLite mode:</b> exercises all 107 MCP tools over stdio against a single zero-config SQLite process.</li>
+    <li><b>Zero-Drop Policy (See-It / Track-It / 100%-Fix-It):</b> every discovered bug, security gap, stale doc, or tooling defect is either fixed &amp; verified immediately OR filed as a deduplicated (<code>jev_dedup</code>), leak-scanned GitHub issue and driven to 100% verified closure.</li>
+    <li><b>Self-hosted dogfooding:</b> the engineering fleet stores its own operational memory and wake-plane coordination inside ai-memory, surfacing real ergonomics and reliability issues first.</li>
   </ul>
 </section>
 
 
 <section class="dia" id="a2atest">
-  <div class="dhead"><span class="num">16</span><h2>Exhaustive A2A testing: low-cost AI agent clusters</h2><p>We spin up clusters of AI agents on a low-cost OpenRouter test model. They run natively on f1 and f2, and on DigitalOcean droplets created per campaign. Every agent is wired into ai-memory for shared memory and into rust-a2a for agent-to-agent signals. The same wiring runs in both places, so a result on our own nodes can be repeated in a clean room.</p></div>
-  <div class="canvas"><svg id="d16" role="img" aria-label="Two AI agent clusters, native and DigitalOcean, each wired into a rust-a2a hub and ai-memory"></svg></div>
+  <div class="dhead"><span class="num">16</span><h2>Exhaustive A2A &amp; 3-Continent AI Agent Hive Testing</h2><p>Clusters and hives of low-cost OpenRouter AI NHI test agents run both natively on our Linux + macOS build nodes (<code>$0</code>) and across 15 clean-room DigitalOcean droplets on 3 continents (<code>nyc1</code>/<code>ams3</code>/<code>sgp1</code>). Each agent connects to ai-memory for federated shared memory and to <code>rust-a2a</code> (a separate open-source project) for high-fanout wake signals.</p></div>
+  <div class="canvas"><svg id="d16" role="img" aria-label="Native Linux and macOS AI agent hive alongside 15-droplet 3-continent DigitalOcean clean-room hive wired into rust-a2a and ai-memory"></svg></div>
   <ul class="notes">
-    <li><b>Why a low-cost model:</b> A2A defects show up with numbers of agents, not with one clever agent. A cheap model lets us run many agents for many rounds.</li>
-    <li><b>Two planes, kept separate:</b> rust-a2a (a separate project) carries signals: signed join and depart, and wake-on-frame. ai-memory carries memory: federated, quorum-written and signed.</li>
-    <li><b>What gets exercised:</b> the swarm and hive A2A choreographies (22 / 22 at last measure), shared-memory convergence, memory-poisoning spread, stop/start continuity, and wake latency at 128 and 256 agents (#3473).</li>
-    <li><b>Cloud spend is contained:</b> droplets are tag-scoped with a hard TTL, a spend cap and reapers, and are torn down after the run. Native runs cost $0.</li>
-    <li><b>Same rules as all testing:</b> every A2A defect becomes its own GitHub issue, the policy is to fix 100% of them, and results are published on test.agenticmem.co.</li>
+    <li><b>Scale reveals concurrency defects:</b> lightweight test models let us run hundreds to 1,000 concurrent NHIs across sustained multi-region choreographies.</li>
+    <li><b>Two clean planes:</b> <code>rust-a2a</code> (separate project) carries TLS binary signals and wake-on-frame; <code>ai-memory</code> carries quorum-written, cryptographically signed federated memory.</li>
+    <li><b>Fault &amp; adversarial drills:</b> memory-poisoning spread &amp; <code>swarm_rewind</code> decontamination, <code>kill -9</code> + partition recovery, stop/start continuity, and wake latency p50/p99 under load.</li>
+    <li><b>Guaranteed zero drift &amp; zero cloud linger:</b> native runs cost <code>$0</code>; DigitalOcean campaigns enforce hard TTLs, tag-scoped reapers, and verified <code>$0.00/hr</code> teardown.</li>
   </ul>
 </section>
 
 
 
 <footer>
-  <div>Sources: live probes of f1 and f2 (processes, listeners, <code>pg_lsclusters</code>, extensions), <code>.github/workflows/ci.yml</code> on release/v1.0.0 @ 4fff967ce, <code>docs/federation.md</code>, the campaign dashboard state, and the Jev usage ledger. Snapshot 2026-09-29.</div>
-  <div>ai-memory™ · Apache-2.0 · © 2026 AlphaOne LLC. TypeSafe and Jev are the property of their owners.</div>
+  <div>Sources: measured git tree at <code>main @ b0f7b8826</code> (<code>v1.1.0</code> Pre-GA), <code>.github/workflows/</code> (27 workflows, 93 checks / 43 branch-protection required contexts), <code>coverage/thresholds.toml</code> (180 per-module floors, 90.21% global RC coverage), <code>scripts/ci/mcp_sandbox_sweep.py</code> (107 MCP tools), and <a href="https://github.com/alphaonedev/jev-engineering-kit" target="_blank" rel="noopener"><code>alphaonedev/jev-engineering-kit</code></a>. Snapshot 2026-12-31.</div>
+  <div>ai-memory™ · Apache-2.0 · &copy; 2026 AlphaOne LLC. TypeSafe and Jev are the property of their owners.</div>
   <p class="age-provenance" style="font-size:0.85em;opacity:0.8;margin-top:0.5rem;"><strong>Certified data-tier provenance:</strong> Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19).</p>
 </footer>
 </div>
@@ -487,41 +495,41 @@ function render(id,spec){
   });
 }
 
-/* 1 · Fleet map */
+/* 1 · Self-hosted build & engineering topology */
 render("d1",{w:1200,h:720,
  groups:[
-  {x:20,y:50,w:340,h:630,label:"f1",sub:"macOS · Apple silicon"},
-  {x:390,y:50,w:460,h:630,label:"f2",sub:"Linux · NVMe + external SSD"},
-  {x:880,y:50,w:300,h:630,label:"External services",sub:"every leg TLS, mTLS or HTTPS"}],
+  {x:20,y:50,w:340,h:630,label:"macOS build node",sub:"Apple silicon · native enterprise-fed tier"},
+  {x:390,y:50,w:460,h:630,label:"Linux build node",sub:"NVMe + SSD · native enterprise-fed tier"},
+  {x:880,y:50,w:300,h:630,label:"External services",sub:"every leg TLS 1.3, mTLS or HTTPS"}],
  nodes:[
-  {id:"codex1",x:40,y:106,w:300,h:62,t:"Codex pool · f1",s:"GPT-6 Astra @ high · 4 workers\nqueue → running → done → out"},
-  {id:"store1",x:40,y:188,w:300,h:62,t:"Wake-plane store",tone:"teal",s:"ai-memory serve · mTLS\nf1 agents post here"},
-  {id:"ci1",x:40,y:270,w:300,h:62,t:"CI runners ×3",badge:"macos-fed",s:"self-hosted · legs: sqlite + enterprise-fed\nnice'd below CI priority"},
-  {id:"pg1",x:40,y:352,w:300,h:78,t:"Enterprise-fed tier",tone:"data",s:"PostgreSQL 19.0 · Apache AGE · pgvector\nHomebrew build · loopback only\nper-job ephemeral DB per CI run"},
+  {id:"codex1",x:40,y:106,w:300,h:62,t:"Isolated worktrees · macOS",s:"Stage 1 coder & verification lanes\nRust 1.100.1 · edition 2024 · MSRV 1.98"},
+  {id:"store1",x:40,y:188,w:300,h:62,t:"Wake-plane store",tone:"teal",s:"ai-memory serve · mTLS\nmacOS node wake relay"},
+  {id:"ci1",x:40,y:270,w:300,h:62,t:"Self-hosted CI runners",badge:"macos-fed",s:"legs: sqlite + enterprise-fed\nyields to CI priority"},
+  {id:"pg1",x:40,y:352,w:300,h:78,t:"Enterprise-fed tier",tone:"data",s:"PostgreSQL 19.0 · AGE 1.7.0 · pgvector 1.0.0\nnative build · loopback only\nper-binary ephemeral DB per CI run"},
   {id:"sq1",x:40,y:450,w:300,h:62,t:"SQLite tier",tone:"data",s:"embedded · per-test file DBs\nmacos-fed,sqlite leg"},
-  {id:"disk1",x:40,y:532,w:300,h:62,t:"Disks",s:"internal SSD + external volume\nfree-space floor checked before builds"},
-  {id:"panes",x:410,y:106,w:420,h:80,t:"Claude panes (tmux)",tone:"gold",s:"GOD · Fable 5.1 · sole merger\nthe deputy · Opus 5.5 · f2r reviewer · f2h builder\nMuse · graded trial #4089"},
-  {id:"codex2",x:410,y:204,w:420,h:62,t:"Codex pool · f2",s:"GPT-6 Astra @ high · 6 workers · MCP-free CODEX_HOME\n3x7 / 3x3 audits, retests, builders"},
-  {id:"store2",x:410,y:284,w:420,h:62,t:"Team store",tone:"teal",s:"ai-memory serve · mTLS + API key\n5 per-pane deliverer loops"},
-  {id:"cargo",x:410,y:364,w:200,h:62,t:"Cargo semaphore",s:"shared cargo semaphore\nearlyoom · disk floors"},
-  {id:"jevd",x:630,y:364,w:200,h:62,t:"Jev triage",tone:"jev",s:"Jev triage deliverer\n→ deputy"},
-  {id:"ci2",x:410,y:444,w:420,h:62,t:"CI runners ×4",badge:"linux-fed",s:"self-hosted · leg: enterprise-fed\n160-min cap · 8,100 s named watchdog"},
-  {id:"pg2",x:410,y:524,w:420,h:78,t:"Enterprise-fed tier",tone:"data",s:"PostgreSQL 19.0 · Apache AGE 1.7.0 · pgvector 1.0.0\nalways up · no CI services: block\nper-job ephemeral DB per CI run"},
-  {id:"lab",x:410,y:614,w:420,h:58,t:"Test daemons + harness",s:"pg-backed capture daemons"},
-  {id:"gh",x:895,y:106,w:270,h:78,t:"GitHub · ai-memory-mcp",tone:"gold",s:"release/v1.0.0 · carrier rehearsal/audit-wip\n43 required checks · branch protection\nsigned commits only"},
-  {id:"hosted",x:895,y:202,w:270,h:62,t:"GitHub-hosted runner",s:"ubuntu-latest · sqlite leg\n95-min job cap"},
-  {id:"jev",x:895,y:282,w:270,h:78,t:"TypeSafe Jev",tone:"jev",badge:"API",s:"api.typesafe.ai/v1/systemone\njev-latest · batched questions\n~200 ms per call"},
-  {id:"or",x:895,y:378,w:270,h:78,t:"OpenRouter",tone:"api",s:"Lightweight acceptance swarm\nremote embeddings\nno Ollama on any node"},
-  {id:"cf",x:895,y:474,w:270,h:62,t:"Cloudflare Pages",s:"test.agenticmem.co · checklist.\nstate pushed every 15 min"},
-  {id:"do",x:895,y:554,w:270,h:78,t:"DigitalOcean · Phase B",tone:"pend",s:"4 × s-4vcpu-8gb · nyc3 · TTL 4 h\noperator-authorized · $5 cap\nnot yet run"}],
+  {id:"disk1",x:40,y:532,w:300,h:62,t:"Host resource guard",s:"disk floor & RAM watchdog (30 min)\ncargo target reclamation"},
+  {id:"panes",x:410,y:106,w:420,h:80,t:"Conductor + Quad-Lens lanes",tone:"gold",s:"Stage 1 isolated coder worktrees\nStage 2 parallel Quad-Lens (Code · Security ·\n100% NEON Req · 100% NEON Perf)"},
+  {id:"codex2",x:410,y:204,w:420,h:62,t:"Verification & formal tools",s:"CodeGraph · proptest · cargo-mutants\nKani trust-kernel · 107-tool MCP sweep"},
+  {id:"store2",x:410,y:284,w:420,h:62,t:"Team wake-plane store",tone:"teal",s:"ai-memory serve · mTLS + API key\nsticky AuthorityOrigin::ExternalUntrusted"},
+  {id:"cargo",x:410,y:364,w:200,h:62,t:"Resource guard",s:"cargo slot cap · OOM shield\n30-min disk/RAM watchdog"},
+  {id:"jevd",x:630,y:364,w:200,h:62,t:"Stage 0 jev_airlock",tone:"jev",s:"11 Apache-2.0 helpers\n4-layer untrusted airlock"},
+  {id:"ci2",x:410,y:444,w:420,h:62,t:"Self-hosted CI runners",badge:"linux-fed",s:"serialized solo enterprise-fed + coverage\nno overlapping PG pool contention"},
+  {id:"pg2",x:410,y:524,w:420,h:78,t:"Enterprise-fed tier",tone:"data",s:"PostgreSQL 19.0 · AGE 1.7.0 · pgvector 1.0.0\nalways up · AI_MEMORY_TEST_PG_ISOLATE=1\nper-binary ephemeral DB per CI run"},
+  {id:"lab",x:410,y:614,w:420,h:58,t:"Qualification & DR harness",s:"N-1→N upgrade · backup/restore · MemTrapBench"},
+  {id:"gh",x:895,y:106,w:270,h:78,t:"GitHub · ai-memory-mcp",tone:"gold",s:"main (v1.1.0) · 93 CI checks\n43 branch-protection required\nplain gh pr merge --merge"},
+  {id:"hosted",x:895,y:202,w:270,h:62,t:"GitHub-hosted runners",s:"ubuntu-latest sqlite · static gates\ndocs-only ~5m short-circuit"},
+  {id:"jev",x:895,y:282,w:270,h:78,t:"TypeSafe Jev + Kit",tone:"jev",badge:"Apache-2.0",s:"alphaonedev/jev-engineering-kit\n11 zero-dep helpers · 2×–20×\nrouting only · zero adjudication"},
+  {id:"or",x:895,y:378,w:270,h:78,t:"OpenRouter",tone:"api",s:"AI NHI test & hive swarms\nremote embeddings\nverification only · never codes"},
+  {id:"cf",x:895,y:474,w:270,h:62,t:"Cloudflare Pages",s:"test.agenticmem.co\nlive qualification dashboards"},
+  {id:"do",x:895,y:554,w:270,h:78,t:"DigitalOcean · 3 Continents",tone:"pend",s:"15 droplets · nyc1 / ams3 / sgp1\nkill-9 + partition chaos soak\nguaranteed $0.00/hr teardown"}],
  edges:[
   {a:"codex1",b:"store1",c:"teal",n:[2,1],as:"b",bs:"t"},
-  {a:"store1",b:"store2",c:"teal",n:[2,2],label:"bridge · ssh · loop-proof",lt:0.5},
+  {a:"store1",b:"store2",c:"teal",n:[2,2],label:"loop-proof wake relay",lt:0.5},
   {a:"codex2",b:"store2",c:"teal",n:[2,1],as:"b",bs:"t"},
   {a:"panes",b:"store2",c:"teal",n:[2,2],as:"l:0.75",bs:"l",k:44},
   {a:"store2",b:"jevd",c:"teal",n:[2,0],as:"b:0.76",bs:"t"},
   {a:"jevd",b:"jev",c:"jev",n:[2,2],k:32},
-  {a:"panes",b:"gh",c:"gold",n:[2,1],as:"r:0.35",bs:"l:0.4",k:30,label:"push · merge",lt:0.5},
+  {a:"panes",b:"gh",c:"gold",n:[2,1],as:"r:0.35",bs:"l:0.4",k:30,label:"wave rollup · merge",lt:0.5},
   {a:"ci2",b:"gh",c:"ci",n:[1,2],as:"r",bs:"l:0.8",k:30},
   {a:"gh",b:"hosted",c:"ci",n:[1,1],as:"b",bs:"t"},
   {a:"ci1",b:"gh",c:"ci",n:[2,2],d:"M40,301 H32 Q28,301 28,295 V38 Q28,32 34,32 H1024 Q1030,32 1030,38 V106",label:"GitHub Actions ⇄ macos-fed runners",lt:0.42},
@@ -534,18 +542,18 @@ render("d1",{w:1200,h:720,
   {a:"lab",b:"do",c:"api",n:[1,0],as:"r:0.85",bs:"l",k:30,pending:true}]
 });
 
-/* 2 · Data tiers and CI */
+/* 2 · Native data tiers & per-binary CI isolation */
 render("d2",{w:1200,h:500,
  nodes:[
-  {id:"gh",x:30,y:200,w:240,h:78,t:"Promotion PR",tone:"gold",badge:"GitHub",s:"43 required checks\nenforce_admins · strict\n2×2 correctness matrix"},
-  {id:"l1",x:340,y:40,w:310,h:62,t:"ubuntu-latest · sqlite",badge:"hosted",s:"GitHub-hosted · 95-min job cap\nnamed SQLite watchdog"},
-  {id:"l2",x:340,y:160,w:310,h:62,t:"linux-fed · enterprise-fed",badge:"f2",s:"self-hosted · 4 runner slots\n160-min cap · 8,100 s hang watchdog"},
-  {id:"l3",x:340,y:282,w:310,h:62,t:"macos-fed · sqlite",badge:"f1",s:"self-hosted · 3 runner slots\n80-min cap · 40-min per-invocation cap"},
-  {id:"l4",x:340,y:392,w:310,h:62,t:"macos-fed · enterprise-fed",badge:"f1",s:"self-hosted · 160-min cap\n8,100 s watchdog · compile outside it"},
+  {id:"gh",x:30,y:200,w:240,h:86,t:"Wave-Rollup PR",tone:"gold",badge:"GitHub",s:"git merge --no-ff -S\n93 CI checks (43 required)\ndocs-only ~5m short-circuit"},
+  {id:"l1",x:340,y:40,w:310,h:62,t:"ubuntu-latest · sqlite",badge:"hosted",s:"GitHub-hosted · static gates\nnamed SQLite hang watchdog"},
+  {id:"l2",x:340,y:160,w:310,h:62,t:"linux-fed · enterprise-fed",badge:"Linux",s:"serialized solo PG CI + coverage\n90.21% global · 180/180 floors"},
+  {id:"l3",x:340,y:282,w:310,h:62,t:"macos-fed · sqlite",badge:"macOS",s:"self-hosted Apple silicon\nnamed per-invocation cap"},
+  {id:"l4",x:340,y:392,w:310,h:62,t:"macos-fed · enterprise-fed",badge:"macOS",s:"self-hosted Apple silicon\nPG 19.0 parity + named watchdog"},
   {id:"t1",x:740,y:40,w:430,h:62,t:"SQLite · embedded",tone:"data",s:"ephemeral file DB per test\ndiscarded with the hosted VM"},
-  {id:"t2",x:740,y:140,w:430,h:106,t:"Native enterprise-fed tier · f2",tone:"data",s:"PostgreSQL 19.0 · federation cluster\nApache AGE 1.7.0 (graph) · pgvector 1.0.0 (vectors)\nper-job DB ai_memory_test_ci_<run>_…_enterprise_fed\nalways up · created per job · dropped at cleanup"},
-  {id:"t3",x:740,y:282,w:430,h:62,t:"SQLite · embedded (f1)",tone:"data",s:"ephemeral file DB per test\nAPFS on the runner host"},
-  {id:"t4",x:740,y:374,w:430,h:92,t:"Native enterprise-fed tier · f1",tone:"data",s:"PostgreSQL 19.0 · AGE · pgvector (Homebrew)\nloopback only\nsame per-job ephemeral DB pattern"}],
+  {id:"t2",x:740,y:140,w:430,h:106,t:"Native enterprise-fed tier · Linux",tone:"data",s:"PostgreSQL 19.0 · AGE 1.7.0 · pgvector 1.0.0\nAI_MEMORY_TEST_PG_ISOLATE=1 (CI v2 wrapper)\nper-binary isolated DB created & dropped\nzero overlapping PG pool contention"},
+  {id:"t3",x:740,y:282,w:430,h:62,t:"SQLite · embedded (macOS)",tone:"data",s:"ephemeral file DB per test\nAPFS on the macOS build node"},
+  {id:"t4",x:740,y:374,w:430,h:92,t:"Native enterprise-fed tier · macOS",tone:"data",s:"PostgreSQL 19.0 · AGE 1.7.0 · pgvector 1.0.0\nloopback only · cross-OS parity proof\nsame per-binary ephemeral DB pattern"}],
  edges:[
   {a:"gh",b:"l1",c:"ci",n:[2,1],as:"r:0.2",bs:"l"},
   {a:"gh",b:"l2",c:"ci",n:[2,1],as:"r:0.4",bs:"l"},
@@ -557,23 +565,23 @@ render("d2",{w:1200,h:500,
   {a:"l4",b:"t4",c:"data",n:[3,3],as:"r",bs:"l:0.3",label:"sal,sal-postgres"}]
 });
 
-/* 3 · Federation fabric */
+/* 3 · Enterprise federation & PQC CNSA 2.0 test fabric */
 render("d3",{w:1200,h:540,
  nodes:[
-  {id:"or",x:430,y:24,w:340,h:78,t:"OpenRouter · Test Swarm",tone:"api",s:"NHI acceptance swarm + remote embeddings\nexecutes tests only\nnever writes code or opens PRs"},
-  {id:"a2",x:70,y:150,w:290,h:62,t:"NHI test agents",badge:"f2",s:"drive the full MCP tool surface\nper-campaign runs"},
-  {id:"a1",x:840,y:150,w:290,h:62,t:"NHI test agents",badge:"f1",s:"drive the full MCP tool surface\nper-campaign runs"},
-  {id:"d2",x:70,y:280,w:290,h:78,t:"ai-memory daemon",tone:"gold",badge:"f2",s:"serve · mTLS listener\nEd25519-signed stores\nnon-blocking boot (#3329)"},
-  {id:"d1",x:840,y:280,w:290,h:78,t:"ai-memory daemon",tone:"gold",badge:"f1",s:"serve · mTLS listener\nEd25519-signed stores\nnon-blocking boot (#3329)"},
-  {id:"fed",x:440,y:262,w:320,h:106,t:"Federation contract",tone:"teal",s:"L1 · mTLS fingerprint allowlist (transport)\nL2 · X-API-Key (application)\nL3 · peer attestation · PeerScope (identity)\nquorum writes · refuse boot on bad allowlist"},
-  {id:"p2",x:70,y:430,w:290,h:78,t:"PostgreSQL 19.0",tone:"data",badge:"f2",s:"Apache AGE 1.7.0 · pgvector 1.0.0\nfederation cluster\nTLS verify-full"},
-  {id:"p1",x:840,y:430,w:290,h:78,t:"PostgreSQL 19.0",tone:"data",badge:"f1",s:"Apache AGE · pgvector\nfederation cluster\nTLS verify-full"},
-  {id:"do",x:440,y:430,w:320,h:78,t:"DigitalOcean · Phase B",tone:"pend",s:"same tier at cloud scale · 4 droplets\noperator-authorized · $5 cap · TTL 4 h\nruns after Promotion 4 · not yet run"}],
+  {id:"or",x:430,y:24,w:340,h:78,t:"OpenRouter · AI NHI Swarm",tone:"api",s:"107-tool MCP & federation V&V\nexecutes verification only\nnever writes code or opens PRs"},
+  {id:"a2",x:70,y:150,w:290,h:62,t:"NHI test agents",badge:"Linux",s:"drive all 107 MCP tools\nBatman-Active Forms 1–7"},
+  {id:"a1",x:840,y:150,w:290,h:62,t:"NHI test agents",badge:"macOS",s:"cross-OS client & hive parity\nAgentCard JWS + mTLS"},
+  {id:"d2",x:70,y:280,w:290,h:78,t:"ai-memory daemon",tone:"gold",badge:"Linux",s:"TLS 1.3 interop / cnsa2 (ML-KEM-1024)\nEnvelope v3 (0x06) + ML-DSA-87\n41/41 asi-hard pinned knobs"},
+  {id:"d1",x:840,y:280,w:290,h:78,t:"ai-memory daemon",tone:"gold",badge:"macOS",s:"TLS 1.3 interop / cnsa2 (ML-KEM-1024)\nEnvelope v3 (0x06) + ML-DSA-87\n41/41 asi-hard pinned knobs"},
+  {id:"fed",x:440,y:262,w:320,h:106,t:"Federation + PQC contract",tone:"teal",s:"L1 · TLS 1.3 mTLS + sha384: pin allowlist\nL2 · X-API-Key + anti-replay nonce\nL3 · ML-DSA-87 / Ed25519 (H-6 no-downgrade)\nquorum writes · M-13 anti-echo/Sybil"},
+  {id:"p2",x:70,y:430,w:290,h:78,t:"PostgreSQL 19.0",tone:"data",badge:"Linux",s:"Apache AGE 1.7.0 · pgvector 1.0.0\nTLS verify-full · re-anchor/v1\nEnvelope v3 + LUKS2 at rest"},
+  {id:"p1",x:840,y:430,w:290,h:78,t:"PostgreSQL 19.0",tone:"data",badge:"macOS",s:"Apache AGE 1.7.0 · pgvector 1.0.0\nTLS verify-full · re-anchor/v1\ncross-OS schema & DR parity"},
+  {id:"do",x:440,y:430,w:320,h:78,t:"DigitalOcean · 3-Continent Soak",tone:"pend",s:"15 droplets · nyc1 / ams3 / sgp1\n9 peers · 3 PG 19 servers · 3 drivers\nkill-9 + partition chaos · $0.00/hr teardown"}],
  edges:[
   {a:"or",b:"a2",c:"api",n:[2,2],as:"l",bs:"t"},
   {a:"or",b:"a1",c:"api",n:[2,2],as:"r",bs:"t"},
-  {a:"a2",b:"d2",c:"teal",n:[2,2],as:"b",bs:"t",label:"leg 1 · mTLS"},
-  {a:"a1",b:"d1",c:"teal",n:[2,2],as:"b",bs:"t",label:"leg 1 · mTLS"},
+  {a:"a2",b:"d2",c:"teal",n:[2,2],as:"b",bs:"t",label:"leg 1 · PQ mTLS"},
+  {a:"a1",b:"d1",c:"teal",n:[2,2],as:"b",bs:"t",label:"leg 1 · PQ mTLS"},
   {a:"d2",b:"fed",c:"teal",n:[2,2],label:"leg 3"},
   {a:"fed",b:"d1",c:"teal",n:[2,2],label:"leg 3"},
   {a:"d2",b:"p2",c:"data",n:[3,3],as:"b",bs:"t",label:"leg 2 · verify-full"},
@@ -581,118 +589,112 @@ render("d3",{w:1200,h:540,
   {a:"fed",b:"do",c:"api",n:[1,0],as:"b",bs:"t",pending:true}]
 });
 
-/* 4 · Agent comms */
+/* 4 · Agent comms plane + sticky taint */
 render("d4",{w:1200,h:520,
  nodes:[
-  {id:"s_god",x:30,y:30,w:250,h:54,t:"GOD",tone:"gold",s:"Fable 5.1 · sole merger"},
-  {id:"s_f2r",x:30,y:96,w:250,h:54,t:"reviewer-f2r",s:"Opus 5 · landing reviews"},
-  {id:"s_f2h",x:30,y:162,w:250,h:54,t:"rehearsal-f2h",s:"Opus 5 · builder"},
-  {id:"s_muse",x:30,y:228,w:250,h:54,t:"Muse",s:"graded trial"},
-  {id:"s_cx2",x:30,y:294,w:250,h:54,t:"Codex pool · f2",s:"6 workers"},
-  {id:"s_22",x:30,y:360,w:250,h:54,t:"the deputy",tone:"jev",s:"Opus 5.5 · capacity pool"},
-  {id:"s_cx1",x:30,y:440,w:250,h:54,t:"Codex pool · f1",badge:"f1",s:"4 workers"},
-  {id:"send",x:340,y:150,w:200,h:62,t:"send CLI",s:"POST · mTLS + API key\n201 = stored"},
-  {id:"st1",x:340,y:436,w:200,h:62,t:"f1 store",tone:"teal",s:"mTLS"},
-  {id:"bridge",x:600,y:436,w:240,h:62,t:"f1 → f2 bridge",s:"relays f1 originals only\nseen-ids · 1,228 relayed"},
-  {id:"st2",x:600,y:140,w:240,h:84,t:"Team store",tone:"teal",s:"mTLS\ninbox per agent id\ninbox --wait · wake-driven"},
-  {id:"dv_god",x:910,y:24,w:270,h:62,t:"since-loop → GOD",s:"GOD\nbusy check · skips old backlog"},
-  {id:"dv_f2r",x:910,y:100,w:270,h:54,t:"v2 loop → reviewer-f2r",s:"idle-checked delivery"},
-  {id:"dv_f2h",x:910,y:168,w:270,h:54,t:"v2 loop → rehearsal-f2h",s:"idle-checked delivery"},
-  {id:"dv_muse",x:910,y:236,w:270,h:62,t:"since-v2 → Muse",s:"Muse · false-alarm filter\nnew messages only"},
-  {id:"dv_jev",x:910,y:312,w:270,h:78,t:"Jev deliverer → deputy",tone:"jev",s:"the deputy · action delivered now\nstatus → digest\nnoise dropped and logged"}],
+  {id:"s_cond",x:30,y:30,w:250,h:54,t:"Conductor",tone:"gold",s:"wave rollup · plain merge"},
+  {id:"s_c1",x:30,y:96,w:250,h:54,t:"Coder lanes (Linux)",s:"isolated worktrees · Red-First"},
+  {id:"s_l12",x:30,y:162,w:250,h:54,t:"Lens 1 & 2 · Code / Sec",s:"adversarial pre-push review"},
+  {id:"s_l3",x:30,y:228,w:250,h:54,t:"Lens 3 · 100% NEON Req",tone:"teal",s:"traceability · ZERO Jev"},
+  {id:"s_l4",x:30,y:294,w:250,h:54,t:"Lens 4 · 100% NEON Perf",tone:"teal",s:"full-suite profiler · ZERO Jev"},
+  {id:"s_jev",x:30,y:360,w:250,h:54,t:"Stage 0 jev_airlock",tone:"jev",s:"tainted airlock.v1 routing"},
+  {id:"s_mac",x:30,y:440,w:250,h:54,t:"macOS verification lane",badge:"macOS",s:"cross-OS PG 19 + SQLite"},
+  {id:"send",x:340,y:150,w:200,h:62,t:"Wake-plane send",s:"POST · mTLS + API key\n201 = attested store"},
+  {id:"st1",x:340,y:436,w:200,h:62,t:"macOS wake store",tone:"teal",s:"mTLS · local relay"},
+  {id:"bridge",x:600,y:436,w:240,h:62,t:"Cross-node bridge",s:"loop-proof · relays originals\nseen-ids deduplication"},
+  {id:"st2",x:600,y:132,w:240,h:96,t:"Team wake store",tone:"teal",s:"mTLS · inbox per lane\ninbox --wait · wake-driven\nsticky ExternalUntrusted taint"},
+  {id:"dv_cond",x:910,y:24,w:270,h:62,t:"Deliverer → Conductor",tone:"gold",s:"since-loop · busy check\nactionable verdicts & alerts"},
+  {id:"dv_c1",x:910,y:100,w:270,h:54,t:"Deliverer → Coder lanes",s:"fix notices & READY handoffs"},
+  {id:"dv_l12",x:910,y:168,w:270,h:54,t:"Deliverer → Lens 1 & 2",s:"wave diff & CodeGraph pins"},
+  {id:"dv_l34",x:910,y:236,w:270,h:62,t:"Deliverer → Lens 3 & 4",tone:"teal",s:"100% NEON traceability +\nperformance gates (ZERO Jev)"},
+  {id:"dv_jev",x:910,y:312,w:270,h:78,t:"Airlock → Triage queue",tone:"jev",s:"ExternalUntrusted tagged\naction → Conductor\nnoise logged · fail-safe"}],
  edges:[
-  {a:"s_god",b:"send",c:"teal",n:[1,1],as:"r",bs:"l:0.2",k:40},
-  {a:"s_f2r",b:"send",c:"teal",n:[1,1],as:"r",bs:"l:0.35",k:40},
-  {a:"s_f2h",b:"send",c:"teal",n:[1,1],as:"r",bs:"l:0.5",k:40},
-  {a:"s_muse",b:"send",c:"teal",n:[1,1],as:"r",bs:"l:0.62",k:40},
-  {a:"s_cx2",b:"send",c:"teal",n:[1,1],as:"r",bs:"l:0.74",k:40},
-  {a:"s_22",b:"send",c:"jev",n:[1,1],as:"r",bs:"l:0.86",k:40},
-  {a:"s_cx1",b:"st1",c:"teal",n:[2,1]},
+  {a:"s_cond",b:"send",c:"teal",n:[1,1],as:"r",bs:"l:0.2",k:40},
+  {a:"s_c1",b:"send",c:"teal",n:[1,1],as:"r",bs:"l:0.35",k:40},
+  {a:"s_l12",b:"send",c:"teal",n:[1,1],as:"r",bs:"l:0.5",k:40},
+  {a:"s_l3",b:"send",c:"teal",n:[1,1],as:"r",bs:"l:0.62",k:40},
+  {a:"s_l4",b:"send",c:"teal",n:[1,1],as:"r",bs:"l:0.74",k:40},
+  {a:"s_jev",b:"send",c:"jev",n:[1,1],as:"r",bs:"l:0.86",k:40},
+  {a:"s_mac",b:"st1",c:"teal",n:[2,1]},
   {a:"send",b:"st2",c:"teal",n:[3,1],label:"post"},
   {a:"st1",b:"bridge",c:"teal",n:[2,0]},
   {a:"bridge",b:"st2",c:"teal",n:[2,0],as:"t",bs:"b",label:"relay once"},
-  {a:"st2",b:"dv_god",c:"teal",n:[1,0],as:"r:0.15",bs:"l",k:40},
-  {a:"st2",b:"dv_f2r",c:"teal",n:[1,0],as:"r:0.32",bs:"l",k:40},
-  {a:"st2",b:"dv_f2h",c:"teal",n:[1,0],as:"r:0.5",bs:"l",k:40},
-  {a:"st2",b:"dv_muse",c:"teal",n:[1,0],as:"r:0.68",bs:"l",k:40},
+  {a:"st2",b:"dv_cond",c:"teal",n:[1,0],as:"r:0.15",bs:"l",k:40},
+  {a:"st2",b:"dv_c1",c:"teal",n:[1,0],as:"r:0.32",bs:"l",k:40},
+  {a:"st2",b:"dv_l12",c:"teal",n:[1,0],as:"r:0.5",bs:"l",k:40},
+  {a:"st2",b:"dv_l34",c:"teal",n:[1,0],as:"r:0.68",bs:"l",k:40},
   {a:"st2",b:"dv_jev",c:"jev",n:[2,0],as:"r:0.85",bs:"l",k:40}]
 });
 
-/* 5 · Jev triage */
-render("d5",{w:1250,h:560,
+/* 5 · Stage 0 — Value-Only TypeSafe Jev & 4-Layer jev_airlock */
+render("d5",{w:1260,h:570,
  nodes:[
-  {id:"inbox",x:20,y:230,w:150,h:62,t:"Inbox",s:"deputy inbox\ninbox --wait 60"},
-  {id:"dedup",x:195,y:230,w:150,h:62,t:"New only",s:"after start time\nseen-ids dedup"},
-  {id:"filt",x:370,y:230,w:165,h:62,t:"False-alarm filter",s:"deterministic rule\nno model call"},
-  {id:"batch",x:560,y:230,w:165,h:62,t:"One batched call",tone:"jev",s:"m0 … mn · title\n+ 600 chars each"},
-  {id:"router",x:750,y:230,w:130,h:62,t:"Router",s:"top label + P\nper message"},
-  {id:"jev",x:545,y:44,w:195,h:78,t:"TypeSafe Jev",tone:"jev",badge:"API",s:"jev-latest · /v1/systemone\n195–206 ms measured\n475–655 tokens · 2 msgs"},
-  {id:"action",x:910,y:110,w:160,h:62,t:"ACTION",tone:"gold",s:"needs a decision\ndeliver now"},
-  {id:"status",x:910,y:230,w:160,h:62,t:"STATUS",tone:"teal",s:"digest every 30 min\nor at 8 items"},
-  {id:"noise",x:910,y:350,w:160,h:62,t:"NOISE",tone:"pend",s:"only if P ≥ 0.85\ndropped, still logged"},
-  {id:"log",x:910,y:450,w:160,h:54,t:"Audit log",s:"deliverer log + ledger"},
-  {id:"pane",x:1100,y:196,w:130,h:112,t:"Deputy pane",tone:"gold",s:"the deputy\nClaude Opus 5.5\nidle check\nverified send"}],
+  {id:"inbox",x:20,y:230,w:155,h:68,t:"Untrusted inputs",tone:"api",s:"GitHub issues · PRs\nCI logs · wake inbox"},
+  {id:"l1",x:200,y:230,w:175,h:68,t:"L1 · Prescreen",s:"deterministic rules\nlength/encoding caps\nzero model call"},
+  {id:"l2",x:400,y:230,w:195,h:68,t:"L2 · Zero-Cap Sandbox",tone:"jev",s:"jev-engineering-kit\n11 zero-dep helpers\nno shell/git/secrets"},
+  {id:"l3",x:620,y:230,w:190,h:68,t:"L3 · airlock.v1",tone:"jev",s:"closed JSON schema\ntainted envelope\nstrict output bounds"},
+  {id:"jev",x:400,y:38,w:235,h:84,t:"TypeSafe Jev API",tone:"jev",badge:"Apache-2.0 Kit",s:"alphaonedev/jev-engineering-kit\n11 helpers · 2×–20× optimized\ndedup · route · log-cut · hints"},
+  {id:"l4",x:840,y:126,w:205,h:78,t:"L4 · Sticky Taint",tone:"teal",s:"ai-memory provenance\nAuthorityOrigin::\nExternalUntrusted"},
+  {id:"status",x:840,y:230,w:205,h:68,t:"STATUS / DEDUP",s:"digest batching\nduplicate-issue hints"},
+  {id:"noise",x:840,y:332,w:205,h:64,t:"NOISE (logged)",tone:"pend",s:"dropped only at high P\naudit-logged"},
+  {id:"guard",x:200,y:366,w:610,h:74,t:"Hard Boundary · Zero Jev Adjudication",tone:"gold",s:"Jev NEVER adjudicates correctness, security, requirements (Lens 3 = 100% NEON),\nperformance (Lens 4 = 100% NEON), or merges — hints & routing only"},
+  {id:"pane",x:1080,y:180,w:160,h:128,t:"Conductor",tone:"gold",s:"treats airlock.v1\nas untrusted data\ndispatches Stage 1\n& Quad-Lens"}],
  edges:[
-  {a:"inbox",b:"dedup",c:"teal",n:[2,0]},
-  {a:"dedup",b:"filt",c:"teal",n:[2,0]},
-  {a:"filt",b:"batch",c:"teal",n:[2,0]},
-  {a:"batch",b:"router",c:"teal",n:[2,0]},
-  {a:"batch",b:"jev",c:"jev",n:[2,2],as:"t",bs:"b",label:"state + questions ⇄ labels + P"},
-  {a:"router",b:"action",c:"gold",n:[1,0],as:"r:0.3",bs:"l"},
-  {a:"router",b:"status",c:"teal",n:[1,0]},
-  {a:"router",b:"noise",c:"ci",n:[1,0],as:"r:0.7",bs:"l"},
-  {a:"action",b:"pane",c:"gold",n:[2,0],as:"r",bs:"l:0.25",k:30},
-  {a:"status",b:"pane",c:"teal",n:[1,0],as:"r",bs:"l:0.6",k:30,label:"digest"},
-  {a:"noise",b:"log",c:"ci",n:[1,0],as:"b",bs:"t"},
-  {a:"filt",b:"log",c:"ci",n:[1,0],as:"b",bs:"l",k:80,label:"false alarms dropped",lt:0.45},
-  {a:"batch",b:"pane",c:"gold",n:[1,0],d:"M642,292 V540 H1165 V308",label:"fail-safe · Jev down → deliver everything",lt:0.55},
-  {a:"pane",b:"inbox",c:"teal",n:[2,2],d:"M1165,196 V20 H95 V230",label:"replies go out via a2a-send · new messages arrive",lt:0.5}]
+  {a:"inbox",b:"l1",c:"api",n:[2,0]},
+  {a:"l1",b:"l2",c:"jev",n:[2,0]},
+  {a:"l2",b:"l3",c:"jev",n:[2,0]},
+  {a:"l2",b:"jev",c:"jev",n:[2,2],as:"t",bs:"b",label:"sandboxed batch ⇄ hints"},
+  {a:"l3",b:"l4",c:"teal",n:[2,0],as:"r:0.25",bs:"l"},
+  {a:"l3",b:"status",c:"teal",n:[1,0]},
+  {a:"l3",b:"noise",c:"ci",n:[1,0],as:"r:0.8",bs:"l"},
+  {a:"l4",b:"pane",c:"gold",n:[2,0],as:"r",bs:"l:0.25",k:26,label:"tainted"},
+  {a:"status",b:"pane",c:"teal",n:[1,0],as:"r",bs:"l:0.6",k:26,label:"digest"},
+  {a:"l2",b:"pane",c:"gold",n:[1,0],d:"M497,298 V540 H1160 V308",label:"fail-safe · Jev unavailable → pass raw tainted envelope to Conductor",lt:0.52},
+  {a:"pane",b:"inbox",c:"teal",n:[1,0],d:"M1160,180 V18 H97 V230",label:"closed issues & CI outcomes feed next triage cycle",lt:0.5}]
 });
 
-/* 6 · Release loop */
-render("d6",{w:1200,h:470,
+/* 6 · The 7-stage AI NHI engineering lifecycle */
+render("d6",{w:1360,h:470,
  nodes:[
-  {id:"n1",x:30,y:40,w:250,h:78,t:"Found in testing",tone:"api",s:"one GitHub issue per defect\nnothing dropped\noperator directive 2026-09-27"},
-  {id:"n2",x:330,y:40,w:250,h:78,t:"Builder lane",s:"Claude · Codex · Muse (trial)\nworktree cut from the carrier\nred test first, then the fix"},
-  {id:"n3",x:630,y:40,w:250,h:78,t:"Signed branch",s:"SSH-signed commits\nBase: + Co-Authored-By trailers\nfull-range count gate"},
-  {id:"n4",x:920,y:40,w:250,h:92,t:"Review gate",tone:"teal",s:"f2r landing review\nthe deputy code + security review (Muse)\nCodex red → green retest\n3x7 / 3x3 votes where contested"},
-  {id:"gr",x:330,y:176,w:540,h:106,t:"Guardrails",tone:"pend",s:"Only GOD merges · the deputy approves Muse work before GOD merges it\nAdmin lift only with operator approval: back up, lift, restore, diff\nJev never decides correctness, security or merges\nEvery found-in-testing issue is fixed, retested and documented 1:1"},
-  {id:"n5",x:920,y:330,w:250,h:78,t:"GOD merges",tone:"gold",s:"Fable 5.1 · sole merger\ninto rehearsal/audit-wip\n(the carrier)"},
-  {id:"n6",x:630,y:330,w:250,h:78,t:"Promotion PR",tone:"gold",s:"43 required checks\nCI 2×2 on the native tiers\nPromotion 4 (#3931) merged"},
-  {id:"n7",x:330,y:330,w:250,h:78,t:"release/v1.0.0",tone:"gold",s:"4fff967ce\nGA tag is operator-gated"},
-  {id:"n8",x:30,y:330,w:250,h:78,t:"Redeploy + retest",tone:"data",s:"swarm + gates on f1/f2 tiers\ndashboards updated\nnew defects → new issues"}],
+  {id:"s0",x:20,y:40,w:295,h:84,t:"Stage 0 · Triage & Airlock",tone:"jev",s:"11 Apache-2.0 Jev helpers\n4-layer jev_airlock + sticky taint\nrouting only · zero adjudication"},
+  {id:"s1",x:355,y:40,w:315,h:84,t:"Stage 1 · Design & Build",s:"60s inline ADR-Lite · Red-First tests\nproptest · cargo-mutants · Kani kernel\nRust 1.100.1 · ed. 2024 · MSRV 1.98"},
+  {id:"s2",x:710,y:40,w:310,h:84,t:"Stage 2 · Quad-Lens Review",tone:"teal",s:"BEFORE push · 4 parallel lenses:\nCode · Security · 100% NEON Req\n100% NEON Perf (ZERO Jev)"},
+  {id:"s3",x:1055,y:40,w:285,h:84,t:"Stage 3 · Wave + Solo CI",tone:"gold",s:"signed --no-ff wave rollup\n93 checks · 90.21% cov · 180/180\nCodeQL 0 · SBOM/SLSA · plain merge"},
+  {id:"gr",x:355,y:178,w:665,h:96,t:"Standing Invariants Across All 7 Stages",tone:"pend",s:"No N serial CI runs for multi-branch waves · Plain gh pr merge --merge (NEVER --admin)\nLenses 3 & 4 = 100% Frontier Gemini NEON + deterministic gates (ZERO Jev)\nZero-Drop See-It / Track-It / 100%-Fix-It policy · Disk-backed scratch only · Zero lowered coverage floors"},
+  {id:"s4",x:1055,y:330,w:285,h:88,t:"Stage 4 · Qual & Chaos",tone:"data",s:"N-1→N live upgrade · DR restore\n107-tool MCP sweep · MemTrapBench\n15-droplet 3-continent DO soak"},
+  {id:"s5",x:535,y:330,w:485,h:88,t:"Stage 5 · Gate 2 & Signed Release Ship",tone:"gold",s:"Gate 2 100% MET · Lens 4 Phase 2 perf · #9941 Big 5 + AI NHI Existence-Bet\nSSH-signed signoff-<sha>.json/.sig · signed tag · human-gated release.yml\nSDK publish + ai-memory-cloud digest sync"},
+  {id:"s6",x:20,y:330,w:475,h:88,t:"Stage 6 · Defect-Escape Feedback Loop",tone:"api",s:"Zero-Drop See-It / Track-It / 100%-Fix-It closure\nweekly recursive self-improvement audit\nescaped defect classes → new deterministic CI ratchets"}],
  edges:[
-  {a:"n1",b:"n2",c:"gold",n:[2,0]},
-  {a:"n2",b:"n3",c:"gold",n:[2,0]},
-  {a:"n3",b:"n4",c:"gold",n:[2,0]},
-  {a:"n4",b:"n5",c:"gold",n:[2,0],as:"b",bs:"t",label:"approved"},
-  {a:"n5",b:"n6",c:"gold",n:[2,0]},
-  {a:"n6",b:"n7",c:"gold",n:[2,0]},
-  {a:"n7",b:"n8",c:"data",n:[2,0]},
-  {a:"n8",b:"n1",c:"data",n:[2,0],as:"t",bs:"b",label:"retest findings"},
-  {a:"n4",b:"n2",c:"api",n:[1,0],d:"M1045,40 C1045,4 455,4 455,40",label:"changes requested",lt:0.5}]
+  {a:"s0",b:"s1",c:"gold",n:[2,0]},
+  {a:"s1",b:"s2",c:"gold",n:[2,0]},
+  {a:"s2",b:"s3",c:"gold",n:[2,0],label:"4/4 LAND"},
+  {a:"s3",b:"s4",c:"data",n:[2,0],as:"b",bs:"t",label:"93/93 green"},
+  {a:"s4",b:"s5",c:"gold",n:[2,0]},
+  {a:"s5",b:"s6",c:"api",n:[2,0]},
+  {a:"s6",b:"s0",c:"data",n:[2,0],as:"t",bs:"b",label:"new CI ratchets & tracked issues"},
+  {a:"s2",b:"s1",c:"api",n:[1,0],d:"M865,40 C865,4 512,4 512,40",label:"FIX-FIRST",lt:0.5}]
 });
 
 
-/* 7 · Decision engine (3x7) */
+/* 7 · Crossroads voting engine */
 (function(){
- const LENS=["Memory & retrieval","Federation & A2A","Multi-model roles","Security & audit","Durability & ops","Licensing & IP","Ecosystem & DX"];
- const CRIT=["License skeptic","Overclaim skeptic","Competitor advocate","Evidence checker","Clean-room IP counsel","Security posture reviewer","Adoption economics"];
- const VOTE=["Enterprise / federal buyer","Developer adopter","Security officer","Systems architect","Legal / IP","Product strategist","SRE / operations"];
+ const LENS=["Memory & retrieval","Federation & A2A","PQC & crypto","Security & audit","Durability & ops","Licensing & IP","Ecosystem & DX"];
+ const CRIT=["License skeptic","Overclaim skeptic","Downgrade hunter","Evidence checker","Clean-room IP counsel","Security posture reviewer","Adoption economics"];
+ const VOTE=["Enterprise / public buyer","Developer adopter","Security officer","Systems architect","Legal / IP","Product strategist","SRE / operations"];
  const nodes=[
-  {id:"goal",x:20,y:236,w:160,h:92,t:"The question",tone:"gold",s:"one decision\nscoped to the\nNorth Star"},
-  {id:"ev",x:205,y:236,w:170,h:92,t:"Phase 0 · Evidence",tone:"data",s:"dossiers · CodeGraph\nfile:line at a\npinned sha"},
+  {id:"goal",x:20,y:236,w:160,h:92,t:"Irreversible fork",tone:"gold",s:"format · contract\nsecurity posture\nor roadmap"},
+  {id:"ev",x:205,y:236,w:170,h:92,t:"Phase 0 · Evidence",tone:"data",s:"CodeGraph dossiers\nfile:line at a\npinned commit sha"},
   {id:"merge",x:600,y:236,w:130,h:92,t:"Merge",s:"one claim set\nstable ids\nL01… · C01…"},
-  {id:"tally",x:1170,y:170,w:215,h:92,t:"Mechanical tally",tone:"gold",s:"≥4 of 7 (3x7) · ≥2 of 3 (3x3)\ncounted by script, not a model\nsplit vote → NO-CONSENSUS"},
+  {id:"tally",x:1170,y:170,w:215,h:92,t:"Mechanical tally",tone:"gold",s:"≥4 of 7 (3×7) · ≥2 of 3 (1×3)\ncounted by script, not a model\nsplit vote → NO-CONSENSUS"},
   {id:"syn",x:1170,y:300,w:215,h:78,t:"Binding synthesis",s:"every decision with its votes\ndissent kept in the record"},
-  {id:"pub",x:1170,y:416,w:215,h:78,t:"Ship the decision",tone:"gold",s:"docs/reviews · issues · roadmap\nreviewed by f2r · merged by GOD"}];
+  {id:"pub",x:1170,y:416,w:215,h:78,t:"Ship the ruling",tone:"gold",s:"ADR · issues · roadmap\nQuad-Lens · plain merge"}];
  const edges=[{a:"goal",b:"ev",c:"gold",n:[2,0]}];
  LENS.forEach((t,i)=>{nodes.push({id:"a"+i,x:405,y:110+i*50,w:165,h:34,t:t});edges.push({a:"ev",b:"a"+i,c:"teal",n:[1,0],as:"r",bs:"l",k:40});edges.push({a:"a"+i,b:"merge",c:"teal",n:[1,0],as:"r",bs:"l",k:30});});
  CRIT.forEach((t,i)=>{nodes.push({id:"k"+i,x:765,y:110+i*50,w:175,h:34,t:t,tone:"api"});edges.push({a:"merge",b:"k"+i,c:"api",n:[1,0],as:"r",bs:"l",k:30});});
  VOTE.forEach((t,i)=>{nodes.push({id:"v"+i,x:965,y:110+i*50,w:175,h:34,t:t,tone:"teal"});edges.push({a:"k"+i,b:"v"+i,c:"api",n:[1,0]});edges.push({a:"v"+i,b:"tally",c:"gold",n:[1,0],as:"r",bs:"l",k:24});});
  edges.push({a:"tally",b:"syn",c:"gold",n:[2,0],as:"b",bs:"t"});
  edges.push({a:"syn",b:"pub",c:"gold",n:[2,0],as:"b",bs:"t"});
- edges.push({a:"pub",b:"goal",c:"data",n:[2,0],d:"M1277,494 V585 H100 V328",label:"each decision frames the next question",lt:0.5});
+ edges.push({a:"pub",b:"goal",c:"data",n:[2,0],d:"M1277,494 V585 H100 V328",label:"each ruling becomes a deterministic ratchet for future waves",lt:0.5});
  render("d7",{w:1400,h:610,
   groups:[{x:390,y:62,w:195,h:406,label:"Wave 1 · Assess",sub:"7 lenses, independent"},
           {x:750,y:62,w:205,h:406,label:"Wave 2 · Attack",sub:"7 critics, KEEP / MODIFY / KILL"},
@@ -700,87 +702,87 @@ render("d6",{w:1200,h:470,
   nodes:nodes,edges:edges});
 })();
 
-/* 8 · Decision programs and retest waves */
+/* 8 · Chained decision programs & Red-to-Green retest waves */
 render("d8",{w:1200,h:400,
- groups:[{x:15,y:14,w:1170,h:170,label:"Chained program · #4055",sub:"each run starts from the previous run's binding decisions"},
-         {x:15,y:206,w:1170,h:180,label:"Retest waves · MCP lane",sub:"independent red → green until nothing is left"}],
+ groups:[{x:15,y:14,w:1170,h:170,label:"Chained v1.1.0 engineering program (#10709 / #10521 / #10749)",sub:"each stage's binding output shapes the next"},
+         {x:15,y:206,w:1170,h:180,label:"Red-First & Quad-Lens retest waves",sub:"independent verification until zero findings remain"}],
  nodes:[
-  {id:"p1",x:35,y:80,w:200,h:78,t:"3x7 competitor assessment",tone:"gold",s:"9 competitors · 7 lenses\n36 agent runs"},
-  {id:"p2",x:265,y:80,w:200,h:78,t:"3x3 Peer Audit",s:"code-level comparison\nof both codebases"},
-  {id:"p3",x:495,y:80,w:200,h:78,t:"3x3 US market",s:"exhaustive US search\nParts I–III"},
-  {id:"p4",x:725,y:80,w:200,h:78,t:"Advantage register",s:"every facet, with\nits evidence"},
-  {id:"p5",x:955,y:80,w:210,h:78,t:"ROADMAP-v1.1.0-ADDENDUM",tone:"data",s:"merged to release/v1.0.0\nthe end-state product"},
-  {id:"r1",x:35,y:274,w:200,h:62,t:"R10 retest",s:"gap: #4061 HTTP If-Match"},
-  {id:"r2",x:285,y:274,w:200,h:62,t:"R10b retest",s:"gap: #4059 poisoned\ncomposition candidate"},
-  {id:"r3",x:535,y:274,w:200,h:62,t:"R10c retest",s:"gap: #4133 non-BLOB\nenvelope fails open"},
-  {id:"r4",x:785,y:274,w:180,h:62,t:"R10d retest",tone:"data",s:"green · f2r approved"},
-  {id:"r5",x:1000,y:274,w:165,h:62,t:"Merged to carrier",tone:"gold",s:"ee0aac10b\nfixes at 412f22a26"}],
+  {id:"p1",x:35,y:80,w:200,h:78,t:"Field audit (#10709)",tone:"gold",s:"5 panels · 40 NHI reviews\nPG 19 · A2A · Batman Forms"},
+  {id:"p2",x:265,y:80,w:200,h:78,t:"Workspace split (#10749)",s:"monolith → modular crates\nDAG layering_lint.py"},
+  {id:"p3",x:495,y:80,w:200,h:78,t:"PQC CNSA 2.0 (#10521)",s:"Phases 1–4 · ML-KEM-1024\nML-DSA-87 · CBOM 1.6"},
+  {id:"p4",x:725,y:80,w:200,h:78,t:"Wave-Rollup CI",s:"one solo 93-check wave\n90.21% cov · 180/180"},
+  {id:"p5",x:955,y:80,w:210,h:78,t:"v1.1.0 Pre-GA on main",tone:"data",s:"main @ b0f7b8826\nStage 4–5 qualification"},
+  {id:"r1",x:35,y:274,w:200,h:62,t:"Red-First test",s:"reproduces defect at base\nproptest / Kani guard"},
+  {id:"r2",x:285,y:274,w:200,h:62,t:"Quad-Lens finding",s:"Code / Sec / NEON Req /\nNEON Perf FIX-FIRST"},
+  {id:"r3",x:535,y:274,w:200,h:62,t:"Scoped fix + retest",s:"regression pinned\nzero lowered floors"},
+  {id:"r4",x:785,y:274,w:180,h:62,t:"4/4 Quad-Lens LAND",tone:"data",s:"all four lenses green\nBEFORE CI push"},
+  {id:"r5",x:1000,y:274,w:165,h:62,t:"Plain merge",tone:"gold",s:"gh pr merge --merge\nzero --admin bypass"}],
  edges:[
   {a:"p1",b:"p2",c:"gold",n:[2,0]},{a:"p2",b:"p3",c:"gold",n:[2,0]},{a:"p3",b:"p4",c:"gold",n:[2,0]},{a:"p4",b:"p5",c:"gold",n:[2,0]},
-  {a:"r1",b:"r2",c:"api",n:[2,0],label:"fix"},{a:"r2",b:"r3",c:"api",n:[2,0],label:"fix"},{a:"r3",b:"r4",c:"api",n:[2,0],label:"fix"},{a:"r4",b:"r5",c:"gold",n:[2,0]}]
+  {a:"r1",b:"r2",c:"api",n:[2,0],label:"fix"},{a:"r2",b:"r3",c:"api",n:[2,0],label:"fix"},{a:"r3",b:"r4",c:"api",n:[2,0],label:"retest"},{a:"r4",b:"r5",c:"gold",n:[2,0]}]
 });
 
 
-/* 9 · Documentation fidelity (3x7 drift audit) */
+/* 9 · Documentation fidelity & SSOT ratchets */
 (function(){
- const LENS=["README & top docs","API & MCP reference","CLI, config & env","Security & compliance","Architecture & tiers","CHANGELOG & notes","GitHub Pages site"];
- const CRIT=["Code-truth checker","Over-reporting skeptic","Under-reporting hunter","Duplicate tracker","Security-claims auditor","Publishing reviewer","CI gate designer"];
- const VOTE=["Federal buyer","Developer adopter","Security officer","Technical writer","Release manager","SRE operator","Compliance auditor"];
+ const LENS=["README & top docs","API & 107 MCP tools","CLI, config & env","PQC & CNSA 2.0","Architecture & tiers","Engineering & HTML","GitHub Pages site"];
+ const CRIT=["SSOT constant checker","Overclaim skeptic","Argv-secret scanner","Private-path guard","Vendor-neutral guard","Symbol-anchor checker","CI-job claims checker"];
+ const VOTE=["Public-sector buyer","Developer adopter","Security officer","Technical writer","Release manager","SRE operator","Compliance auditor"];
  const nodes=[
-  {id:"rel",x:20,y:90,w:195,h:80,t:"release/v1.0.0 docs",s:"478 .md + 76 .html in docs/\nREADME · SECURITY · CHANGELOG\nCLAUDE.md env table"},
-  {id:"pages",x:20,y:190,w:195,h:80,t:"GitHub Pages site",tone:"api",s:"alphaonedev.github.io\nserved from main:/docs\nnot from the release branch"},
-  {id:"code",x:20,y:290,w:195,h:80,t:"Truth: the code",tone:"data",s:"release/v1.0.0\nvia CodeGraph\nfile:line for every claim"},
-  {id:"sweep",x:20,y:390,w:195,h:80,t:"Earlier sweeps",s:"4 false-claim sweeps\neach independently verified\nopen documentation issues"},
-  {id:"pack",x:235,y:224,w:125,h:112,t:"Evidence pack",tone:"gold",s:"docs vs Pages\ndiff · code truth\nprior findings\nexisting gates"},
-  {id:"tally",x:985,y:120,w:195,h:92,t:"Tally ≥4 of 7",tone:"gold",s:"FIX-BEFORE-GA\nFIX-V1.0.X · NOT-DRIFT\nsplit → NO-CONSENSUS"},
-  {id:"reg",x:985,y:250,w:195,h:78,t:"Drift register",s:"path:line · quoted text\ncorrected text · votes"},
-  {id:"iss",x:985,y:366,w:195,h:78,t:"Issues filed 1:1",s:"deduped by the deputy\nFIX-BEFORE-GA blocks the tag"},
-  {id:"fix",x:1195,y:120,w:190,h:78,t:"Fix lanes",s:"signed docs branches\nf2r review · GOD merges"},
-  {id:"gate",x:1195,y:236,w:190,h:78,t:"10 documentation gates",tone:"gold",s:"docs-vs-ssot · anchors\nsurface · claims · literals"},
-  {id:"rt",x:1195,y:352,w:190,h:62,t:"Independent retest",s:"red → green per fix"},
-  {id:"pub",x:1195,y:452,w:190,h:78,t:"Docs and Pages in sync",tone:"data",s:"one source of truth\nrepublished after merge"}];
+  {id:"rel",x:20,y:90,w:195,h:80,t:"main:/docs (v1.1.0)",s:"535 .md + 103 .html in docs/\nPQC CNSA 2.0 · CBOM · CLI\nengineering methodology"},
+  {id:"pages",x:20,y:190,w:195,h:80,t:"GitHub Pages site",tone:"api",s:"alphaonedev.github.io\nserved from main:/docs\nalways synced with main"},
+  {id:"code",x:20,y:290,w:195,h:80,t:"Truth: Rust SSOT",tone:"data",s:"main @ b0f7b8826\nvia CodeGraph & constants\nfile:line for every claim"},
+  {id:"sweep",x:20,y:390,w:195,h:80,t:"Walk & pin guards",s:"envelope-byte census\nretired aliases · MCP rev\nkey-dir mention pins"},
+  {id:"pack",x:235,y:224,w:125,h:112,t:"SSOT diff pack",tone:"gold",s:"docs vs source\nconstants · pins\nlink & HTML check\nexisting gates"},
+  {id:"tally",x:985,y:120,w:195,h:92,t:"Zero-Drop Triage",tone:"gold",s:"fix immediately OR\nfile tracked issue\n100% verified closure"},
+  {id:"reg",x:985,y:250,w:195,h:78,t:"Drift register",s:"path:line · quoted text\nverified code source"},
+  {id:"iss",x:985,y:366,w:195,h:78,t:"Docs-only branch",s:"strict docs/ diff\nSSH-signed commits"},
+  {id:"fix",x:1195,y:120,w:190,h:78,t:"cargo_skip.py",s:"verifies static docs only\nzero Rust read-set hits"},
+  {id:"gate",x:1195,y:236,w:190,h:78,t:"Deterministic doc gates",tone:"gold",s:"check-docs-vs-ssot.sh\nargv-secrets · private-paths\nanchors · vendor-neutral"},
+  {id:"rt",x:1195,y:352,w:190,h:62,t:"~5-min docs CI",s:"fast green verification"},
+  {id:"pub",x:1195,y:452,w:190,h:78,t:"Docs & Pages live",tone:"data",s:"one source of truth\nrepublished on main"}];
  const edges=[
   {a:"rel",b:"pack",c:"teal",n:[1,0],as:"r",bs:"l:0.2",k:30},{a:"pages",b:"pack",c:"api",n:[1,0],as:"r",bs:"l:0.4",k:30},
   {a:"code",b:"pack",c:"data",n:[1,0],as:"r",bs:"l:0.6",k:30},{a:"sweep",b:"pack",c:"ci",n:[1,0],as:"r",bs:"l:0.8",k:30},
   {a:"tally",b:"reg",c:"gold",n:[2,0],as:"b",bs:"t"},{a:"reg",b:"iss",c:"gold",n:[2,0],as:"b",bs:"t"},
   {a:"iss",b:"fix",c:"gold",n:[2,0],as:"r",bs:"l",k:8},
   {a:"fix",b:"gate",c:"gold",n:[2,0],as:"b",bs:"t"},{a:"gate",b:"rt",c:"ci",n:[2,0],as:"b",bs:"t"},{a:"rt",b:"pub",c:"data",n:[2,0],as:"b",bs:"t"},
-  {a:"pub",b:"pack",c:"data",n:[2,0],d:"M1290,530 V615 H297 V336",label:"every fix and gate feeds the next audit",lt:0.5}];
+  {a:"pub",b:"pack",c:"data",n:[2,0],d:"M1290,530 V615 H297 V336",label:"every escaped doc drift becomes a new deterministic ratchet",lt:0.5}];
  LENS.forEach((t,i)=>{nodes.push({id:"a"+i,x:387,y:110+i*50,w:162,h:34,t:t});edges.push({a:"pack",b:"a"+i,c:"teal",n:[1,0],as:"r",bs:"l",k:24});});
  CRIT.forEach((t,i)=>{nodes.push({id:"k"+i,x:582,y:110+i*50,w:178,h:34,t:t,tone:"api"});edges.push({a:"a"+i,b:"k"+i,c:"teal",n:[1,0]});});
  VOTE.forEach((t,i)=>{nodes.push({id:"v"+i,x:792,y:110+i*50,w:162,h:34,t:t,tone:"teal"});edges.push({a:"k"+i,b:"v"+i,c:"api",n:[1,0]});edges.push({a:"v"+i,b:"tally",c:"gold",n:[1,0],as:"r",bs:"l",k:14});});
  render("d9",{w:1400,h:640,
-  groups:[{x:375,y:62,w:186,h:406,label:"Wave 1 · Assess",sub:"7 documentation lenses"},
-          {x:570,y:62,w:200,h:406,label:"Wave 2 · Attack",sub:"7 critics"},
-          {x:780,y:62,w:186,h:406,label:"Wave 3 · Vote",sub:"7 readers of the docs"}],
+  groups:[{x:375,y:62,w:186,h:406,label:"Wave 1 · Audit",sub:"7 documentation surfaces"},
+          {x:570,y:62,w:200,h:406,label:"Wave 2 · Ratchets",sub:"deterministic doc gates"},
+          {x:780,y:62,w:186,h:406,label:"Wave 3 · Sign-off",sub:"7 reader perspectives"}],
   nodes:nodes,edges:edges});
 })();
 
 
-/* 10 · CI topology */
+/* 10 · Stage 3 — Consolidated Wave-Rollup + Solo Fast CI */
 render("d10",{w:1400,h:710,
- groups:[{x:610,y:40,w:370,h:300,label:"GitHub-hosted runners",sub:"57 of 62 jobs · ubuntu-latest + macos-latest"},
-         {x:610,y:360,w:370,h:160,label:"f2 · linux-fed ×4",sub:"3 of 62 jobs · the long enterprise-fed legs"},
-         {x:610,y:540,w:370,h:152,label:"f1 · macos-fed ×3",sub:"2 of 62 jobs · the macOS legs"}],
+ groups:[{x:610,y:40,w:370,h:300,label:"GitHub-hosted runners",sub:"static gates · SQLite · lint · CodeQL · SBOM"},
+         {x:610,y:360,w:370,h:160,label:"Linux self-hosted · linux-fed (solo)",sub:"serialized solo PG pool · zero overlap"},
+         {x:610,y:540,w:370,h:152,label:"macOS self-hosted · macos-fed",sub:"Apple silicon · SQLite + PG 19 parity"}],
  nodes:[
-  {id:"trig",x:20,y:262,w:165,h:92,t:"Push or PR",tone:"gold",s:"to release/v1.0.0\nor the carrier\nrehearsal/audit-wip"},
-  {id:"cls",x:205,y:262,w:170,h:92,t:"Classify changes",s:"docs-only short-circuit\nconcurrency groups\ncoalesce duplicates"},
-  {id:"gha",x:400,y:232,w:180,h:132,t:"GitHub Actions",tone:"gold",s:"19 workflows\n62 jobs on Promotion 4\nper-leg runner\nplacement from\nthe matrix"},
+  {id:"trig",x:20,y:256,w:165,h:104,t:"Wave-Rollup PR",tone:"gold",s:"N ready branches →\ngit merge --no-ff -S\nQuad-Lens 4/4 LAND\nBEFORE CI push"},
+  {id:"cls",x:205,y:256,w:170,h:104,t:"Classify + cargo_skip",s:"docs-only ~5m fast path\nor full solo 93-check wave\ncancel stale runs first"},
+  {id:"gha",x:400,y:232,w:180,h:132,t:"GitHub Actions",tone:"gold",s:"27 workflows · 93 checks\n43 branch-protection\nrequired contexts\nper-leg placement"},
   {id:"sq",x:400,y:92,w:180,h:76,t:"SQLite",tone:"data",s:"ephemeral per test\non hosted VMs"},
-  {id:"pg2",x:400,y:420,w:180,h:86,t:"PG 19.0 · f2",tone:"data",s:"federation cluster\nAGE 1.7.0 · pgvector 1.0.0\nper-job database"},
-  {id:"pg1",x:400,y:596,w:180,h:86,t:"PG 19.0 · f1",tone:"data",s:"federation cluster\nAGE · pgvector\nper-job database"},
-  {id:"g1",x:625,y:92,w:340,h:50,t:"33 static gates · c8-precheck",s:"docs truth · supply chain · architecture · 1.2 min"},
-  {id:"g2",x:625,y:152,w:340,h:50,t:"Lint + feature gates",s:"fmt · clippy pedantic · pg · SAL · vectorlite · MSRV"},
-  {id:"g3",x:625,y:212,w:340,h:50,t:"Cross-compile · Docker · CodeQL",s:"aarch64 iOS · aarch64 Android · image · 4 CodeQL jobs"},
-  {id:"g4",x:625,y:272,w:340,h:50,t:"Check (ubuntu-latest, sqlite)",s:"76.6 min · coverage 66.9 min · bench · Batman"},
-  {id:"f2a",x:625,y:412,w:340,h:46,t:"Check (linux-fed, enterprise-fed)",tone:"data",s:"104.9 min · 8,100 s named watchdog"},
-  {id:"f2b",x:625,y:464,w:340,h:46,t:"Certified pg+AGE cells · pg ignored",tone:"data",s:"10.8 min · 33.2 min"},
-  {id:"f1a",x:625,y:590,w:340,h:46,t:"Check (macos-fed, enterprise-fed)",tone:"data",s:"52.9 min · 160-min cap"},
-  {id:"f1b",x:625,y:640,w:340,h:46,t:"Check (macos-fed, sqlite)",s:"28.1 min · 80-min cap"},
-  {id:"req",x:1010,y:150,w:180,h:110,t:"43 required checks",tone:"gold",s:"all must pass\nstrict: up to date\nwith the base\n8 check groups"},
-  {id:"prot",x:1010,y:320,w:180,h:92,t:"Branch protection",s:"enforce_admins on\nno bypass without\noperator approval"},
-  {id:"mrg",x:1010,y:470,w:180,h:78,t:"GOD merges",tone:"gold",s:"sole merger\nthen the next promotion"},
-  {id:"dash",x:1215,y:150,w:170,h:92,t:"Dashboards",s:"test.agenticmem.co\nchecklist.agenticmem.co\nevery 15 min"}],
+  {id:"pg2",x:400,y:420,w:180,h:86,t:"PG 19.0 · Linux",tone:"data",s:"AGE 1.7.0 · pgvector 1.0.0\nAI_MEMORY_TEST_PG_ISOLATE\nper-binary ephemeral DB"},
+  {id:"pg1",x:400,y:596,w:180,h:86,t:"PG 19.0 · macOS",tone:"data",s:"AGE 1.7.0 · pgvector 1.0.0\nper-binary ephemeral DB\ncross-OS parity"},
+  {id:"g1",x:625,y:92,w:340,h:50,t:"c8-precheck + SSOT + hygiene gates",s:"check-docs-vs-ssot · layering_lint · argv-secrets"},
+  {id:"g2",x:625,y:152,w:340,h:50,t:"Lint + MSRV 1.98 + feature gates",s:"fmt · clippy pedantic · pg · SAL · vectorlite"},
+  {id:"g3",x:625,y:212,w:340,h:50,t:"CodeQL · cargo-audit · OSV · SBOM/SLSA",s:"CodeQL 0 alerts · CycloneDX 1.6 SBOM & CBOM"},
+  {id:"g4",x:625,y:272,w:340,h:50,t:"Check (ubuntu-latest, sqlite) · Batman",s:"SQLite suite · token-budget · 107 tool-count"},
+  {id:"f2a",x:625,y:412,w:340,h:46,t:"Check (linux-fed, enterprise-fed) + Coverage",tone:"data",s:"solo PG wave · 90.21% global · 180/180 floors"},
+  {id:"f2b",x:625,y:464,w:340,h:46,t:"Certified PG 19+AGE cells · pg ignored",tone:"data",s:"native PG 19.0 + AGE 1.7.0 + pgvector 1.0.0"},
+  {id:"f1a",x:625,y:590,w:340,h:46,t:"Check (macos-fed, enterprise-fed)",tone:"data",s:"native macOS PG 19.0 + AGE 1.7.0 + pgvector 1.0.0"},
+  {id:"f1b",x:625,y:640,w:340,h:46,t:"Check (macos-fed, sqlite)",s:"native Apple silicon SQLite matrix"},
+  {id:"req",x:1010,y:150,w:180,h:110,t:"93 checks (43 req)",tone:"gold",s:"all required green\n90.21% cov >= 90.0%\n180/180 floors\nCodeQL 0 alerts"},
+  {id:"prot",x:1010,y:320,w:180,h:92,t:"Branch protection",s:"strict up-to-date\nenforce_admins ON\nNEVER --admin bypass"},
+  {id:"mrg",x:1010,y:470,w:180,h:78,t:"Plain merge",tone:"gold",s:"gh pr merge --merge\nclose wave issues 1:1"},
+  {id:"dash",x:1215,y:150,w:170,h:92,t:"Dashboards",s:"test.agenticmem.co\nStage 4 qualification\ntriggered next"}],
  edges:[
   {a:"trig",b:"cls",c:"gold",n:[2,0]},{a:"cls",b:"gha",c:"gold",n:[2,0]},
   {a:"gha",b:"g1",c:"ci",n:[1,0],as:"r:0.2",bs:"l",k:20},{a:"gha",b:"g2",c:"ci",n:[1,0],as:"r:0.3",bs:"l",k:20},
@@ -798,161 +800,173 @@ render("d10",{w:1400,h:710,
   {a:"req",b:"dash",c:"ci",n:[1,0]}]
 });
 
-/* 11 · measured CI timeline (Promotion 4) */
+/* 11 · Stage 3 CI profile: Docs-only ~5m fast path vs Full 93-check solo wave */
 (function(){
  const ROWS=[
-   {"n": "tool-count-drift", "j": 1, "k": "gh", "s": 0.0, "e": 0.13, "w": "gh=1"},
-   {"n": "c8-precheck (33 static gates)", "j": 33, "k": "gh", "s": 0.0, "e": 1.18, "w": "gh=33"},
-   {"n": "token-budget", "j": 1, "k": "gh", "s": 0.0, "e": 15.2, "w": "gh=1"},
-   {"n": "CodeQL", "j": 4, "k": "gh", "s": 0.0, "e": 18.73, "w": "gh=4"},
-   {"n": "Batman mode acceptance", "j": 3, "k": "gh", "s": 0.02, "e": 34.13, "w": "gh=3"},
-   {"n": "Per-module coverage thresholds", "j": 2, "k": "gh", "s": 0.02, "e": 67.7, "w": "gh=2"},
-   {"n": "CI (correctness matrix; incl. one re-run)", "j": 15, "k": "mix", "s": 0.17, "e": 160.32, "w": "f1=2,f2=1,gh=12"},
-   {"n": "Bench", "j": 1, "k": "gh", "s": 0.6, "e": 11.77, "w": "gh=1"},
-   {"n": "Postgres ignored tests", "j": 1, "k": "f2", "s": 11.83, "e": 45.03, "w": "f2=1"},
-   {"n": "Certified PG + AGE + pgvector tier", "j": 1, "k": "f2", "s": 67.37, "e": 78.22, "w": "f2=1"}], JOBS=[["Check (linux-fed, enterprise-fed)", "f2", 104.9], ["Check (ubuntu-latest, sqlite)", "gh", 76.6], ["Per-module coverage thresholds", "gh", 66.9], ["Check (macos-fed, enterprise-fed)", "f1", 52.9], ["Postgres ignored tests", "f2", 33.2], ["Check (macos-fed, sqlite)", "f1", 28.1], ["SAL-only feature gate", "gh", 26.2], ["Certified pg+AGE cells", "f2", 10.8], ["vectorlite feature gate", "gh", 4.1], ["Postgres feature gate", "gh", 4.0], ["Lint (fmt + clippy)", "gh", 4.0], ["MSRV (Rust 1.98)", "gh", 3.0], ["Cross-compile Android", "gh", 1.6], ["Cross-compile iOS", "gh", 1.4]];
- const svg=document.getElementById("d11"); const W=1200, L=330, R=1130, top=58, rh=34;
- const H=top+ROWS.length*rh+60+JOBS.length*24+40;
+   {"n": "Docs-only short-circuit (cargo_skip.py)", "j": 14, "k": "gh", "s": 0.0, "e": 5.0, "w": "docs-only path"},
+   {"n": "c8-precheck + SSOT + hygiene gates", "j": 41, "k": "gh", "s": 0.0, "e": 2.5, "w": "gh=41"},
+   {"n": "Lint (fmt + clippy) + MSRV 1.98 + feature gates", "j": 8, "k": "gh", "s": 0.2, "e": 14.0, "w": "gh=8"},
+   {"n": "CodeQL + cargo-audit + OSV + SBOM/CBOM + SLSA", "j": 6, "k": "gh", "s": 0.2, "e": 19.0, "w": "gh=6"},
+   {"n": "token-budget + tool-count-drift (107) + Batman", "j": 5, "k": "gh", "s": 0.2, "e": 28.0, "w": "gh=5"},
+   {"n": "Check (ubuntu-latest, sqlite) + mobile cross", "j": 5, "k": "gh", "s": 0.5, "e": 48.0, "w": "gh=5"},
+   {"n": "Check (macos-fed, sqlite + enterprise-fed)", "j": 2, "k": "f1", "s": 0.5, "e": 44.0, "w": "macos-fed=2"},
+   {"n": "Certified PG 19+AGE cells + Postgres ignored", "j": 2, "k": "f2", "s": 1.0, "e": 34.0, "w": "linux-fed=2"},
+   {"n": "Per-Module Coverage (90.21% · 180/180 floors)", "j": 2, "k": "f2", "s": 1.0, "e": 58.0, "w": "linux-fed=2"},
+   {"n": "Check (linux-fed, enterprise-fed) · solo PG", "j": 1, "k": "mix", "s": 1.0, "e": 64.0, "w": "solo wave"}];
+ const METRICS=[
+   ["93 total CI checks (43 branch-protection required)", "mix", 93, 100, "93 checks"],
+   ["Global line coverage (v1.1.0 RC vs >= 90.0% floor)", "f2", 90.21, 100, "90.21%"],
+   ["Per-module coverage floors passing (zero lowered)", "f2", 180, 180, "180 / 180"],
+   ["Live MCP sandbox sweep tools verified", "gh", 107, 107, "107 / 107"],
+   ["CodeQL security alerts on v1.1.0 RC", "f2", 0, 100, "0 alerts"],
+   ["Docs-only PR short-circuit wall-clock (~5 min)", "gh", 5, 65, "~5 min"],
+   ["Consolidated solo wave vs N serial CI runs (N=4)", "f1", 25, 100, "1 solo wave"]];
+ const svg=document.getElementById("d11"); const W=1200, L=360, R=1110, top=58, rh=34;
+ const H=top+ROWS.length*rh+60+METRICS.length*28+36;
  svg.setAttribute("viewBox","0 0 "+W+" "+H); svg.style.minWidth="900px";
- const X=m=>L+(R-L)*m/170;
- const t1=E("text",{x:20,y:26,class:"g-lab"},svg); t1.textContent="Measured timeline · Promotion 4 · minutes from first job";
- const t2=E("text",{x:20,y:44,class:"g-sub"},svg); t2.textContent="bar colour = where it ran: grey GitHub-hosted · green f2 · orange f1 · gold mixed";
- for(let m=0;m<=160;m+=20){E("line",{x1:X(m),y1:top-6,x2:X(m),y2:top+ROWS.length*rh,class:"tl-grid"},svg);const a=E("text",{x:X(m),y:top+ROWS.length*rh+16,class:"tl-ax","text-anchor":"middle"},svg);a.textContent=m;}
+ const X=m=>L+(R-L)*m/70;
+ const t1=E("text",{x:20,y:26,class:"g-lab"},svg); t1.textContent="Stage 3 CI execution profile · docs-only fast path vs consolidated solo wave";
+ const t2=E("text",{x:20,y:44,class:"g-sub"},svg); t2.textContent="bar colour = placement: grey GitHub-hosted · green Linux node · orange macOS node · gold consolidated wave";
+ for(let m=0;m<=70;m+=10){E("line",{x1:X(m),y1:top-6,x2:X(m),y2:top+ROWS.length*rh,class:"tl-grid"},svg);const a=E("text",{x:X(m),y:top+ROWS.length*rh+16,class:"tl-ax","text-anchor":"middle"},svg);a.textContent=m+"m";}
  ROWS.forEach((r,i)=>{const y=top+i*rh;
-  const lb=E("text",{x:L-10,y:y+19,class:"tl-lab","text-anchor":"end"},svg);lb.textContent=r.n+" · "+r.j+(r.j>1?" jobs":" job");
-  const w=Math.max(3,X(r.e)-X(r.s));
+  const lb=E("text",{x:L-10,y:y+19,class:"tl-lab","text-anchor":"end"},svg);lb.textContent=r.n;
+  const w=Math.max(4,X(r.e)-X(r.s));
   const b=E("rect",{x:X(r.s),y:y+6,width:w,height:18,rx:4,class:"k-"+r.k},svg);
-  E("animate",{attributeName:"width",from:0,to:w,dur:"1.4s",begin:(0.12*i).toFixed(2)+"s",fill:"freeze"},b);
-  const d=E("text",{x:X(r.e)+6,y:y+19,class:"tl-dur"},svg);d.textContent=(r.e-r.s).toFixed(1)+" min";
-  const ti=E("title",{},b);ti.textContent=r.n+" ("+r.w+"): "+(r.e-r.s).toFixed(1)+" min";});
+  E("animate",{attributeName:"width",from:0,to:w,dur:"1.3s",begin:(0.10*i).toFixed(2)+"s",fill:"freeze"},b);
+  const d=E("text",{x:X(r.e)+8,y:y+19,class:"tl-dur"},svg);d.textContent=r.w;
+  const ti=E("title",{},b);ti.textContent=r.n+" ("+r.w+")";});
  const scan=E("line",{x1:L,y1:top-8,x2:L,y2:top+ROWS.length*rh,class:"tl-scan"},svg);
  E("animate",{attributeName:"x1",from:L,to:R,dur:"9s",repeatCount:"indefinite"},scan);
  E("animate",{attributeName:"x2",from:L,to:R,dur:"9s",repeatCount:"indefinite"},scan);
  const y0=top+ROWS.length*rh+44;
- const t3=E("text",{x:20,y:y0,class:"g-lab"},svg);t3.textContent="Longest jobs · minutes";
- const mx=110;
- JOBS.forEach((j,i)=>{const y=y0+12+i*24;
-  const lb=E("text",{x:L-10,y:y+13,class:"tl-lab","text-anchor":"end"},svg);lb.textContent=j[0];
-  const w=Math.max(3,(R-L)*j[2]/mx);
-  const b=E("rect",{x:L,y:y+2,width:w,height:14,rx:3,class:"k-"+j[1]},svg);
-  E("animate",{attributeName:"width",from:0,to:w,dur:"1.2s",begin:(0.08*i).toFixed(2)+"s",fill:"freeze"},b);
-  const d=E("text",{x:L+w+6,y:y+13,class:"tl-dur"},svg);d.textContent=j[2].toFixed(1)+" · "+(j[1]==="gh"?"GitHub":j[1]);});
+ const t3=E("text",{x:20,y:y0,class:"g-lab"},svg);t3.textContent="v1.1.0 RC quality & CI ratchet scoreboard";
+ METRICS.forEach((j,i)=>{const y=y0+14+i*28;
+  const lb=E("text",{x:L-10,y:y+14,class:"tl-lab","text-anchor":"end"},svg);lb.textContent=j[0];
+  const frac=j[2]===0?0.02:Math.min(1,j[2]/j[3]);
+  const w=Math.max(8,(R-L)*frac);
+  const b=E("rect",{x:L,y:y+2,width:w,height:15,rx:3,class:"k-"+j[1]},svg);
+  E("animate",{attributeName:"width",from:0,to:w,dur:"1.1s",begin:(0.08*i).toFixed(2)+"s",fill:"freeze"},b);
+  const d=E("text",{x:L+w+8,y:y+14,class:"tl-dur"},svg);d.textContent=j[4];});
 })();
 
 
-/* 12 · Code and security review */
-render("d12",{w:1400,h:560,
- groups:[{x:20,y:30,w:1360,h:236,label:"Every change · per PR and branch",sub:"no merge without Claude review, a green retest and all 43 checks"},
-         {x:20,y:296,w:1360,h:244,label:"Before every GA release · the entire codebase",sub:"full code review + full security review, not just the diff"}],
+/* 12 · Stage 2 Parallel Quad-Lens Adversarial Review & Pre-Tag Gate 2 */
+render("d12",{w:1400,h:600,
+ groups:[{x:20,y:24,w:1360,h:308,label:"Stage 2 · Parallel Quad-Lens Adversarial Review (BEFORE CI Push)",sub:"all 4 lenses run in parallel across the consolidated wave diff — Lenses 3 & 4 are 100% Frontier Gemini NEON (ZERO Jev)"},
+         {x:20,y:354,w:1360,h:224,label:"Stage 5 · Pre-Tag Gate 2 & Full-Codebase Release Sign-Off",sub:"full-codebase traceability, performance Phase 2, #9941 Big 5 + AI NHI Existence-Bet, SSH-signed attestation"}],
  nodes:[
-  {id:"a1",x:40,y:100,w:190,h:96,t:"Builder",s:"Claude · Codex · Muse\nred test first\nsigned branch"},
-  {id:"a2",x:255,y:100,w:190,h:96,t:"Self-gates",s:"fmt · clippy pedantic\ntouched test suites\n40 check scripts"},
-  {id:"a3",x:470,y:100,w:190,h:96,t:"Codex QA retest",tone:"api",s:"independent red → green\nlanding-rule check\nnon-security changes"},
-  {id:"a4",x:685,y:100,w:195,h:96,t:"Claude code review",tone:"teal",s:"f2r landing review\ncorrectness · rust-1.98\nno fail-open paths"},
-  {id:"a5",x:905,y:100,w:195,h:96,t:"Claude security review",tone:"jev",s:"every security-touching change\nall Muse work (the deputy)\nCodex routes security here"},
-  {id:"a6",x:1125,y:100,w:235,h:96,t:"43 checks → GOD merges",tone:"gold",s:"required checks green\nbranch protection strict\nGOD is the sole merger"},
-  {id:"c1",x:40,y:368,w:235,h:96,t:"Full code review",tone:"teal",s:"every module, not just the diff\ncorrectness · data integrity\nrust-1.98 standard"},
-  {id:"c2",x:300,y:368,w:235,h:96,t:"Full security review",tone:"jev",s:"entire codebase\nfail-closed invariants\nNSA CSI MCP controls map"},
-  {id:"c3",x:560,y:368,w:235,h:96,t:"Findings filed 1:1",s:"one GitHub issue each\nnothing dropped\nscope ruled by GOD"},
-  {id:"c4",x:820,y:368,w:235,h:96,t:"Fix + retest to 100%",tone:"data",s:"red → green per finding\nindependent retest waves\nuntil nothing is left"},
-  {id:"c5",x:1080,y:368,w:280,h:96,t:"GA tag · operator",tone:"gold",s:"only after both full reviews\nand every finding is closed\nthe operator tags the release"}],
+  {id:"a1",x:40,y:134,w:190,h:96,t:"Stage 1 Wave Diff",s:"60s ADR-Lite · Red-First\nproptest · mutants · Kani\nsigned --no-ff rollup"},
+  {id:"a2",x:255,y:134,w:175,h:96,t:"Local Fast-Gates",s:"fmt · clippy pedantic\ntouched PG/SQLite tests\npreflight_fast.py"},
+  {id:"l1",x:465,y:82,w:295,h:52,t:"Lens 1 · Adversarial Code Review",tone:"teal",s:"Rust 1.100.1 · ed. 2024 · parity · fail-closed"},
+  {id:"l2",x:465,y:144,w:295,h:52,t:"Lens 2 · Adversarial Security Review",tone:"jev",s:"authz · PQC H-6/H-7 · asi-hard · taint"},
+  {id:"l3",x:465,y:206,w:295,h:52,t:"Lens 3 · Requirements Traceability",tone:"gold",badge:"100% NEON",s:"ZERO Jev · 1:1 spec + acceptance + test proof"},
+  {id:"l4",x:465,y:268,w:295,h:52,t:"Lens 4 · Full-Suite Perf Profiler",tone:"api",badge:"100% NEON",s:"ZERO Jev · hot paths · locks · p95/p99 budgets"},
+  {id:"ver",x:810,y:134,w:245,h:96,t:"4/4 Quad-Lens LAND",tone:"data",s:"zero open P0/P1 findings\nexecuted evidence per lens\nFIX-FIRST returns to Stage 1"},
+  {id:"a6",x:1095,y:134,w:265,h:96,t:"Stage 3 Solo CI → Merge",tone:"gold",s:"93 checks · 90.21% cov · 180/180\nCodeQL 0 · SBOM / SLSA\nplain gh pr merge --merge"},
+  {id:"c1",x:40,y:426,w:245,h:96,t:"Gate 2 Traceability",tone:"gold",s:"100% MET across v1.1.0\nevery requirement mapped\n100% Frontier Gemini NEON"},
+  {id:"c2",x:310,y:426,w:245,h:96,t:"Lens 4 Phase 2 Perf",tone:"api",s:"full-suite benchmark sign-off\nzero throughput/p99 regressions\n100% Frontier Gemini NEON"},
+  {id:"c3",x:580,y:426,w:245,h:96,t:"#9941 Big 5 + Existence-Bet",tone:"teal",s:"Big 5 + AI NHI Existence-Bet\n+ Bonus · Stage 4 chaos green\nzero dropped findings"},
+  {id:"c4",x:850,y:426,w:235,h:96,t:"SSH-Signed Attestation",tone:"data",s:"signoff-<sha>.json/.sig\nCBOM CycloneDX 1.6\ncommitted & verified"},
+  {id:"c5",x:1110,y:426,w:250,h:96,t:"Human-Gated Release",tone:"gold",s:"operator signs tag\nhuman-gated release.yml\nSDKs + ai-memory-cloud sync"}],
  edges:[
-  {a:"a1",b:"a2",c:"gold",n:[2,0]},{a:"a2",b:"a3",c:"gold",n:[2,0]},{a:"a3",b:"a4",c:"gold",n:[2,0]},
-  {a:"a4",b:"a5",c:"gold",n:[2,0]},{a:"a5",b:"a6",c:"gold",n:[2,0]},
-  {a:"a4",b:"a1",c:"api",n:[1,0],d:"M782,196 C782,246 135,246 135,196",label:"changes requested",lt:0.5},
-  {a:"a6",b:"c1",c:"gold",n:[2,0],d:"M1242,196 V282 H157 V368",label:"release/v1.0.0 accumulates every change, then the whole codebase is reviewed",lt:0.5},
-  {a:"c1",b:"c2",c:"teal",n:[2,0]},{a:"c2",b:"c3",c:"jev",n:[2,0]},{a:"c3",b:"c4",c:"gold",n:[2,0]},{a:"c4",b:"c5",c:"data",n:[2,0]},
-  {a:"c4",b:"c1",c:"api",n:[1,0],d:"M937,464 C937,520 157,520 157,464",label:"a retest finds more → review again",lt:0.5}]
+  {a:"a1",b:"a2",c:"gold",n:[2,0]},
+  {a:"a2",b:"l1",c:"teal",n:[1,0],as:"r:0.2",bs:"l",k:22},{a:"a2",b:"l2",c:"jev",n:[1,0],as:"r:0.4",bs:"l",k:22},
+  {a:"a2",b:"l3",c:"gold",n:[1,0],as:"r:0.6",bs:"l",k:22},{a:"a2",b:"l4",c:"api",n:[1,0],as:"r:0.8",bs:"l",k:22},
+  {a:"l1",b:"ver",c:"teal",n:[1,0],as:"r",bs:"l:0.2",k:22},{a:"l2",b:"ver",c:"jev",n:[1,0],as:"r",bs:"l:0.4",k:22},
+  {a:"l3",b:"ver",c:"gold",n:[1,0],as:"r",bs:"l:0.6",k:22},{a:"l4",b:"ver",c:"api",n:[1,0],as:"r",bs:"l:0.8",k:22},
+  {a:"ver",b:"a6",c:"gold",n:[2,0]},
+  {a:"ver",b:"a1",c:"api",n:[1,0],d:"M932,134 C932,48 135,48 135,134",label:"any lens FIX-FIRST → iterate before CI",lt:0.5},
+  {a:"a6",b:"c1",c:"gold",n:[2,0],d:"M1227,230 V342 H162 V426",label:"merged v1.1.0 RC enters Stage 4 qualification & Stage 5 Gate 2",lt:0.5},
+  {a:"c1",b:"c2",c:"gold",n:[2,0]},{a:"c2",b:"c3",c:"api",n:[2,0]},{a:"c3",b:"c4",c:"teal",n:[2,0]},{a:"c4",b:"c5",c:"data",n:[2,0]}]
 });
 
-/* 13 · Cloud, cluster, swarm and hive testing */
-render("d13",{w:1400,h:760,
- groups:[{x:20,y:40,w:640,h:270,label:"Ship-gate · DigitalOcean · every release",sub:"shell-driven assertions on fresh droplets"},
-         {x:680,y:40,w:700,h:270,label:"A2A gate · real AI agents · 4-node DigitalOcean mesh",sub:"runs only after the ship-gate passes"},
-         {x:20,y:330,w:900,h:250,label:"v1.0.0 Phase B · shape confirmed by GOD",sub:"B1 native f1 + f2 · B2 DigitalOcean clean room"},
-         {x:940,y:330,w:440,h:410,label:"Swarms and hives",sub:"many agents, one shared memory"}],
+/* 13 · Stage 4 Release qualification, 107-tool MCP sweep & 3-continent chaos */
+render("d13",{w:1400,h:740,
+ groups:[{x:20,y:40,w:640,h:280,label:"Stage 4a · Live Upgrade, DR & MCP Qualification",sub:"verified against live SQLite & PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0"},
+         {x:680,y:40,w:700,h:280,label:"Stage 4b · 15-Droplet 3-Continent DigitalOcean Chaos Soak",sub:"nyc1 (US-East) · ams3 (Europe) · sgp1 (Asia-SE) · guaranteed $0.00/hr teardown"},
+         {x:20,y:344,w:900,h:236,label:"Dual-OS Native Enterprise Federation Re-Attestation ($0)",sub:"Linux & macOS build nodes running native PG 19.0 + AGE 1.7.0 + pgvector 1.0.0"},
+         {x:940,y:344,w:440,h:376,label:"Swarms, Hives & Live Evidence",sub:"OpenRouter AI NHI swarms · rust-a2a + ai-memory"}],
  nodes:[
-  {id:"rc",x:35,y:100,w:130,h:92,t:"RC binary",tone:"gold",s:"recompiled after\nevery fix wave\npinned git sha"},
-  {id:"p1",x:185,y:90,w:220,h:46,t:"Phase 1 · functional",s:"CRUD · MCP · curator · backup"},
-  {id:"p2",x:185,y:142,w:220,h:46,t:"Phase 2 · 3-node federation",s:"W=2 of N=3 · ≥95% converge"},
-  {id:"p3",x:185,y:194,w:220,h:46,t:"Phase 3 · migration",s:"SQLite ↔ Postgres, lossless"},
-  {id:"p4",x:185,y:246,w:220,h:46,t:"Phase 4 · chaos",s:"convergence ≥ 0.995 per class"},
-  {id:"sig",x:425,y:146,w:220,h:92,t:"Signed evidence",tone:"data",s:"JSON per phase\npinned to the sha\noverall_pass gates the tag"},
-  {id:"n1",x:700,y:92,w:170,h:56,t:"node-1 · IronClaw",s:"agent ai:alice"},
-  {id:"n2",x:700,y:156,w:170,h:56,t:"node-2 · Hermes",s:"agent ai:bob"},
-  {id:"n3",x:700,y:220,w:170,h:56,t:"node-3 · IronClaw",s:"agent ai:charlie"},
-  {id:"n4",x:900,y:120,w:190,h:124,t:"node-4 · ai-memory",tone:"gold",s:"serve --mcp --http\nauthoritative store\nthe only MCP server\non the mesh"},
-  {id:"llm",x:1115,y:92,w:250,h:62,t:"LLM backend",tone:"api",s:"xAI Grok 4.2 reasoning\nper-node baseline attestation"},
-  {id:"camp",x:1115,y:170,w:250,h:124,t:"Per-release A2A campaigns",tone:"data",s:"v0.6.3.1: 24 scenarios\nv0.7.0: PG + AGE, private VPC\n2 consecutive 100% green rounds\n12-edge mesh probe first"},
-  {id:"b1",x:35,y:390,w:420,h:96,t:"B1 · native f1 + f2 ($0)",tone:"data",s:"recompiled Promotion 4 RC binary\ncert §5.4 re-attest: posture · PG/AGE/pgvector evidence\nreal 2-node cross-OS mTLS mesh: quorum fanout,\npartition + catch-up convergence, macOS/Linux parity"},
-  {id:"b2",x:475,y:390,w:430,h:96,t:"B2 · DigitalOcean clean room (paid)",tone:"pend",s:"4 × s-4vcpu-8gb nyc3 · 1 PG 19.0 node + 3 ai-memory peers\nzero-state install from the RC binary\nfirst >2-node cross-host mesh on the certified triple\nauthorized: TTL 4 h · $5 cap · one run · not yet run"},
-  {id:"b1x",x:35,y:504,w:420,h:56,t:"Optional · wake hub at 128 / 256 agents",s:"p50 / p99 latency on f1 and f2 (#3473)"},
-  {id:"bg",x:475,y:504,w:430,h:56,t:"Feeds the GA tag and cert §6 wording",s:"cross-host N moves 2 → 3 only if B2 is green"},
-  {id:"sw",x:955,y:390,w:200,h:92,t:"NHI swarm / hive",tone:"api",s:"Lightweight test agents\nvia OpenRouter\nexecute tests only"},
-  {id:"am",x:1165,y:390,w:200,h:92,t:"ai-memory",tone:"gold",s:"shared memory\nfederated · quorum writes\nsigned stores"},
-  {id:"ra",x:955,y:500,w:200,h:96,t:"rust-a2a hub",tone:"teal",s:"separate project\nnot part of ai-memory\nsigned join / depart\nwake-on-frame · 128–256"},
-  {id:"tst",x:1165,y:500,w:200,h:96,t:"What swarms test",tone:"data",s:"memory-poisoning defense\nhard stop / start continuity\nmodule scaling · capacity knee\nswarm/hive tool V&V 22/22"},
-  {id:"ev",x:955,y:620,w:410,h:62,t:"test.agenticmem.co",tone:"data",s:"every DigitalOcean and native f1/f2 run, published live\nthroughout the v1.0.0 epic"}],
+  {id:"rc",x:35,y:116,w:135,h:104,t:"v1.1.0 RC",tone:"gold",s:"main @ b0f7b8826\n93/93 CI green\n90.21% coverage"},
+  {id:"p1",x:195,y:90,w:230,h:48,t:"Live N-1 → N upgrade",s:"in-place SQLite & PG 19 migration"},
+  {id:"p2",x:195,y:146,w:230,h:48,t:"Backup / Wipe / Restore DR",s:"signed backup + verify-audit-trail"},
+  {id:"p3",x:195,y:202,w:230,h:48,t:"107-tool live MCP sweep",s:"mcp_sandbox_sweep.py · 107/107"},
+  {id:"p4",x:195,y:258,w:230,h:48,t:"MemTrapBench",s:"cognitive & anti-poisoning suite"},
+  {id:"sig",x:450,y:150,w:195,h:96,t:"Qualification bundle",tone:"data",s:"JSON + Markdown receipts\npinned to RC commit sha\nfeeds Stage 5 Gate 2"},
+  {id:"n1",x:700,y:96,w:185,h:58,t:"nyc1 · US-East",s:"3 peers · 1 PG 19 · 1 driver"},
+  {id:"n2",x:700,y:164,w:185,h:58,t:"ams3 · Europe",s:"3 peers · 1 PG 19 · 1 driver"},
+  {id:"n3",x:700,y:232,w:185,h:58,t:"sgp1 · Asia-SE",s:"3 peers · 1 PG 19 · 1 driver"},
+  {id:"n4",x:915,y:118,w:205,h:140,t:"Chaos Injection",tone:"api",s:"kill -9 peer & PG faults\ninter-continent partitions\nCA rotation + re-anchor\nquorum convergence check"},
+  {id:"camp",x:1145,y:106,w:220,h:168,t:"Teardown Guarantee",tone:"data",s:"15 droplets total\n9 peers · 3 PG · 3 drivers\ntag-scoped reaper\nverified $0.00/hr post-run\nzero residual billing"},
+  {id:"b1",x:35,y:404,w:425,h:98,t:"Native Linux ↔ macOS Federation ($0)",tone:"data",s:"25/25 doctor --posture enterprise-federation\nTLS 1.3 interop/cnsa2 · Envelope v3 (0x06) · ML-DSA-87\nBatman-Active Mode Forms 1–7 · 41/41 asi-hard"},
+  {id:"b2",x:480,y:404,w:425,h:98,t:"PQC & Audit Re-Anchor Verification",tone:"teal",s:"ai-memory re-seal --target-version v3\nai-memory audit re-anchor --suite mldsa87\nH-6 anti-downgrade · CycloneDX 1.6 CBOM"},
+  {id:"b1x",x:35,y:514,w:870,h:52,t:"Zero-Drop rule: any Stage 4 failure blocks Gate 2 until fixed, re-verified, and covered by a regression test",tone:"pend",s:""},
+  {id:"sw",x:955,y:404,w:200,h:92,t:"AI NHI Swarm / Hive",tone:"api",s:"OpenRouter test models\n100s–1,000 NHIs\nverification only"},
+  {id:"am",x:1165,y:404,w:200,h:92,t:"ai-memory",tone:"gold",s:"federated shared memory\nquorum writes · signed\nswarm_rewind defense"},
+  {id:"ra",x:955,y:512,w:200,h:88,t:"rust-a2a hub",tone:"teal",s:"separate OSS project\nsigned join / depart\nwake-on-frame signals"},
+  {id:"tst",x:1165,y:512,w:200,h:88,t:"Boid & Scale V&V",tone:"data",s:"SWARM-BENCH 18/18\n0 contaminated recall\nstop/start continuity"},
+  {id:"ev",x:955,y:624,w:410,h:66,t:"test.agenticmem.co",tone:"data",s:"published live qualification receipts\nreproducible peer-review evidence"}],
  edges:[
   {a:"rc",b:"p1",c:"gold",n:[1,0],as:"r:0.2",bs:"l",k:16},{a:"rc",b:"p2",c:"gold",n:[1,0],as:"r:0.4",bs:"l",k:16},
   {a:"rc",b:"p3",c:"gold",n:[1,0],as:"r:0.6",bs:"l",k:16},{a:"rc",b:"p4",c:"gold",n:[1,0],as:"r:0.8",bs:"l",k:16},
   {a:"p1",b:"sig",c:"data",n:[1,0],as:"r",bs:"l:0.2",k:14},{a:"p2",b:"sig",c:"data",n:[1,0],as:"r",bs:"l:0.4",k:14},
   {a:"p3",b:"sig",c:"data",n:[1,0],as:"r",bs:"l:0.6",k:14},{a:"p4",b:"sig",c:"data",n:[1,0],as:"r",bs:"l:0.8",k:14},
-  {a:"sig",b:"n2",c:"gold",n:[2,0],label:"overall_pass",lt:0.45},
+  {a:"sig",b:"n2",c:"gold",n:[2,0],label:"Stage 4a pass",lt:0.45},
   {a:"n1",b:"n4",c:"teal",n:[1,1],as:"r",bs:"l:0.2",k:16},{a:"n2",b:"n4",c:"teal",n:[1,1],as:"r",bs:"l:0.5",k:16},{a:"n3",b:"n4",c:"teal",n:[1,1],as:"r",bs:"l:0.8",k:16},
-  {a:"n4",b:"llm",c:"api",n:[1,1],as:"r:0.2",bs:"l",k:14},{a:"n4",b:"camp",c:"data",n:[2,0],as:"r:0.7",bs:"l",k:14},
-  {a:"b1",b:"b1x",c:"data",n:[1,0],as:"b",bs:"t"},{a:"b2",b:"bg",c:"api",n:[1,0],as:"b",bs:"t",pending:true},
+  {a:"n4",b:"camp",c:"data",n:[2,0],as:"r",bs:"l",k:16},
+  {a:"b1",b:"b2",c:"teal",n:[2,0]},
   {a:"sw",b:"am",c:"teal",n:[2,2],label:"memory"},{a:"sw",b:"ra",c:"teal",n:[2,2],as:"b",bs:"t",label:"signals"},
   {a:"am",b:"tst",c:"data",n:[2,0],as:"b",bs:"t"},{a:"ra",b:"ev",c:"ci",n:[1,0],as:"b",bs:"t:0.24"},{a:"tst",b:"ev",c:"ci",n:[1,0],as:"b",bs:"t:0.76"},
-  {a:"camp",b:"ev",c:"ci",n:[1,0],d:"M1365,294 H1388 V651 H1365",label:"",lt:0.5},
-  {a:"b1",b:"ev",c:"ci",n:[1,0],d:"M245,560 V720 H1160 V682",label:"B1 and B2 results",lt:0.5}]
+  {a:"camp",b:"ev",c:"ci",n:[1,0],d:"M1365,240 H1388 V657 H1365",label:"",lt:0.5},
+  {a:"b2",b:"ev",c:"ci",n:[1,0],d:"M692,502 V712 H1160 V690",label:"native & cloud evidence",lt:0.5}]
 });
 
-/* 14 · Road to GA */
-render("d14",{w:1400,h:430,
- groups:[{x:20,y:40,w:1360,h:150,label:"Planning inputs",sub:"what decides scope and order"},
-         {x:20,y:220,w:1360,h:190,label:"GOD's sequence to the GA tag",sub:"each stage must be green before the next"}],
+/* 14 · Stage 5 Gate 2, Signed Release Ship & Stage 6 Defect-Escape Loop */
+render("d14",{w:1400,h:440,
+ groups:[{x:20,y:34,w:1360,h:150,label:"Release Governance & Continuous Ratchet Inputs",sub:"what enforces zero drift, zero dropped findings, and human release authority"},
+         {x:20,y:214,w:1360,h:204,label:"Stage 5 → Stage 6 Sequence to Signed Release & Recursive Improvement",sub:"every gate verified in order before the human operator signs the release tag"}],
  nodes:[
-  {id:"ep",x:40,y:100,w:320,h:76,t:"Epic #3969 · v1.0.0 GA",tone:"gold",s:"freeze scope: ga-blocker label\n+ every issue found in testing"},
-  {id:"sr",x:380,y:100,w:320,h:76,t:"Scope rule",s:"defect-in-scope or regression only\neverything else goes to v1.0.1"},
-  {id:"rm",x:720,y:100,w:320,h:76,t:"Roadmap",s:"ROADMAP-v1.1.0-ADDENDUM\ncode reduction v1.1 → v1.2 (#4130)"},
-  {id:"db",x:1060,y:100,w:300,h:76,t:"Live dashboards",tone:"data",s:"burn-down · V&V · CI · fleet\ntest. + checklist.agenticmem.co"},
-  {id:"s1",x:40,y:292,w:240,h:100,t:"Certificate re-issue",tone:"data",s:"§7 cert re-issued\non the fixed build"},
-  {id:"s2",x:305,y:292,w:240,h:100,t:"Promotion 4 · the RC",tone:"data",s:"PR #3931 merged\n2026-09-28\n43 / 43 checks"},
-  {id:"s3",x:570,y:292,w:260,h:100,t:"Phase B + full reviews",tone:"gold",s:"B1 native · B2 DigitalOcean\nfull code + security review\nfix everything found"},
-  {id:"s4",x:855,y:292,w:240,h:100,t:"Doc-drift epic",tone:"teal",s:"docs 3x7 audit running\nrelease docs + Pages\nmade true to the code"},
-  {id:"s5",x:1120,y:292,w:240,h:100,t:"GA tag",tone:"gold",s:"operator only\nafter every stage\nis green"}],
+  {id:"ep",x:40,y:94,w:315,h:76,t:"v1.1.0 Release Scope",tone:"gold",s:"PQC CNSA 2.0 · modular workspace\n107 MCP tools · 7-stage scheme"},
+  {id:"sr",x:375,y:94,w:315,h:76,t:"Zero-Drop Defect Policy",tone:"api",s:"See-It / Track-It / 100%-Fix-It\nno silently deferred defects"},
+  {id:"rm",x:710,y:94,w:315,h:76,t:"v1.2.0 PQC-Mandatory Track",s:"rustls ML-DSA X.509 · AgentCard JWS\nFIPS 205 SLH-DSA evaluation"},
+  {id:"db",x:1045,y:94,w:315,h:76,t:"Live Telemetry & SSOT",tone:"data",s:"test.agenticmem.co · CBOM 1.6\ncheck-docs-vs-ssot.sh"},
+  {id:"s1",x:40,y:290,w:235,h:104,t:"Stage 3–4 Green",tone:"data",s:"93 checks · 90.21% cov\n180/180 · CodeQL 0\n15-droplet 3-cont soak"},
+  {id:"s2",x:300,y:290,w:250,h:104,t:"Stage 5a · Gate 2",tone:"gold",s:"100% MET traceability\nLens 4 Phase 2 perf\n#9941 Big 5 + Existence-Bet"},
+  {id:"s3",x:575,y:290,w:245,h:104,t:"Stage 5b · Signed Bundle",tone:"teal",s:"SSH-signed\nsignoff-<sha>.json/.sig\nCBOM + SLSA provenance"},
+  {id:"s4",x:845,y:290,w:255,h:104,t:"Stage 5c · Ship & Sync",tone:"gold",s:"human signed tag → release.yml\nPyPI / npm / crates SDKs\nai-memory-cloud digest sync"},
+  {id:"s5",x:1125,y:290,w:235,h:104,t:"Stage 6 · Escape Loop",tone:"api",s:"weekly self-improvement\nescaped bugs → new\ndeterministic CI ratchets"}],
  edges:[
-  {a:"ep",b:"s1",c:"gold",n:[1,0],as:"b",bs:"t"},{a:"sr",b:"s3",c:"gold",n:[1,0],as:"b",bs:"t:0.2"},
-  {a:"rm",b:"s4",c:"ci",n:[1,0],as:"b",bs:"t:0.3"},{a:"db",b:"s5",c:"ci",n:[1,1],as:"b",bs:"t"},
-  {a:"s1",b:"s2",c:"gold",n:[2,0]},{a:"s2",b:"s3",c:"gold",n:[2,0]},{a:"s3",b:"s4",c:"gold",n:[2,0]},{a:"s4",b:"s5",c:"gold",n:[2,0]}]
+  {a:"ep",b:"s1",c:"gold",n:[1,0],as:"b",bs:"t"},{a:"sr",b:"s2",c:"api",n:[1,0],as:"b",bs:"t"},
+  {a:"rm",b:"s4",c:"ci",n:[1,0],as:"b",bs:"t"},{a:"db",b:"s5",c:"ci",n:[1,1],as:"b",bs:"t"},
+  {a:"s1",b:"s2",c:"gold",n:[2,0]},{a:"s2",b:"s3",c:"gold",n:[2,0]},{a:"s3",b:"s4",c:"gold",n:[2,0]},{a:"s4",b:"s5",c:"api",n:[2,0]},
+  {a:"s5",b:"s1",c:"data",n:[1,0],d:"M1242,394 V428 H157 V394",label:"escaped defects harden Stage 3 CI ratchets for every future wave",lt:0.5}]
 });
 
 
-/* 15 · Dogfooding */
+/* 15 · Dogfooding & Zero-Drop Defect Policy */
 render("d15",{w:1400,h:630,
- groups:[{x:20,y:40,w:560,h:370,label:"Enterprise mode",sub:"full federation configuration, every security layer on"},
-         {x:600,y:40,w:400,h:200,label:"Singleton mode",sub:"SQLite over MCP, the smallest real deployment"},
-         {x:600,y:260,w:400,h:150,label:"The engineering fleet itself",sub:"we run on what we ship"},
-         {x:1020,y:40,w:360,h:370,label:"Everything gets tested",sub:"last measured values on test.agenticmem.co"},
-         {x:20,y:440,w:1360,h:170,label:"Issues: 1:1 and 100% fixed",sub:"policy: fix ALL issues that come out of GA release testing"}],
+ groups:[{x:20,y:40,w:560,h:370,label:"Enterprise Federation Mode (Hardened)",sub:"PG 19.0 + AGE 1.7.0 + pgvector 1.0.0 · PQC CNSA 2.0 · 41/41 asi-hard"},
+         {x:600,y:40,w:400,h:200,label:"Singleton SQLite Mode",sub:"all 107 MCP tools over stdio · zero external servers"},
+         {x:600,y:260,w:400,h:150,label:"Self-Hosted Engineering Dogfood",sub:"our engineering fleet runs on what we ship"},
+         {x:1020,y:40,w:360,h:370,label:"Continuous V&V Surfaces",sub:"live qualification across every protocol & threat class"},
+         {x:20,y:440,w:1360,h:170,label:"Zero-Drop Policy: See-It / Track-It / 100%-Fix-It",sub:"every discovered defect is either fixed & verified immediately or tracked to 100% closure"}],
  nodes:[
-  {id:"nhiE",x:40,y:104,w:200,h:92,t:"AI NHI agents",tone:"api",s:"Lightweight agents via OpenRouter\nearlier campaigns: Grok\nexecute tests only"},
-  {id:"e1",x:270,y:100,w:290,h:48,t:"mTLS listener + X-API-Key",s:"agent → daemon · leg 1"},
-  {id:"e2",x:270,y:156,w:290,h:48,t:"Peer allowlist · attestation · PeerScope",s:"node ↔ node · leg 3"},
-  {id:"e3",x:270,y:212,w:290,h:48,t:"Ed25519-signed stores",s:"encrypted in transit · at-rest option"},
-  {id:"e4",x:270,y:268,w:290,h:48,t:"PostgreSQL 19.0 + AGE + pgvector",tone:"data",s:"TLS verify-full · leg 2"},
-  {id:"e5",x:270,y:324,w:290,h:48,t:"f1 ⇄ f2 federation",tone:"data",s:"quorum writes · partition catch-up"},
-  {id:"nhiS",x:620,y:104,w:170,h:92,t:"AI NHI agent",tone:"api",s:"one agent\nstdio MCP\nevery tool"},
-  {id:"sq",x:810,y:104,w:170,h:92,t:"ai-memory · SQLite",tone:"gold",s:"single process\nno server needed\nembedded store"},
-  {id:"fl",x:620,y:314,w:360,h:72,t:"Claude + Codex sessions run on ai-memory",s:"long-term memory via the ai-memory MCP (3,456)\nteam messaging on the ai-memory wake plane"},
-  {id:"cov",x:1040,y:100,w:320,h:128,t:"V&V surfaces · last measured Sep 1–4",tone:"data",s:"MCP tool validation 79 / 104\nswarm / hive choreographies 22 / 22\ndata tier 13 / 14 · federation 9 / 10\nsecurity E2E 15 / 20 · North Star 22 / 25\nre-measured on the release candidate"},
-  {id:"dims",x:1040,y:246,w:320,h:112,t:"Test dimensions",s:"memory poisoning · stop / start continuity\ncapacity knee · module scaling\nencrypted pathways · A2A choreographies\nstartup latency · per-op p50 / p95 / p99"},
-  {id:"i1",x:40,y:500,w:250,h:86,t:"Defect found by an AI NHI",tone:"api",s:"a failure, a gap\nor a claim that is not true"},
-  {id:"i2",x:320,y:500,w:250,h:86,t:"GitHub issue 1:1",s:"label found-in-testing\n114 filed since 2026-09-27"},
-  {id:"i3",x:600,y:500,w:250,h:86,t:"Fix lane",s:"red test first\nClaude · Codex · Muse"},
-  {id:"i4",x:880,y:500,w:230,h:86,t:"Review + retest",tone:"teal",s:"Claude code + security review\nindependent red → green"},
-  {id:"i5",x:1135,y:500,w:225,h:86,t:"Closed at 100%",tone:"gold",s:"fix ALL issues from\nGA release testing\nnothing deferred silently"}],
+  {id:"nhiE",x:40,y:104,w:200,h:92,t:"AI NHI Test Agents",tone:"api",s:"OpenRouter test models\nverify every feature\nnever write code"},
+  {id:"e1",x:270,y:100,w:290,h:48,t:"TLS 1.3 mTLS + cnsa2 (ML-KEM-1024)",s:"agent → daemon · leg 1 · sha384: pins"},
+  {id:"e2",x:270,y:156,w:290,h:48,t:"Peer Allowlist · ML-DSA-87 · H-6",s:"node ↔ node · leg 3 · anti-downgrade"},
+  {id:"e3",x:270,y:212,w:290,h:48,t:"Envelope v3 (0x06) + Batman Forms 1–7",s:"at-rest PQ sealing · active defense"},
+  {id:"e4",x:270,y:268,w:290,h:48,t:"PostgreSQL 19.0 + AGE 1.7.0 + pgvector",tone:"data",s:"TLS verify-full · leg 2 · re-anchor/v1"},
+  {id:"e5",x:270,y:324,w:290,h:48,t:"Linux ⇄ macOS & 3-Continent Mesh",tone:"data",s:"quorum writes · partition recovery"},
+  {id:"nhiS",x:620,y:104,w:170,h:92,t:"AI NHI Agent",tone:"api",s:"single agent\nstdio MCP\n107 tools"},
+  {id:"sq",x:810,y:104,w:170,h:92,t:"ai-memory · SQLite",tone:"gold",s:"single binary\nEnvelope v3 opt-in\nSQLCipher optional"},
+  {id:"fl",x:620,y:314,w:360,h:72,t:"Engineering Fleet Runs on ai-memory",s:"long-term operational memory via MCP\nwake-plane comms + sticky ExternalUntrusted taint"},
+  {id:"cov",x:1040,y:100,w:320,h:128,t:"v1.1.0 Qualification Surface",tone:"data",s:"107/107 live MCP sandbox sweep\n25/25 doctor enterprise-federation\nSWARM-BENCH 18/18 · MemTrapBench\nN-1→N live upgrade + DR restore\n15-droplet 3-continent chaos soak"},
+  {id:"dims",x:1040,y:246,w:320,h:112,t:"Threat & Perf Dimensions",s:"memory poisoning & swarm_rewind\nkill-9 + partition recovery\nPQC anti-downgrade & CBOM 1.6\nLens 4 p50/p95/p99 latency budgets"},
+  {id:"i1",x:40,y:500,w:250,h:86,t:"See-It · Any Defect",tone:"api",s:"code bug · security gap\nstale doc · CI or tooling flaw"},
+  {id:"i2",x:320,y:500,w:250,h:86,t:"Track-It · 1:1 Issue",s:"jev_dedup checked · leakscan 0\nconcrete acceptance criteria"},
+  {id:"i3",x:600,y:500,w:250,h:86,t:"Red-First Fix Lane",s:"isolated worktree · ADR-Lite\nproptest / regression pinned"},
+  {id:"i4",x:880,y:500,w:230,h:86,t:"Quad-Lens + Solo CI",tone:"teal",s:"4/4 LAND pre-push\n93 checks · zero lowered floors"},
+  {id:"i5",x:1135,y:500,w:225,h:86,t:"100%-Fix-It Closed",tone:"gold",s:"verified closure + Stage 6\nCI ratchet prevents recurrence"}],
  edges:[
   {a:"nhiE",b:"e1",c:"teal",n:[2,2],as:"r:0.2",bs:"l",k:14},
   {a:"e1",b:"e2",c:"teal",n:[1,1],as:"b",bs:"t",k:4},{a:"e2",b:"e3",c:"teal",n:[1,1],as:"b",bs:"t",k:4},
@@ -961,28 +975,28 @@ render("d15",{w:1400,h:630,
   {a:"sq",b:"cov",c:"data",n:[1,0],as:"r:0.3",bs:"l:0.3",k:20},
   {a:"e3",b:"cov",c:"data",n:[1,0],as:"r",bs:"l:0.85",k:20},
   {a:"fl",b:"dims",c:"ci",n:[1,0],as:"r",bs:"l:0.7",k:20},
-  {a:"e5",b:"i1",c:"api",n:[1,0],as:"b",bs:"t",label:"defect"},
-  {a:"dims",b:"i1",c:"api",n:[1,0],d:"M1200,358 V425 H200 V500",label:"every defect, from every mode",lt:0.6},
+  {a:"e5",b:"i1",c:"api",n:[1,0],as:"b",bs:"t",label:"finding"},
+  {a:"dims",b:"i1",c:"api",n:[1,0],d:"M1200,358 V425 H200 V500",label:"zero dropped findings from any mode",lt:0.6},
   {a:"i1",b:"i2",c:"gold",n:[2,0]},{a:"i2",b:"i3",c:"gold",n:[2,0]},{a:"i3",b:"i4",c:"gold",n:[2,0]},{a:"i4",b:"i5",c:"gold",n:[2,0]},
-  {a:"i5",b:"cov",c:"data",n:[2,0],d:"M1360,543 H1392 V164 H1360",label:"redeploy + retest",lt:0.5}]
+  {a:"i5",b:"cov",c:"data",n:[2,0],d:"M1360,543 H1392 V164 H1360",label:"redeploy + re-verify",lt:0.5}]
 });
 
 
-/* 16 · A2A agent clusters (native + DigitalOcean) */
+/* 16 · Exhaustive A2A & 3-Continent AI Agent Hives */
 (function(){
  render("d16",{w:1400,h:640,
-  groups:[{x:20,y:40,w:660,h:470,label:"Native · f1 + f2",sub:"our own hardware · zero cost per run"},
-          {x:720,y:40,w:660,h:470,label:"DigitalOcean · spun up per campaign",sub:"low-cost droplets · torn down after the run"}],
+  groups:[{x:20,y:40,w:660,h:470,label:"Native · Linux + macOS build nodes",sub:"dedicated hardware · $0 per campaign"},
+          {x:720,y:40,w:660,h:470,label:"DigitalOcean · 15-droplet 3-continent clean room",sub:"nyc1 / ams3 / sgp1 · guaranteed $0.00/hr teardown"}],
   nodes:[
    {id:"hn",x:215,y:212,w:120,h:56,t:"rust-a2a hub",tone:"teal",s:"signals · wake"},
    {id:"mn",x:365,y:212,w:120,h:56,t:"ai-memory",tone:"gold",s:"shared memory"},
    {id:"hd",x:915,y:212,w:120,h:56,t:"rust-a2a hub",tone:"teal",s:"signals · wake"},
    {id:"md",x:1065,y:212,w:120,h:56,t:"ai-memory",tone:"gold",s:"shared memory"},
-   {id:"ni",x:35,y:418,w:630,h:78,t:"Native cluster · f1 + f2",tone:"data",s:"Test swarm agents ⇄ ai-memory over mTLS · PostgreSQL 19.0 + AGE + pgvector\nrust-a2a hub: signed join / depart · wake-on-frame · 128–256 agents per hub\nwake latency p50 / p99 at 128 and 256 agents (#3473)"},
-   {id:"di",x:735,y:418,w:630,h:78,t:"DigitalOcean cluster · clean room",tone:"pend",s:"same agents, same ai-memory + rust-a2a wiring as native\nzero-state installs · cross-host federation · private VPC\nhard TTL · spend cap · tag-scoped reapers · torn down after"},
-   {id:"or",x:40,y:540,w:420,h:78,t:"OpenRouter · Test Model",tone:"api",s:"one low-cost model for every agent\nagents execute tests only"},
-   {id:"ev",x:490,y:540,w:420,h:78,t:"test.agenticmem.co",tone:"data",s:"every native and DigitalOcean run\npublished live"},
-   {id:"is",x:940,y:540,w:440,h:78,t:"GitHub issues 1:1 · 100% fixed",tone:"gold",s:"every A2A defect filed as its own issue\nand fixed under the GA testing policy"}],
+   {id:"ni",x:35,y:418,w:630,h:78,t:"Native dual-OS hive · Linux + macOS",tone:"data",s:"AI NHI swarm ⇄ ai-memory over PQ mTLS · PostgreSQL 19.0 + AGE 1.7.0 + pgvector 1.0.0\nrust-a2a hub (separate project): signed join / depart · wake-on-frame signals\nSWARM-BENCH poisoning defense · stop/start continuity · p50/p99 wake latency"},
+   {id:"di",x:735,y:418,w:630,h:78,t:"3-continent cloud hive · nyc1 / ams3 / sgp1",tone:"pend",s:"15 native droplets (9 federation peers · 3 regional PG 19 servers · 3 hive drivers)\nzero-state installs · kill-9 & network-partition chaos · 1,000-NHI hive soak\nhard TTL · tag-scoped reapers · verified $0.00/hr post-test teardown"},
+   {id:"or",x:40,y:540,w:420,h:78,t:"OpenRouter · AI NHI Test Models",tone:"api",s:"lightweight models for high-concurrency hives\nexecute verification only · never write code"},
+   {id:"ev",x:490,y:540,w:420,h:78,t:"test.agenticmem.co",tone:"data",s:"every native and 3-continent cloud run\npublished with reproducible peer-review receipts"},
+   {id:"is",x:940,y:540,w:440,h:78,t:"Zero-Drop · 100%-Fix-It Closure",tone:"gold",s:"every A2A or chaos defect filed 1:1\nfixed, verified, and converted to a Stage 6 CI ratchet"}],
   edges:[
    {a:"or",b:"ni",c:"api",n:[2,2],as:"t:0.4",bs:"b:0.3",k:20},{a:"or",b:"di",c:"api",n:[2,2],as:"t:0.8",bs:"b:0.2",k:30},
    {a:"ni",b:"ev",c:"ci",n:[1,0],as:"b:0.8",bs:"t:0.3",k:20},{a:"di",b:"ev",c:"ci",n:[1,0],as:"b:0.2",bs:"t:0.7",k:20},
