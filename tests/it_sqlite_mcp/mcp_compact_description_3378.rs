@@ -19,7 +19,7 @@ use ai_memory::profile::Profile;
 
 const DANGLING_LAST_TOKENS: &[&str] = &[
     "+", "-", "/", "to", "for", "of", "with", "from", "a", "an", "the", "and", "or", "per", "by",
-    "in", "on", "at", "as", "into", "onto", "between", "over", "under", "via",
+    "in", "on", "at", "as", "into", "onto", "between", "over", "under", "via", "vs",
 ];
 
 fn last_token(s: &str) -> &str {
@@ -194,5 +194,75 @@ fn memory_capabilities_compact_is_the_verbose_pointer_3378() {
         "capabilities compact bypasses compact_description so the ceiling \
          is COMPACT_DESCRIPTION_EXTEND_MAX, got len={} {got:?}",
         got.len()
+    );
+}
+
+#[test]
+fn every_registered_tool_compact_description_is_clean_and_balanced_qual_b3() {
+    let defs = tool_definitions_for_profile(&Profile::full());
+    let tools = defs["tools"].as_array().expect("tools array");
+    assert!(!tools.is_empty(), "tool catalog must not be empty");
+
+    let mut violations: Vec<String> = Vec::new();
+    for tool in tools {
+        let name = tool
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("<unnamed>");
+        let desc = tool
+            .get("description")
+            .and_then(|d| d.as_str())
+            .unwrap_or("");
+        if desc.len() < 10 {
+            violations.push(format!("{name}: too short ({desc:?})"));
+        }
+        if desc.len() > 80 {
+            violations.push(format!("{name}: exceeds extend cap 80 ({desc:?})"));
+        }
+        let opens = desc.bytes().filter(|&b| b == b'(').count();
+        let closes = desc.bytes().filter(|&b| b == b')').count();
+        if opens != closes {
+            violations.push(format!("{name}: unbalanced parentheses ({desc:?})"));
+        }
+        if desc.ends_with(',')
+            || desc.ends_with(':')
+            || desc.ends_with("...")
+            || desc.ends_with('\u{2026}')
+        {
+            violations.push(format!("{name}: trailing punctuation/ellipsis ({desc:?})"));
+        }
+        let tok = last_token(desc);
+        if DANGLING_LAST_TOKENS
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(tok))
+        {
+            violations.push(format!("{name}: ends dangling ({desc:?})"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "QUAL-B3 compact description violations:\n{}",
+        violations.join("\n")
+    );
+
+    assert_eq!(
+        compacted_description("memory_check_agent_action"),
+        "Check action vs governance_rules (#691)"
+    );
+    assert_eq!(
+        compacted_description("memory_entity_register"),
+        "Register an entity"
+    );
+    assert_eq!(
+        compacted_description("memory_promote"),
+        "Promote a memory to long"
+    );
+    assert_eq!(
+        compacted_description("memory_archive_stats"),
+        "Show archive statistics"
+    );
+    assert_eq!(
+        compacted_description("memory_skill_retire"),
+        "Retire (hide + block re-register) or unretire a skill lineage"
     );
 }

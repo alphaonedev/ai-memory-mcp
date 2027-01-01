@@ -454,11 +454,16 @@ pub const COMPACT_DESCRIPTION_EXTEND_MAX: usize = 80;
 
 /// Last tokens that mean the compact cut landed mid-phrase.
 /// `#3378` named `'Report per-agent +'` / `'Skill body +'`; the rest
-/// are the same class (`"Recall memories relevant to a"`).
+/// are the same class (`"Recall memories relevant to a"`), plus `"vs"`
+/// (`QUAL-B3`: `"Check action vs"`).
 const COMPACT_DANGLING_LAST_TOKENS: &[&str] = &[
     "+", "-", "/", "to", "for", "of", "with", "from", "a", "an", "the", "and", "or", "per", "by",
-    "in", "on", "at", "as", "into", "onto", "between", "over", "under", "via",
+    "in", "on", "at", "as", "into", "onto", "between", "over", "under", "via", "vs",
 ];
+
+/// Minimum trimmed prefix length before an unclosed `(` required to strip the
+/// trailing parenthetical instead of extending the compact label (`QUAL-B3`).
+const COMPACT_MIN_UNCLOSED_PAREN_PREFIX: usize = 10;
 
 /// Compact `tools/list` label for the always-on bootstrap (#3378 unit 3
 /// ruling). One pointer on the wire, zero per-tool suffix cost. This
@@ -505,12 +510,33 @@ pub fn compact_description(s: &str) -> String {
     finish_compact(compact_description_inner(s))
 }
 
-/// Strip trailing `,` / `:` (and surrounding whitespace) from a compact
-/// label. A word-walk can stop on a token that still carries list
-/// punctuation (`memory_forget` shipped `"… a pattern,"` after unit 1).
-fn finish_compact(s: String) -> String {
+/// Strip any trailing unclosed `(` clause plus trailing `,` / `:` (and
+/// surrounding whitespace) from a compact label. A word-walk can stop on a
+/// token that still carries list punctuation (`memory_forget` shipped
+/// `"… a pattern,"` after unit 1) or mid-parenthetical (`QUAL-B3`: e.g.
+/// `"Register an entity (canonical"` -> `"Register an entity"`).
+fn finish_compact(mut s: String) -> String {
+    while has_unclosed_paren(&s)
+        && let Some(idx) = s.rfind('(')
+    {
+        s.truncate(idx);
+    }
     s.trim_end_matches(|c: char| matches!(c, ',' | ':') || c.is_whitespace())
         .to_string()
+}
+
+fn has_unclosed_paren(s: &str) -> bool {
+    s.bytes().filter(|&b| b == b'(').count() > s.bytes().filter(|&b| b == b')').count()
+}
+
+fn strip_unclosed_paren_prefix(s: &str) -> &str {
+    let mut cur = s;
+    while has_unclosed_paren(cur)
+        && let Some(idx) = cur.rfind('(')
+    {
+        cur = &cur[..idx];
+    }
+    cur.trim_end()
 }
 
 fn compact_description_inner(s: &str) -> String {
@@ -600,6 +626,16 @@ fn compact_last_token(s: &str) -> &str {
 }
 
 pub fn compact_ends_dangling(s: &str) -> bool {
+    if has_unclosed_paren(s) {
+        let prefix = strip_unclosed_paren_prefix(s);
+        if prefix.len() < COMPACT_MIN_UNCLOSED_PAREN_PREFIX {
+            return true;
+        }
+        let tok = compact_last_token(prefix);
+        return COMPACT_DANGLING_LAST_TOKENS
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(tok));
+    }
     let tok = compact_last_token(s);
     COMPACT_DANGLING_LAST_TOKENS
         .iter()

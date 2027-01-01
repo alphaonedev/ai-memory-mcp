@@ -538,11 +538,16 @@ pub fn read_sqlite_witness_db_snapshot(
         .ok()
         .flatten();
     let operator_vk = crate::governance::rules_store::resolve_operator_pubkey();
-    let keyring = crate::signed_events::AuditKeyRing::from_env(
+    let mut keyring = crate::signed_events::AuditKeyRing::from_env(
         daemon_vk,
         recorder_vk.as_ref(),
         operator_vk.as_ref(),
     )?;
+    if let Some((anchor, host_ids)) =
+        crate::signed_events::resolve_local_audit_anchor(audit_pubkey, in_process.as_ref())
+    {
+        keyring = keyring.with_local_anchor(anchor, host_ids);
+    }
 
     let (chain_intact, chain_error) =
         match crate::signed_events::verify_chain_with_keyring(conn, None, &keyring) {

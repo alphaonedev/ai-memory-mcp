@@ -226,7 +226,8 @@ pub use cutoff_mint::{
 };
 pub use key_ring::{
     AUDIT_HISTORICAL_PUBKEYS_ENV, AuditKeyRing, KeyLookup, MAX_HISTORICAL_KEYS,
-    derive_event_key_id, signed_events_has_key_id, signed_events_has_suite_id,
+    derive_event_key_id, resolve_local_audit_anchor, signed_events_has_key_id,
+    signed_events_has_suite_id,
 };
 pub use legacy_cutoff::{
     LEGACY_CUTOFF_EVENT_TYPE, LegacyCutoff, LegacyCutoffResolver, daemon_row_signing_preimage,

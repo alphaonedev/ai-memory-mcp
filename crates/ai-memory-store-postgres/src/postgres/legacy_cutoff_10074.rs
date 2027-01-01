@@ -142,7 +142,7 @@ pub(super) async fn resolve_pg_legacy_cutoff_in_tx(
     let Some(cutoff_row) = cutoffs.into_iter().next().map(to_event) else {
         return Ok(LegacyCutoff::none());
     };
-    let candidates = match keyring.resolve_daemon(cutoff_row.key_id.as_deref()) {
+    let candidates = match keyring.resolve_daemon_for_event(&cutoff_row) {
         ai_memory_security::signed_events::KeyLookup::Candidates(keys) => keys,
         ai_memory_security::signed_events::KeyLookup::Unenrolled
         | ai_memory_security::signed_events::KeyLookup::UnknownKeyId => {

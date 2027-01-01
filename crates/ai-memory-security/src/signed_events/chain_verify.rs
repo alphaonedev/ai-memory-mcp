@@ -6,7 +6,8 @@ use sha2::{Digest, Sha256};
 
 use super::canonical::{SignedEvent, ZERO_HASH, canonical_chain_bytes, canonical_chain_bytes_v2};
 use super::key_ring::{
-    AuditKeyRing, KeyLookup, signed_events_has_key_id, signed_events_has_suite_id,
+    AuditKeyRing, KeyLookup, resolve_local_audit_anchor, signed_events_has_key_id,
+    signed_events_has_suite_id,
 };
 use super::row_signature::{
     RowSignatureVerdict, SignatureFailure, resolve_sqlite_legacy_cutoff_with_keyring,
@@ -84,12 +85,16 @@ pub fn verify_chain(
             .context("verify_chain: load enrolled recorder pubkey")?;
     let operator_verifier: Option<ed25519_dalek::VerifyingKey> =
         crate::governance::rules_store::resolve_operator_pubkey();
-    let keyring = AuditKeyRing::from_env(
+    let mut keyring = AuditKeyRing::from_env(
         verifier,
         recorder_verifier.as_ref(),
         operator_verifier.as_ref(),
     )
     .context("verify_chain: load audit key ring")?;
+    if let Some((anchor, host_ids)) = resolve_local_audit_anchor(audit_pubkey, in_process.as_ref())
+    {
+        keyring = keyring.with_local_anchor(anchor, host_ids);
+    }
     verify_chain_with_keyring(conn, since_sequence, &keyring)
 }
 
@@ -174,7 +179,7 @@ pub fn verify_chain_with_keyring(
     let mut prev_canonical_hash_v1: [u8; 32] = ZERO_HASH;
     let mut seen_v2_link = false;
     let is_v2_daemon_sig = |ev: &SignedEvent| -> bool {
-        match keyring.resolve_daemon(ev.key_id.as_deref()) {
+        match keyring.resolve_daemon_for_event(ev) {
             KeyLookup::Candidates(keys) => keys
                 .iter()
                 .any(|vk| super::legacy_cutoff::is_v2_daemon_row_signature(vk, ev)),

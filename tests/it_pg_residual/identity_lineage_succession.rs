@@ -578,7 +578,7 @@ fn tampered_body_breaks_link() {
     // no longer matches the append-only anchor → rejected at C1.
     let records = db::read_lineage(&conn, "tamper-agent").expect("read");
     let mut tampered = records[1].0.clone();
-    tampered.not_before = "2027-01-01T00:00:00+00:00".to_string();
+    tampered.not_before = (chrono::Utc::now() + chrono::Duration::days(365)).to_rfc3339();
     conn.execute(
         "UPDATE agent_lineage SET not_before = ?1 \
          WHERE agent_id = 'tamper-agent' AND epoch = 1",

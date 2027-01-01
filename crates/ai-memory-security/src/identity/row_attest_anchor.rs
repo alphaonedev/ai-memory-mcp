@@ -622,6 +622,32 @@ impl TrustAnchor {
         k.check_window(at, true).map(|()| &k.key)
     }
 
+    /// Resolve an anchored key by `key_id` and validity window at `attested_at`
+    /// without binding a specific agent name (`QUAL-B2`: used solely for
+    /// process-internal [`crate::identity::sentinels::DAEMON_PRINCIPAL`] audit
+    /// rows such as `process.spawn_audited` emitted under a custom local
+    /// `AI_MEMORY_AGENT_ID`). Never reads keys from the database and still
+    /// enforces the anchored key's validity window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeyRefusal::UnknownKey`], [`KeyRefusal::BadTime`], or
+    /// [`KeyRefusal::OutOfRange`].
+    pub fn key_by_id_at(
+        &self,
+        key_id: &str,
+        attested_at: &str,
+    ) -> Result<&VerifyingKey, KeyRefusal> {
+        let Some(k) = self.by_key_id.get(key_id) else {
+            return Err(KeyRefusal::UnknownKey);
+        };
+        let at = chrono::DateTime::parse_from_rfc3339(attested_at)
+            .map_err(|_| KeyRefusal::BadTime)?
+            .timestamp();
+        let AnchorKey { key: vk, .. } = k;
+        k.check_window(at, true).map(|()| vk)
+    }
+
     /// True iff `self` holds `public` as the current (unretired) key for
     /// `agent_id` (#10171).
     #[must_use]
@@ -711,6 +737,35 @@ impl TrustAnchor {
         })
     }
 
+    /// Fast-path variant of [`Self::verify_key_for_span`] that checks ONLY
+    /// `agent_id`'s own anchored keys (validity-checked at `created_at` with
+    /// `enforce_valid_from = false`), skipping the cross-agent `OtherAgent`
+    /// fallback scan so multi-candidate verification loops (e.g.
+    /// `RevisionChainWalker::feed`) run in `O(keys_for_agent)` rather than
+    /// `O(total_anchored_keys)`.
+    #[must_use]
+    pub fn verify_key_for_agent_span_only(
+        &self,
+        agent_id: &str,
+        created_at: &str,
+        mut verifies: impl FnMut(&VerifyingKey) -> bool,
+    ) -> bool {
+        let Ok(at) = chrono::DateTime::parse_from_rfc3339(created_at).map(|dt| dt.timestamp())
+        else {
+            return false;
+        };
+        for k in self.by_key_id.values() {
+            if k.agent_id != agent_id {
+                continue;
+            }
+            let AnchorKey { key: vk, .. } = k;
+            if k.check_window(at, false).is_ok() && verifies(vk) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// An anchor built from explicit keys (test / `test-support` builds only;
     /// still no database input).
     #[cfg(any(test, feature = "test-support"))]
@@ -739,3 +794,110 @@ impl TrustAnchor {
 #[cfg(test)]
 #[path = "row_attest_anchor_pqc_tests.rs"]
 mod pqc_tests;
+
+#[cfg(test)]
+mod qual_b2_anchor_helper_tests {
+    use super::*;
+    use ed25519_dalek::{Signer as _, SigningKey};
+
+    #[test]
+    fn key_by_id_at_covers_valid_unknown_bad_time_and_out_of_range() {
+        let sk_active = SigningKey::from_bytes(&[0x51u8; 32]);
+        let sk_retired = SigningKey::from_bytes(&[0x52u8; 32]);
+        let sk_missing = SigningKey::from_bytes(&[0x53u8; 32]);
+        let vk_active = sk_active.verifying_key();
+        let vk_retired = sk_retired.verifying_key();
+        let active_id = key_id_of(&vk_active);
+        let retired_id = key_id_of(&vk_retired);
+        let missing_id = key_id_of(&sk_missing.verifying_key());
+
+        let t_cutoff = chrono::DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
+            .expect("ts")
+            .timestamp();
+        let anchor = TrustAnchor::for_test(
+            "test",
+            &[
+                ("ai:alice", vk_active, Some(t_cutoff), None),
+                ("ai:alice", vk_retired, None, Some(t_cutoff)),
+            ],
+        );
+
+        assert_eq!(
+            anchor.key_by_id_at(&active_id, "2026-06-02T00:00:00Z"),
+            Ok(&vk_active)
+        );
+        assert_eq!(
+            anchor.key_by_id_at(&missing_id, "2026-06-02T00:00:00Z"),
+            Err(KeyRefusal::UnknownKey)
+        );
+        assert_eq!(
+            anchor.key_by_id_at(&active_id, "not-a-timestamp"),
+            Err(KeyRefusal::BadTime)
+        );
+        assert_eq!(
+            anchor.key_by_id_at(&retired_id, "2026-06-02T00:00:00Z"),
+            Err(KeyRefusal::OutOfRange {
+                valid_from: None,
+                valid_to: Some(t_cutoff),
+            })
+        );
+    }
+
+    #[test]
+    fn verify_key_for_agent_span_only_checks_only_named_agent_keys() {
+        let sk_alice = SigningKey::from_bytes(&[0x61u8; 32]);
+        let sk_bob = SigningKey::from_bytes(&[0x62u8; 32]);
+        let vk_alice = sk_alice.verifying_key();
+        let vk_bob = sk_bob.verifying_key();
+
+        let t_retire = chrono::DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
+            .expect("ts")
+            .timestamp();
+        let anchor = TrustAnchor::for_test(
+            "test",
+            &[
+                ("ai:alice", vk_alice, None, Some(t_retire)),
+                ("ai:bob", vk_bob, None, None),
+            ],
+        );
+
+        let msg = b"revision-leaf-body";
+        let sig_alice = sk_alice.sign(msg);
+        let sig_bob = sk_bob.sign(msg);
+
+        // Valid hit for ai:alice within validity window.
+        assert!(
+            anchor.verify_key_for_agent_span_only("ai:alice", "2026-05-15T00:00:00Z", |vk| vk
+                .verify_strict(msg, &sig_alice)
+                .is_ok(),)
+        );
+
+        // Retired key past valid_to is rejected.
+        assert!(
+            !anchor.verify_key_for_agent_span_only("ai:alice", "2026-06-02T00:00:00Z", |vk| vk
+                .verify_strict(msg, &sig_alice)
+                .is_ok(),)
+        );
+
+        // Bad timestamp is rejected immediately with zero verify calls.
+        let mut called = false;
+        assert!(
+            !anchor.verify_key_for_agent_span_only("ai:bob", "bad-ts", |_| {
+                called = true;
+                true
+            },)
+        );
+        assert!(!called);
+
+        // Cross-agent signature (bob's sig verified as alice) must return false
+        // AND must never invoke verifier against bob's key (O(keys_for_agent)).
+        let mut verify_calls = 0usize;
+        assert!(
+            !anchor.verify_key_for_agent_span_only("ai:alice", "2026-05-15T00:00:00Z", |vk| {
+                verify_calls += 1;
+                vk.verify_strict(msg, &sig_bob).is_ok()
+            },)
+        );
+        assert_eq!(verify_calls, 1, "must check only ai:alice's single key");
+    }
+}

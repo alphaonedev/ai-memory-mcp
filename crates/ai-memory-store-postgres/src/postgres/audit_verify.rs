@@ -40,14 +40,23 @@ impl PostgresStore {
             )?;
         let operator_verifier =
             ai_memory_security::governance::rules_store::resolve_operator_pubkey();
-        ai_memory_security::signed_events::AuditKeyRing::from_env(
+        let mut keyring = ai_memory_security::signed_events::AuditKeyRing::from_env(
             daemon_verifier,
             recorder_verifier.as_ref(),
             operator_verifier.as_ref(),
         )
         .map_err(|e| StoreError::IntegrityFailed {
             detail: format!("verify_audit_trail: load audit key ring: {e}"),
-        })
+        })?;
+        if let Some((anchor, host_ids)) =
+            ai_memory_security::signed_events::resolve_local_audit_anchor(
+                audit_pubkey,
+                in_process.as_ref(),
+            )
+        {
+            keyring = keyring.with_local_anchor(anchor, host_ids);
+        }
+        Ok(keyring)
     }
 
     pub async fn verify_audit_trail(
@@ -223,7 +232,7 @@ impl PostgresStore {
         };
 
         let is_v2_daemon_sig = |ev: &SignedEvent| -> bool {
-            match keyring.resolve_daemon(ev.key_id.as_deref()) {
+            match keyring.resolve_daemon_for_event(ev) {
                 KeyLookup::Candidates(keys) => keys.iter().any(|vk| {
                     ai_memory_security::signed_events::is_v2_daemon_row_signature(vk, ev)
                 }),
@@ -782,11 +791,18 @@ impl PostgresStore {
 
         let in_process = ai_memory_security::governance::audit::resolve_daemon_verifying_key();
         let verifier = audit_pubkey.or(in_process.as_ref());
+        let local_anchor = ai_memory_security::signed_events::resolve_local_audit_anchor(
+            audit_pubkey,
+            in_process.as_ref(),
+        );
         let mut walker = RevisionChainWalker::new(
             verifier,
             audit_pubkey.is_some(),
             (bad_count > 0).then_some(bad_sample),
         );
+        if let Some((ref anchor, ref host_ids)) = local_anchor {
+            walker = walker.with_local_anchor(anchor, host_ids.clone());
+        }
         for (
             id,
             memory_id,

@@ -486,7 +486,7 @@ fn classify_daemon_row(
     seen_v2: &mut bool,
 ) -> RowSignatureVerdict {
     let require_v2_sig = *seen_v2;
-    let candidates = match keyring.resolve_daemon(event.key_id.as_deref()) {
+    let candidates = match keyring.resolve_daemon_for_event(event) {
         KeyLookup::Unenrolled => return RowSignatureVerdict::Skipped(SkipReason::NoVerifier),
         KeyLookup::UnknownKeyId => {
             if event.attest_level == crate::models::AttestLevel::Unsigned.as_str()
@@ -619,7 +619,7 @@ pub fn resolve_sqlite_legacy_cutoff_with_keyring(
     let [cutoff_row] = cutoffs.as_slice() else {
         return Ok(LegacyCutoff::none());
     };
-    let candidates = match keyring.resolve_daemon(cutoff_row.key_id.as_deref()) {
+    let candidates = match keyring.resolve_daemon_for_event(cutoff_row) {
         KeyLookup::Candidates(keys) => keys,
         KeyLookup::Unenrolled | KeyLookup::UnknownKeyId => return Ok(LegacyCutoff::none()),
     };

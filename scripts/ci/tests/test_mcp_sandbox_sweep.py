@@ -33,7 +33,7 @@ import mcp_sandbox_sweep as sweep  # noqa: E402
 
 def _write_mock_server(path: pathlib.Path) -> pathlib.Path:
     """Write a minimal executable stdlib mock MCP stdio server into scratch."""
-    required_names = [spec["name"] for spec in sweep.SWEEP_TOOL_CALLS]
+    required_names = list(dict.fromkeys(spec["name"] for spec in sweep.SWEEP_TOOL_CALLS))
     code = f"""#!{sys.executable} -I
 import json, os, sys
 
@@ -53,9 +53,15 @@ def build_tools():
             names.append(cand)
         idx += 1
     for name in names[:COUNT]:
-        desc = f"Complete verified v1.1.0 MCP tool description for {{name}} covering parameters and semantics."
+        desc = f"Compact tool summary for {{name}}"[:32].rstrip(" -_")
+        if len(desc) < 10:
+            desc = "Compact tool summary"
         if name == CHOP_TOOL:
-            desc = "Exactly thirty-two chars chopped"  # 32 chars
+            desc = "Too short"  # < 10 chars
+        if name == os.environ.get("MOCK_DANGLING_TOOL", ""):
+            desc = "Check action vs"
+        if name == os.environ.get("MOCK_UNBALANCED_TOOL", ""):
+            desc = "Register an entity (canonical"
         schema = {{"type": "object", "properties": {{"namespace": {{"type": "string"}}}}}}
         if name == BAD_SCHEMA_TOOL:
             schema = {{"type": "string"}}
@@ -164,6 +170,21 @@ class TestMcpSandboxSweep(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("chopped_description", proc.stderr)
+
+    def test_dangling_and_unbalanced_descriptions_fail_closed(self) -> None:
+        proc = self._run_cli(
+            extra_env={"MOCK_DANGLING_TOOL": "memory_store"},
+            scratch=SCRATCH_DIR / "dangling-run",
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("dangling_description", proc.stderr)
+
+        proc2 = self._run_cli(
+            extra_env={"MOCK_UNBALANCED_TOOL": "memory_recall"},
+            scratch=SCRATCH_DIR / "unbalanced-run",
+        )
+        self.assertEqual(proc2.returncode, 1)
+        self.assertIn("unbalanced_parentheses", proc2.stderr)
 
     def test_invalid_schema_fails_closed(self) -> None:
         proc = self._run_cli(

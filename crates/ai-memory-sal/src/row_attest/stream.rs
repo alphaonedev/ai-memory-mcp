@@ -11,8 +11,8 @@ use super::seal_types::{SealRecord, SealState};
 use super::{
     AnchorStatus, Attestation, DEFECT_SEAL_HEAD_ROLLED_BACK, DEFECT_SEAL_ROLLED_BACK,
     FORMAT_VERSION, FORMAT_VERSION_V1, LiveRow, Op, Report, Retention, STORE_ROW_TABLE, TABLES,
-    TableSpec, TableVerdict, VerifyInput, ZERO_DIGEST, acc_add, acc_term, anchor, sig_defect,
-    v1_spec_for,
+    TableSpec, TableVerdict, VerifyInput, ZERO_DIGEST, acc_add, acc_term, anchor,
+    attestation_digest, sig_defect, v1_spec_for,
 };
 
 /// One counted verifier operation (#10116).
@@ -274,6 +274,7 @@ struct Visit {
     stores: u64,
     store_id: Option<String>,
     store_format_version: Option<i64>,
+    store_digest_bad: bool,
 }
 
 impl Visit {
@@ -304,6 +305,14 @@ struct TableRun<'s> {
 
 impl TableRun<'_> {
     fn format_and_columns_valid(&self, a: &Attestation) -> bool {
+        // QUAL-B1 security fix: on a legacy v1 store (`__store__.format_version == 1`),
+        // every cutover watermark MUST be FORMAT_VERSION_V1. A v2 cutover under a
+        // v1 `__store__` means `__store__.format_version` was tampered down to 1
+        // to hide deleted v2-only tables.
+        if self.is_legacy_v1_store && a.op == Op::Cutover.as_str() {
+            return a.format_version == FORMAT_VERSION_V1
+                && self.covered_v1.as_deref() == Some(a.covered_columns.as_str());
+        }
         if a.format_version == FORMAT_VERSION && a.covered_columns == self.covered_v2 {
             return true;
         }
@@ -403,6 +412,7 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
         stores: 0,
         store_id: None,
         store_format_version: None,
+        store_digest_bad: false,
     };
     src.other_atts(&mut |a| {
         visit.att(a);
@@ -411,6 +421,9 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
             if visit.store_id.is_none() {
                 visit.store_id = Some(a.store_id.clone());
                 visit.store_format_version = Some(a.format_version);
+                if a.attestation_digest != attestation_digest(a) {
+                    visit.store_digest_bad = true;
+                }
             }
         }
     })?;
@@ -478,11 +491,16 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
         })?;
         // Backward-compatible v1 store verification: a store created at
         // FORMAT_VERSION = 1 has cutovers for the 14 v1 tables only. If a
-        // v2-only table has zero attestations in a pure v1 store, do not
-        // falsely fail it as "no cutover watermark" (still verify if it HAS
-        // attestations, and ALWAYS require cutovers for every table once
+        // v2-only table has zero attestations in a pure v1 store AND has never
+        // been recorded in the out-of-DB seal, do not falsely fail it as "no
+        // cutover watermark" (still verify if it HAS attestations or was
+        // previously sealed, and ALWAYS require cutovers for every table once
         // upgraded to FORMAT_VERSION = 2).
-        if is_legacy_v1_store && v1_spec.is_none() && tr.count == 0 {
+        if is_legacy_v1_store
+            && v1_spec.is_none()
+            && tr.count == 0
+            && sealed.and_then(|rec| rec.heads.get(spec.table)).is_none()
+        {
             continue;
         }
         let verdict = tables.entry(spec.table.to_string()).or_default();
@@ -490,6 +508,11 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
         let t = spec.table;
         let Some(cutover_seq) = tr.cutover_seq else {
             lines.push(format!("{t}: no cutover watermark"));
+            if let Some(&sealed_head) = sealed.and_then(|rec| rec.heads.get(t)) {
+                lines.push(format!(
+                    "{t}: {DEFECT_SEAL_HEAD_ROLLED_BACK}: head 0, sealed {sealed_head}"
+                ));
+            }
             src.live_rows(spec, &mut |_| tick(Count::RowVisit))?;
             continue;
         };
@@ -585,6 +608,9 @@ pub fn run<S: Source>(src: &mut S, ctx: &Ctx<'_>) -> Result<(Report, SealRecord)
         }
     }
     let mut defects: Vec<String> = Vec::new();
+    if visit.store_digest_bad {
+        defects.push("row_attestations store-identity row attestation_digest mismatch".to_string());
+    }
     src.non_canonical(&mut |d| defects.push(d));
     let high_water = src.id_high_water()?;
     src.finish(visit.seen)?;

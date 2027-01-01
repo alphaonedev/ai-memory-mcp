@@ -10,8 +10,9 @@ against a disk-backed ``--scratch-dir`` (zero ``/tmp`` or ``tmpfs``), performs:
 2. Full ``tools/list`` sweep asserting:
    - exact advertised tool count (default: ``107`` at ``--profile full``),
    - unique non-empty tool names and valid JSON Schema ``inputSchema`` objects,
-   - zero 32-char chopped descriptions (rejects empty/short ``<= 32``-char or
-     truncated ellipsis descriptions).
+   - valid compact descriptions aligned with ``registry_wire.rs``
+     (``10 <= len <= 80``, balanced parentheses, zero dangling connectors or
+     truncated ellipses).
 3. Representative live ``tools/call`` smoke checks spanning **core**,
    **continuity**, and **governance** tool families.
 4. Deterministic JSON + Markdown RC gate report written under ``--scratch-dir``
@@ -147,8 +148,44 @@ except (Exception, SystemExit) as exc:
 
 
 DEFAULT_EXPECTED_TOOLS = 107
-CHOPPED_DESC_CEILING = 32
+# Aligned with crates/ai-memory-engine/src/registry_wire.rs:
+# compact descriptions target <= 32 chars (COMPACT_DESCRIPTION_MAX) to fit
+# under the 8,450 cl100k_base token budget, extending up to 80 chars
+# (COMPACT_DESCRIPTION_EXTEND_MAX) only when avoiding a dangling cut.
+MIN_DESC_LEN = 10
+MAX_COMPACT_DESC_LEN = 80
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
+
+DANGLING_LAST_TOKENS: frozenset[str] = frozenset(
+    {
+        "+",
+        "-",
+        "/",
+        "to",
+        "for",
+        "of",
+        "with",
+        "from",
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "per",
+        "by",
+        "in",
+        "on",
+        "at",
+        "as",
+        "into",
+        "onto",
+        "between",
+        "over",
+        "under",
+        "via",
+        "vs",
+    }
+)
 
 FORBIDDEN_TMP_PREFIXES: tuple[str, ...] = (
     "/tmp",
@@ -159,6 +196,8 @@ FORBIDDEN_TMP_PREFIXES: tuple[str, ...] = (
 )
 
 # Representative smoke calls across core, continuity, and governance families.
+# Calls with "$id1" / "$id2" placeholders are substituted at runtime from the
+# two seeded memory_store responses (falling back to mock IDs for unit tests).
 SWEEP_TOOL_CALLS: tuple[dict[str, Any], ...] = (
     {
         "family": "core",
@@ -173,9 +212,21 @@ SWEEP_TOOL_CALLS: tuple[dict[str, Any], ...] = (
     {
         "family": "core",
         "name": "memory_store",
+        "capture_id": "id1",
         "arguments": {
             "title": "RC Gate Sweep Probe",
             "content": "Automated 107-tool live MCP sandbox sweep verification record.",
+            "namespace": "rc-sweep",
+            "tags": ["rc-sweep", "v1.1.0"],
+        },
+    },
+    {
+        "family": "core",
+        "name": "memory_store",
+        "capture_id": "id2",
+        "arguments": {
+            "title": "RC Gate Sweep Probe Target",
+            "content": "Secondary verification record for memory_link and memory_verify.",
             "namespace": "rc-sweep",
             "tags": ["rc-sweep", "v1.1.0"],
         },
@@ -188,7 +239,16 @@ SWEEP_TOOL_CALLS: tuple[dict[str, Any], ...] = (
     {
         "family": "core",
         "name": "memory_recall",
-        "arguments": {"query": "sandbox sweep verification", "namespace": "rc-sweep"},
+        "arguments": {"context": "sandbox sweep verification", "namespace": "rc-sweep"},
+    },
+    {
+        "family": "core",
+        "name": "memory_link",
+        "arguments": {
+            "source_id": "$id1",
+            "target_id": "$id2",
+            "relation": "related_to",
+        },
     },
     {
         "family": "continuity",
@@ -198,7 +258,10 @@ SWEEP_TOOL_CALLS: tuple[dict[str, Any], ...] = (
     {
         "family": "continuity",
         "name": "memory_verify",
-        "arguments": {"namespace": "rc-sweep"},
+        "arguments": {
+            "source_id": "$id1",
+            "target_id": "$id2",
+        },
     },
     {
         "family": "governance",
@@ -232,13 +295,24 @@ def _reject_tmp_path(path: pathlib.Path, label: str) -> str | None:
     return None
 
 
+def _last_token(text: str) -> str:
+    trimmed = text.rstrip(" \t\r\n.;,:)(—-")
+    if not trimmed:
+        return ""
+    for sep in (" ", "\t", "—"):
+        if sep in trimmed:
+            trimmed = trimmed.rsplit(sep, 1)[-1]
+    return trimmed.lower()
+
+
 def validate_tools_catalog(
     tools: list[dict[str, Any]],
     *,
     expected_tools: int = DEFAULT_EXPECTED_TOOLS,
-    min_desc_len: int = CHOPPED_DESC_CEILING + 1,
+    min_desc_len: int = MIN_DESC_LEN,
+    max_desc_len: int = MAX_COMPACT_DESC_LEN,
 ) -> list[str]:
-    """Validate tools/list entries for exact count, valid schemas, and zero 32-char chopped descriptions."""
+    """Validate tools/list entries for exact count, valid schemas, and clean compact descriptions."""
     violations: list[str] = []
     if len(tools) != expected_tools:
         violations.append(
@@ -263,15 +337,32 @@ def validate_tools_catalog(
             violations.append(f"missing_description: {name}")
         else:
             stripped = desc.strip()
-            if len(stripped) <= CHOPPED_DESC_CEILING or len(stripped) < min_desc_len:
+            if len(stripped) < min_desc_len:
                 violations.append(
                     f"chopped_description: {name} description length={len(stripped)} "
-                    f"(must be >= {max(min_desc_len, CHOPPED_DESC_CEILING + 1)})"
+                    f"(must be >= {min_desc_len}): {stripped!r}"
                 )
-            elif (stripped.endswith("...") or stripped.endswith("\u2026")) and len(stripped) <= 36:
+            elif len(stripped) > max_desc_len:
+                violations.append(
+                    f"oversized_description: {name} description length={len(stripped)} "
+                    f"(must be <= {max_desc_len}): {stripped!r}"
+                )
+            if stripped.endswith("...") or stripped.endswith("\u2026"):
                 violations.append(
                     f"chopped_description_ellipsis: {name} ends with truncated ellipsis "
                     f"at length={len(stripped)}"
+                )
+            if stripped.count("(") != stripped.count(")"):
+                violations.append(
+                    f"unbalanced_parentheses: {name} description has unbalanced parens: {stripped!r}"
+                )
+            if stripped.endswith(",") or stripped.endswith(":"):
+                violations.append(
+                    f"dangling_punctuation: {name} description ends with trailing punctuation: {stripped!r}"
+                )
+            if _last_token(stripped) in DANGLING_LAST_TOKENS:
+                violations.append(
+                    f"dangling_description: {name} ends with dangling token {_last_token(stripped)!r}: {stripped!r}"
                 )
 
         schema = tool.get("inputSchema")
@@ -392,12 +483,41 @@ class _McpStdioClient:
                     wa.err(f"mcp_sandbox_sweep: child stream close error: {exc}")
 
 
+def _extract_stored_id(result_obj: dict[str, Any]) -> str | None:
+    content = result_obj.get("content")
+    if not isinstance(content, list):
+        return None
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        text = item.get("text")
+        if not isinstance(text, str):
+            continue
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict) and isinstance(parsed.get("id"), str) and parsed["id"].strip():
+            return parsed["id"].strip()
+    return None
+
+
+def _resolve_sweep_args(arguments: dict[str, Any], captured: dict[str, str]) -> dict[str, Any]:
+    resolved: dict[str, Any] = {}
+    for key, val in arguments.items():
+        if isinstance(val, str) and val.startswith("$") and val[1:] in captured:
+            resolved[key] = captured[val[1:]]
+        else:
+            resolved[key] = val
+    return resolved
+
+
 def run_sweep(
     *,
     server_argv: list[str],
     scratch_dir: pathlib.Path,
     expected_tools: int = DEFAULT_EXPECTED_TOOLS,
-    min_desc_len: int = CHOPPED_DESC_CEILING + 1,
+    min_desc_len: int = MIN_DESC_LEN,
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     """Run the full 107-tool MCP sandbox sweep and return the structured report."""
@@ -474,6 +594,7 @@ def run_sweep(
 
         # 3. Exercise core, continuity, and governance tools.
         advertised_names = {t.get("name") for t in tools if isinstance(t, dict)}
+        captured_ids: dict[str, str] = {"id1": "mock-sweep-id-1", "id2": "mock-sweep-id-2"}
         for spec in SWEEP_TOOL_CALLS:
             tool_name = spec["name"]
             family = spec["family"]
@@ -483,10 +604,11 @@ def run_sweep(
                     {"family": family, "tool": tool_name, "status": "FAIL", "reason": "missing_from_tools_list"}
                 )
                 continue
+            call_args = _resolve_sweep_args(spec["arguments"], captured_ids)
             call_t0 = time.monotonic()
             resp = client.request(
                 "tools/call",
-                {"name": tool_name, "arguments": spec["arguments"]},
+                {"name": tool_name, "arguments": call_args},
             )
             elapsed_ms = round((time.monotonic() - call_t0) * 1000.0, 2)
             if "error" in resp:
@@ -514,6 +636,11 @@ def run_sweep(
                     }
                 )
             else:
+                capture_key = spec.get("capture_id")
+                if isinstance(capture_key, str):
+                    extracted = _extract_stored_id(result_obj)
+                    if extracted is not None:
+                        captured_ids[capture_key] = extracted
                 call_results.append(
                     {
                         "family": family,
@@ -600,8 +727,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--min-desc-len",
         type=int,
-        default=CHOPPED_DESC_CEILING + 1,
-        help=f"Minimum non-chopped tool description length (default: {CHOPPED_DESC_CEILING + 1}).",
+        default=MIN_DESC_LEN,
+        help=f"Minimum non-chopped tool description length (default: {MIN_DESC_LEN}).",
     )
     parser.add_argument(
         "--report-json",

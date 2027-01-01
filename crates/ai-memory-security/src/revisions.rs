@@ -607,6 +607,8 @@ pub struct StoredRevisionRow {
 pub struct RevisionChainWalker<'a> {
     verifier: Option<&'a ed25519_dalek::VerifyingKey>,
     pin_enrolled: bool,
+    local_anchor: Option<&'a crate::identity::row_attest_anchor::TrustAnchor>,
+    local_host_ids: Vec<String>,
     rows_checked: u64,
     chain_intact: bool,
     first_break_sequence: Option<i64>,
@@ -630,6 +632,8 @@ impl<'a> RevisionChainWalker<'a> {
         Self {
             verifier,
             pin_enrolled,
+            local_anchor: None,
+            local_host_ids: Vec::new(),
             rows_checked: 0,
             chain_intact: invalid_sequence_sample.is_none(),
             first_break_sequence: invalid_sequence_sample,
@@ -641,6 +645,22 @@ impl<'a> RevisionChainWalker<'a> {
             prev_hash_v1: ZERO_HASH,
             seen_v2_link: false,
         }
+    }
+
+    /// Attach an out-of-database local [`crate::identity::row_attest_anchor::TrustAnchor`]
+    /// for unpinned local verification (`QUAL-B2`). Ignored when `pin_enrolled`
+    /// is true.
+    #[must_use]
+    pub fn with_local_anchor(
+        mut self,
+        anchor: &'a crate::identity::row_attest_anchor::TrustAnchor,
+        local_host_ids: Vec<String>,
+    ) -> Self {
+        if !self.pin_enrolled {
+            self.local_anchor = Some(anchor);
+            self.local_host_ids = local_host_ids;
+        }
+        self
     }
 
     /// Feed the next row ordered by `sequence ASC`.
@@ -714,13 +734,41 @@ impl<'a> RevisionChainWalker<'a> {
                         leaf.agent_id.as_deref(),
                         &leaf.created_at,
                     );
-                    if !crate::governance::daemon_signer::verify(
+                    let primary_ok = crate::governance::daemon_signer::verify(
                         vk,
                         crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
                         &body,
                         sig,
-                    ) {
-                        self.signature_failures.push(seq);
+                    );
+                    if !primary_ok {
+                        let anchor_ok = !self.pin_enrolled
+                            && self.local_anchor.is_some_and(|anchor| {
+                                let verify_agent = |agent: &str| {
+                                    anchor.verify_key_for_agent_span_only(
+                                        agent,
+                                        &leaf.created_at,
+                                        |cand| {
+                                            crate::governance::daemon_signer::verify(
+                                                cand,
+                                                crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+                                                &body,
+                                                sig,
+                                            )
+                                        },
+                                    )
+                                };
+                                leaf.agent_id
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty())
+                                    .is_some_and(verify_agent)
+                                    || self
+                                        .local_host_ids
+                                        .iter()
+                                        .any(|host_id| verify_agent(host_id))
+                            });
+                        if !anchor_ok {
+                            self.signature_failures.push(seq);
+                        }
                     }
                 }
             }
@@ -793,11 +841,16 @@ pub fn verify_revisions_chain(
 
     let in_process = crate::governance::audit::resolve_daemon_verifying_key();
     let verifier = audit_pubkey.or(in_process.as_ref());
+    let local_anchor =
+        crate::signed_events::resolve_local_audit_anchor(audit_pubkey, in_process.as_ref());
     let mut walker = RevisionChainWalker::new(
         verifier,
         audit_pubkey.is_some(),
         (bad_count > 0).then_some(bad_sample),
     );
+    if let Some((ref anchor, ref host_ids)) = local_anchor {
+        walker = walker.with_local_anchor(anchor, host_ids.clone());
+    }
 
     let mut stmt = conn
         .prepare(
