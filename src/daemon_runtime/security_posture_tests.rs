@@ -241,6 +241,122 @@ async fn admin_header_trust_boot_gate_permits_safe_topologies_3065() {
     }
 }
 
+#[tokio::test]
+async fn admin_header_trust_boot_gate_cnsa2_sha384_allowlist_qual_b4() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sha384_one = dir.path().join("allow-sha384-one.pins");
+    std::fs::write(&sha384_one, format!("sha384:{}\n", "11".repeat(48))).expect("write 1 sha384");
+    let sha384_two = dir.path().join("allow-sha384-two.pins");
+    std::fs::write(
+        &sha384_two,
+        format!("sha384:{}\nsha384:{}\n", "11".repeat(48), "22".repeat(48)),
+    )
+    .expect("write 2 sha384");
+    let sha384_plus_sha256 = dir.path().join("allow-dual.pins");
+    std::fs::write(
+        &sha384_plus_sha256,
+        format!("sha384:{}\n{}\n", "11".repeat(48), "33".repeat(32)),
+    )
+    .expect("write dual");
+    let malformed = dir.path().join("allow-malformed.pins");
+    std::fs::write(&malformed, "sha384:not-valid-hex\n").expect("write malformed");
+    let sha256_only = fp_allowlist(1);
+
+    // (a) Single `sha384:` pin under `cnsa2` + `asi-hard` + header-trust -> PASSES!
+    tls_posture::enforce_admin_header_trust_boot_gate_with_profile(
+        crate::config::HttpIdentityMode::Advisory,
+        0,
+        Some(&sha384_one),
+        true,
+        true,
+        crate::tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect("single sha384 pin must pass admin_header_trust_boot_gate under cnsa2");
+
+    // (b) Dual-pin single cert (1 sha384 + 1 sha256) under `cnsa2` counts 1 effective sha384 pin -> PASSES!
+    tls_posture::enforce_admin_header_trust_boot_gate_with_profile(
+        crate::config::HttpIdentityMode::Advisory,
+        0,
+        Some(&sha384_plus_sha256),
+        true,
+        true,
+        crate::tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect("dual-pin allowlist with 1 sha384 pin counts 1 effective cnsa2 pin");
+
+    // (c) Two `sha384:` pins under Advisory -> REFUSES!
+    let err_two = tls_posture::enforce_admin_header_trust_boot_gate_with_profile(
+        crate::config::HttpIdentityMode::Advisory,
+        0,
+        Some(&sha384_two),
+        true,
+        true,
+        crate::tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect_err("two sha384 pins under advisory header-trust must refuse");
+    assert!(
+        format!("{err_two:#}").contains("admits 2 fingerprints"),
+        "got: {err_two:#}"
+    );
+
+    // (d) SHA-256-only allowlist under `cnsa2` counts 0 effective sha384 pins -> REFUSES (fail-closed)!
+    let err_downgrade = tls_posture::enforce_admin_header_trust_boot_gate_with_profile(
+        crate::config::HttpIdentityMode::Advisory,
+        0,
+        Some(sha256_only.path()),
+        true,
+        true,
+        crate::tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect_err("sha256-only allowlist under cnsa2 must refuse fail-closed");
+    assert!(
+        format!("{err_downgrade:#}").contains("AI_MEMORY_ADMIN_HEADER_TRUST"),
+        "got: {err_downgrade:#}"
+    );
+
+    // (e) Malformed `sha384:` allowlist fails closed!
+    assert!(
+        tls_posture::enforce_admin_header_trust_boot_gate_with_profile(
+            crate::config::HttpIdentityMode::Advisory,
+            0,
+            Some(&malformed),
+            true,
+            true,
+            crate::tls::TlsProfile::Cnsa2,
+        )
+        .await
+        .is_err()
+    );
+
+    // (f) Same single `sha256` allowlist passes under `interop` (100% backward compat)!
+    tls_posture::enforce_admin_header_trust_boot_gate_with_profile(
+        crate::config::HttpIdentityMode::Advisory,
+        0,
+        Some(sha256_only.path()),
+        true,
+        true,
+        crate::tls::TlsProfile::Interop,
+    )
+    .await
+    .expect("interop preserves single sha256 pin compat");
+
+    // (g) Inert short-circuit when posture or header-trust is off.
+    tls_posture::enforce_admin_header_trust_boot_gate_with_profile(
+        crate::config::HttpIdentityMode::Advisory,
+        0,
+        Some(&malformed),
+        true,
+        false,
+        crate::tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect("header-trust off short-circuits");
+}
+
 // ---- #2718 / CB-14 (B-5) — pull-cursor validation --------------------
 
 /// #1455 — the env-reading wrapper honours the documented

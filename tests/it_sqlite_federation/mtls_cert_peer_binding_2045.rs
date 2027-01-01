@@ -402,8 +402,37 @@ fn binding_map_parses_and_supports_rotation() {
     std::fs::write(tmp.path(), body).unwrap();
     let map = ai_memory::tls::load_cert_peer_binding_map(tmp.path()).unwrap();
     // Two distinct fingerprints, both bound to the same peer-id (rotation).
-    assert_eq!(map.get(&[0xaa; 32]).map(String::as_str), Some("peer-one"));
-    assert_eq!(map.get(&[0xbb; 32]).map(String::as_str), Some("peer-one"));
+    assert_eq!(
+        map.get(&ai_memory::tls::CertPin::Sha256([0xaa; 32]))
+            .map(String::as_str),
+        Some("peer-one")
+    );
+    assert_eq!(
+        map.get(&ai_memory::tls::CertPin::Sha256([0xbb; 32]))
+            .map(String::as_str),
+        Some("peer-one")
+    );
+}
+
+#[test]
+fn binding_map_parses_cnsa2_sha384_pins_and_rejects_malformed_sha384() {
+    let fp384 = "f".repeat(96);
+    let tmp = crate::tmp_retain::SidecarTempFile::new().unwrap();
+    std::fs::write(tmp.path(), format!("sha384:{fp384} peer-cnsa2\n")).unwrap();
+    let map = ai_memory::tls::load_cert_peer_binding_map(tmp.path()).unwrap();
+    assert_eq!(
+        map.get(&ai_memory::tls::CertPin::Sha384([0xff; 48]))
+            .map(String::as_str),
+        Some("peer-cnsa2")
+    );
+
+    let bad = crate::tmp_retain::SidecarTempFile::new().unwrap();
+    std::fs::write(
+        bad.path(),
+        format!("sha384:{} peer-cnsa2\n", "f".repeat(64)),
+    )
+    .unwrap();
+    assert!(ai_memory::tls::load_cert_peer_binding_map(bad.path()).is_err());
 }
 
 #[test]

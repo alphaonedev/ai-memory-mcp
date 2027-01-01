@@ -123,18 +123,20 @@ impl AgentBindingMode {
     }
 }
 
-/// Fingerprint (SHA-256 of the leaf certificate DER) to agent id.
-pub type AgentBindingMap = HashMap<[u8; 32], String>;
+/// Certificate pin (SHA-256 or CNSA 2.0 SHA-384 of the leaf certificate DER)
+/// to agent id.
+pub type AgentBindingMap = HashMap<crate::tls::CertPin, String>;
 
-/// Parse a binding map body: one `<sha256-hex> <agent-id>` per line, `#`
-/// comments and blank lines skipped, the fingerprint in the allowlist
-/// grammar. Several fingerprints may name one agent (rotation).
+/// Parse a binding map body: one `<sha256-hex|sha384:hex> <agent-id>` per line,
+/// `#` comments and blank lines skipped, the pin in the allowlist grammar
+/// (`sha384:<96-hex>`, `sha256:<64-hex>`, or bare 64-hex). Several pins may
+/// name one agent (rotation).
 ///
 /// # Errors
-/// Fails closed on a malformed line, a duplicate fingerprint (even one
-/// naming the same agent, so a copy-paste error is visible), an agent id
-/// that fails [`crate::validate::validate_agent_id`] (reserved names such as
-/// `daemon` included), or a map with no entry at all.
+/// Fails closed on a malformed line, a duplicate pin (even one naming the same
+/// agent, so a copy-paste error is visible), an agent id that fails
+/// [`crate::validate::validate_agent_id`] (reserved names such as `daemon`
+/// included), or a map with no entry at all.
 pub fn parse_agent_binding_map(text: &str) -> Result<AgentBindingMap> {
     let mut map = AgentBindingMap::new();
     for (idx, raw) in text.lines().enumerate() {
@@ -145,14 +147,14 @@ pub fn parse_agent_binding_map(text: &str) -> Result<AgentBindingMap> {
         }
         let (fp_token, agent_id) =
             crate::tls::two_whitespace_fields(line, MAP_LABEL, MAP_GRAMMAR, lineno)?;
-        let fp = crate::tls::parse_fingerprint_token(fp_token, MAP_LABEL, lineno)?;
+        let fp = crate::tls::parse_cert_pin_token(fp_token, MAP_LABEL, lineno)?;
         crate::validate::validate_agent_id(agent_id).with_context(|| {
             format!("{MAP_LABEL} line {lineno}: `{agent_id}` is not an assignable agent id")
         })?;
         if let Some(existing) = map.get(&fp) {
             bail!(
                 "{MAP_LABEL} line {lineno}: duplicate fingerprint {} (already bound to `{existing}`)",
-                crate::tls::hex_short(&fp)
+                fp.hex_short()
             );
         }
         map.insert(fp, agent_id.to_string());
@@ -181,6 +183,8 @@ pub struct AgentBindingTable {
     map: AgentBindingMap,
     /// Reverse index: every agent id some fingerprint is bound to.
     bound_agents: Arc<HashSet<String>>,
+    /// Precomputed flag: whether `map` contains at least one SHA-384 pin.
+    has_sha384: bool,
     mode: AgentBindingMode,
 }
 
@@ -189,9 +193,11 @@ impl AgentBindingTable {
     #[must_use]
     pub fn new(map: AgentBindingMap, mode: AgentBindingMode) -> Self {
         let bound_agents = Arc::new(map.values().cloned().collect());
+        let has_sha384 = map.keys().any(|p| p.is_sha384());
         Self {
             map,
             bound_agents,
+            has_sha384,
             mode,
         }
     }
@@ -215,14 +221,57 @@ impl AgentBindingTable {
         self.map.is_empty()
     }
 
-    /// The per-connection extension for a leaf-certificate fingerprint.
+    /// The per-connection extension for a specific leaf-certificate pin.
     #[must_use]
-    pub fn binding_for(&self, fingerprint: Option<&[u8; 32]>) -> ClientCertAgentBinding {
+    pub fn binding_for(&self, fingerprint: Option<&crate::tls::CertPin>) -> ClientCertAgentBinding {
         ClientCertAgentBinding {
             agent_id: fingerprint.and_then(|fp| self.map.get(fp)).cloned(),
             fingerprint: fingerprint.copied(),
             bound_agents: Arc::clone(&self.bound_agents),
             mode: self.mode,
+            conflicting_binding: false,
+        }
+    }
+
+    /// The per-connection extension resolved from a leaf certificate's DER
+    /// bytes, supporting both CNSA 2.0 SHA-384 and legacy SHA-256 bindings.
+    ///
+    /// Fails closed (`conflicting_binding: true`, `agent_id: None`) if the same
+    /// certificate matches both a SHA-384 entry and a SHA-256 entry naming
+    /// different agents.
+    #[must_use]
+    pub fn binding_for_der(&self, leaf_der: Option<&[u8]>) -> ClientCertAgentBinding {
+        let Some(der) = leaf_der else {
+            return self.binding_for(None);
+        };
+        let pin384 = crate::tls::CertPin::sha384_of_der(der);
+        let pin256 = crate::tls::CertPin::sha256_of_der(der);
+        let (agent_id, fingerprint, conflicting_binding) = match (
+            self.map.get(&pin384),
+            self.map.get(&pin256),
+        ) {
+            (Some(a384), Some(a256)) if a384 != a256 => {
+                tracing::error!(
+                    target: TRACE_TARGET,
+                    sha384 = %pin384.hex_short(),
+                    sha256 = %pin256.hex_short(),
+                    "conflicting SHA-384 and SHA-256 agent bindings for the same client certificate; failing closed"
+                );
+                (None, Some(pin384), true)
+            }
+            (Some(a384), _) => (Some(a384.clone()), Some(pin384), false),
+            (None, Some(a256)) => (Some(a256.clone()), Some(pin256), false),
+            (None, None) => {
+                let fp = if self.has_sha384 { pin384 } else { pin256 };
+                (None, Some(fp), false)
+            }
+        };
+        ClientCertAgentBinding {
+            agent_id,
+            fingerprint,
+            bound_agents: Arc::clone(&self.bound_agents),
+            mode: self.mode,
+            conflicting_binding,
         }
     }
 }
@@ -232,10 +281,13 @@ impl AgentBindingTable {
 #[derive(Clone, Debug)]
 pub struct ClientCertAgentBinding {
     agent_id: Option<String>,
-    fingerprint: Option<[u8; 32]>,
+    fingerprint: Option<crate::tls::CertPin>,
     /// The table's reverse index (shared, never copied per request).
     bound_agents: Arc<HashSet<String>>,
     mode: AgentBindingMode,
+    /// `true` when the same client certificate matched conflicting SHA-384 and
+    /// SHA-256 entries in the map — fails closed on every route under `enforce`.
+    conflicting_binding: bool,
 }
 
 impl ClientCertAgentBinding {
@@ -249,6 +301,7 @@ impl ClientCertAgentBinding {
             agent_id,
             fingerprint: None,
             mode,
+            conflicting_binding: false,
         }
     }
 
@@ -282,14 +335,8 @@ impl ClientCertAgentBinding {
     }
 
     fn fingerprint_hex(&self) -> String {
-        use std::fmt::Write as _;
-        let mut s = String::with_capacity(64);
-        if let Some(fp) = &self.fingerprint {
-            for b in fp {
-                let _ = write!(s, "{b:02x}");
-            }
-        }
-        s
+        self.fingerprint
+            .map_or_else(String::new, crate::tls::CertPin::hex_canonical)
     }
 }
 
@@ -328,6 +375,13 @@ pub fn decide(
         AgentBindingMode::Warn => false,
         AgentBindingMode::Enforce => true,
     };
+    if binding.conflicting_binding {
+        return if enforce {
+            CertClaimDecision::RefuseUnmapped
+        } else {
+            CertClaimDecision::WarnUnmapped
+        };
+    }
     let Some(agent) = binding.agent_id.clone() else {
         if sync_route {
             return if enforce {
@@ -584,6 +638,31 @@ fn reconcile_unmapped_key(
     key_agent: &str,
     path: &str,
 ) -> Result<bool, Response> {
+    if binding.conflicting_binding {
+        return match binding.mode {
+            AgentBindingMode::Off => Ok(false),
+            AgentBindingMode::Enforce => {
+                audit_mismatch(binding, None, key_agent, path, "deny");
+                Err(refusal(
+                    AGENT_ID_CERTIFICATE_MISMATCH,
+                    format!(
+                        "{AGENT_ID_CERTIFICATE_MISMATCH}: the presented client certificate has \
+                         conflicting SHA-384 and SHA-256 bindings in {MTLS_AGENT_BINDING_MAP_ENV}"
+                    ),
+                ))
+            }
+            AgentBindingMode::Warn => {
+                audit_mismatch(binding, None, key_agent, path, "warn");
+                tracing::warn!(
+                    target: TRACE_TARGET,
+                    endpoint = %path,
+                    "client certificate has conflicting SHA-384 and SHA-256 bindings; \
+                     serving as the key's agent ({MTLS_AGENT_BINDING_ENV}=warn)"
+                );
+                Ok(false)
+            }
+        };
+    }
     if !binding.is_bound_agent(key_agent) {
         return Ok(false);
     }
@@ -641,7 +720,7 @@ pub struct BootOutcome {
 pub fn resolve_boot(
     mode_raw: Option<&str>,
     map: Option<AgentBindingMap>,
-    allowlist: Option<&HashSet<[u8; 32]>>,
+    allowlist: Option<&HashSet<crate::tls::CertPin>>,
 ) -> Result<BootOutcome> {
     let mode = AgentBindingMode::resolve(mode_raw, map.is_some())?;
     let mut warnings = Vec::new();
@@ -654,10 +733,16 @@ pub fn resolve_boot(
         ),
         (Some(map), Some(allowlist)) => {
             if let Some(fp) = map.keys().find(|fp| !allowlist.contains(*fp)) {
+                let hint = if !fp.is_sha384() && allowlist.iter().any(|p| p.is_sha384()) {
+                    " (hint: --mtls-allowlist uses sha384:<96-hex> pins; bind matching \
+                     sha384:<96-hex> pins in AI_MEMORY_MTLS_AGENT_BINDING_MAP)"
+                } else {
+                    ""
+                };
                 bail!(
                     "{MAP_LABEL}: fingerprint {} is not on the --mtls-allowlist, so no client \
-                     could present it; refusing to boot",
-                    crate::tls::hex_short(fp)
+                     could present it{hint}; refusing to boot",
+                    fp.hex_short()
                 );
             }
             if mode == AgentBindingMode::Off {
@@ -718,19 +803,70 @@ fn map_path_from_env() -> Option<PathBuf> {
         .filter(|p| !p.as_os_str().is_empty())
 }
 
-async fn resolve_boot_from_env(mtls_allowlist: Option<&Path>) -> Result<BootOutcome> {
+/// Pure path-and-profile boot resolver behind [`boot_from_env`] and
+/// [`serve_check_report`].
+///
+/// # Errors
+/// Any map-load, allowlist-load, `cnsa2` SHA-384 pin-floor, or [`resolve_boot`]
+/// refusal.
+pub async fn resolve_boot_from_paths(
+    mode_raw: Option<&str>,
+    map_path: Option<&Path>,
+    mtls_allowlist: Option<&Path>,
+    profile: crate::tls::TlsProfile,
+) -> Result<BootOutcome> {
+    let map = map_path.map(load_agent_binding_map).transpose()?;
+    let allowlist = match mtls_allowlist {
+        Some(p) => {
+            let mut pins = crate::tls::load_cert_pin_allowlist(p).await?;
+            if pins.is_empty() {
+                bail!(
+                    "mTLS allowlist at {} is empty — refuse to start rather than silently accept all peers",
+                    p.display()
+                );
+            }
+            if profile.requires_sha384_pins() {
+                pins.retain(|pin| pin.is_sha384());
+                if pins.is_empty() {
+                    bail!(
+                        "mTLS allowlist at {} contains no sha384:<96-hex> pins — TLS profile `cnsa2` \
+                         requires SHA-384 certificate pins (fail-closed, #10521)",
+                        p.display()
+                    );
+                }
+            }
+            Some(pins)
+        }
+        None => None,
+    };
+    resolve_boot(mode_raw, map, allowlist.as_ref())
+}
+
+fn boot_env_inputs(
+    mtls_allowlist: Option<&Path>,
+) -> Result<(Option<String>, Option<PathBuf>, crate::tls::TlsProfile)> {
     let mode_raw = crate::effective_policy::EffectivePolicy::with_current(|p| {
         p.mtls_agent_binding_raw.clone()
     })
     .unwrap_or_else(|| std::env::var(MTLS_AGENT_BINDING_ENV).ok());
-    let map = map_path_from_env()
-        .map(|p| load_agent_binding_map(&p))
-        .transpose()?;
-    let allowlist = match mtls_allowlist {
-        Some(p) => Some(crate::tls::load_fingerprint_allowlist(p).await?),
-        None => None,
+    let map_path = map_path_from_env();
+    let profile = if mtls_allowlist.is_some() {
+        crate::tls::resolve_tls_profile()?
+    } else {
+        crate::tls::TlsProfile::Interop
     };
-    resolve_boot(mode_raw.as_deref(), map, allowlist.as_ref())
+    Ok((mode_raw, map_path, profile))
+}
+
+async fn resolve_boot_from_env(mtls_allowlist: Option<&Path>) -> Result<BootOutcome> {
+    let (mode_raw, map_path, profile) = boot_env_inputs(mtls_allowlist)?;
+    resolve_boot_from_paths(
+        mode_raw.as_deref(),
+        map_path.as_deref(),
+        mtls_allowlist,
+        profile,
+    )
+    .await
 }
 
 /// Daemon boot: resolve the binding from the environment, log the warnings,
@@ -765,29 +901,22 @@ pub async fn boot_from_env(
     Ok(outcome.table)
 }
 
-/// `ai-memory serve --check`: the parsed binding as JSON, without starting.
+/// Pure profile-parameterised body of [`serve_check_report`].
 ///
 /// # Errors
 /// Any refusal boot would raise, so `--check` fails exactly when boot would.
-pub async fn serve_check_report(mtls_allowlist: Option<&Path>) -> Result<serde_json::Value> {
-    let map_path = map_path_from_env();
-    let outcome = resolve_boot_from_env(mtls_allowlist).await?;
+pub async fn serve_check_report_with(
+    mode_raw: Option<&str>,
+    map_path: Option<&Path>,
+    mtls_allowlist: Option<&Path>,
+    profile: crate::tls::TlsProfile,
+) -> Result<serde_json::Value> {
+    let outcome = resolve_boot_from_paths(mode_raw, map_path, mtls_allowlist, profile).await?;
     let mut entries: Vec<serde_json::Value> = Vec::new();
-    if let Some(path) = &map_path {
+    if let Some(path) = map_path {
         let mut rows: Vec<(String, String)> = load_agent_binding_map(path)?
             .into_iter()
-            .map(|(fp, agent)| {
-                (
-                    ClientCertAgentBinding {
-                        agent_id: None,
-                        fingerprint: Some(fp),
-                        bound_agents: Arc::default(),
-                        mode: outcome.mode,
-                    }
-                    .fingerprint_hex(),
-                    agent,
-                )
-            })
+            .map(|(fp, agent)| (fp.hex_canonical(), agent))
             .collect();
         rows.sort();
         entries = rows
@@ -805,6 +934,21 @@ pub async fn serve_check_report(mtls_allowlist: Option<&Path>) -> Result<serde_j
             "warnings": outcome.warnings,
         }
     }))
+}
+
+/// `ai-memory serve --check`: the parsed binding as JSON, without starting.
+///
+/// # Errors
+/// Any refusal boot would raise, so `--check` fails exactly when boot would.
+pub async fn serve_check_report(mtls_allowlist: Option<&Path>) -> Result<serde_json::Value> {
+    let (mode_raw, map_path, profile) = boot_env_inputs(mtls_allowlist)?;
+    serve_check_report_with(
+        mode_raw.as_deref(),
+        map_path.as_deref(),
+        mtls_allowlist,
+        profile,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -836,15 +980,22 @@ mod cov_tests {
         assert!(empty_tbl.is_empty());
 
         let mut map = AgentBindingMap::new();
-        map.insert([1u8; 32], "ai:cert-agent".to_string());
+        map.insert(
+            crate::tls::CertPin::Sha256([1u8; 32]),
+            "ai:cert-agent".to_string(),
+        );
         let warn_tbl = AgentBindingTable::new(map.clone(), AgentBindingMode::Warn);
         assert!(!warn_tbl.is_empty());
         assert_eq!(warn_tbl.mode(), AgentBindingMode::Warn);
 
+        let pin1 = crate::tls::CertPin::Sha256([1u8; 32]);
+        let pin2 = crate::tls::CertPin::Sha256([2u8; 32]);
+        let pin3 = crate::tls::CertPin::Sha256([3u8; 32]);
+
         // bind_request: Warn rewrite when claimed differs from cert agent.
         let mut req_rewrite = make_req(
             "/api/v1/memories",
-            warn_tbl.binding_for(Some(&[1u8; 32])),
+            warn_tbl.binding_for(Some(&pin1)),
             Some("ai:other"),
         );
         bind_request(&mut req_rewrite).expect("warn rewrite succeeds");
@@ -858,51 +1009,125 @@ mod cov_tests {
         // bind_request: WarnBoundClaim (unmapped cert claiming a bound agent).
         let mut req_bound_claim = make_req(
             "/api/v1/memories",
-            warn_tbl.binding_for(Some(&[2u8; 32])),
+            warn_tbl.binding_for(Some(&pin2)),
             Some("ai:cert-agent"),
         );
         bind_request(&mut req_bound_claim).expect("warn bound claim succeeds");
 
         // bind_request: WarnUnmapped on sync route.
-        let mut req_unmapped_sync =
-            make_req("/sync/push", warn_tbl.binding_for(Some(&[2u8; 32])), None);
+        let mut req_unmapped_sync = make_req("/sync/push", warn_tbl.binding_for(Some(&pin2)), None);
         bind_request(&mut req_unmapped_sync).expect("warn unmapped sync succeeds");
 
         // set_agent_header error path with invalid header bytes (\n).
         let mut bad_map = AgentBindingMap::new();
-        bad_map.insert([3u8; 32], "bad\nagent".to_string());
+        bad_map.insert(pin3, "bad\nagent".to_string());
         let bad_tbl = AgentBindingTable::new(bad_map, AgentBindingMode::Enforce);
-        let mut req_bad_hdr = make_req(
-            "/api/v1/memories",
-            bad_tbl.binding_for(Some(&[3u8; 32])),
-            None,
-        );
+        let mut req_bad_hdr = make_req("/api/v1/memories", bad_tbl.binding_for(Some(&pin3)), None);
         assert!(bind_request(&mut req_bad_hdr).is_err());
 
         // reconcile_per_agent_key: Warn mismatch returns Ok(true).
-        let req_key_warn = make_req(
-            "/api/v1/memories",
-            warn_tbl.binding_for(Some(&[1u8; 32])),
-            None,
-        );
+        let req_key_warn = make_req("/api/v1/memories", warn_tbl.binding_for(Some(&pin1)), None);
         assert!(reconcile_per_agent_key(&req_key_warn, "ai:other").expect("warn key rewrite"));
 
         // reconcile_unmapped_key: unbound agent -> Ok(false), Off -> Ok(false), Warn -> Ok(false).
-        let req_unmapped_warn = make_req(
-            "/api/v1/memories",
-            warn_tbl.binding_for(Some(&[2u8; 32])),
-            None,
-        );
+        let req_unmapped_warn =
+            make_req("/api/v1/memories", warn_tbl.binding_for(Some(&pin2)), None);
         assert!(!reconcile_per_agent_key(&req_unmapped_warn, "ai:unbound").expect("unbound ok"));
         assert!(!reconcile_per_agent_key(&req_unmapped_warn, "ai:cert-agent").expect("warn ok"));
 
         let off_tbl = AgentBindingTable::new(map, AgentBindingMode::Off);
-        let req_unmapped_off = make_req(
+        let req_unmapped_off = make_req("/api/v1/memories", off_tbl.binding_for(Some(&pin2)), None);
+        assert!(!reconcile_per_agent_key(&req_unmapped_off, "ai:cert-agent").expect("off ok"));
+
+        // binding_for_der: SHA-384 match, SHA-256 match, conflict fail-closed, unmapped, None.
+        let der = b"synthetic-cert-der-for-binding-for-der";
+        let p384 = crate::tls::CertPin::sha384_of_der(der);
+        let p256 = crate::tls::CertPin::sha256_of_der(der);
+        let tbl_384 = AgentBindingTable::new(
+            HashMap::from([(p384, "ai:cnsa-agent".to_string())]),
+            AgentBindingMode::Enforce,
+        );
+        let b384 = tbl_384.binding_for_der(Some(der));
+        assert_eq!(b384.agent_id(), Some("ai:cnsa-agent"));
+        assert!(b384.fingerprint_hex().starts_with("sha384:"));
+        assert_eq!(tbl_384.binding_for_der(None).agent_id(), None);
+        let b_unmapped_384 = tbl_384.binding_for_der(Some(b"other-der"));
+        assert_eq!(b_unmapped_384.agent_id(), None);
+        assert!(b_unmapped_384.fingerprint_hex().starts_with("sha384:"));
+        let tbl_256 = AgentBindingTable::new(
+            HashMap::from([(p256, "ai:legacy-agent".to_string())]),
+            AgentBindingMode::Enforce,
+        );
+        assert_eq!(
+            tbl_256.binding_for_der(Some(der)).agent_id(),
+            Some("ai:legacy-agent")
+        );
+        let b_unmapped_256 = tbl_256.binding_for_der(Some(b"other-der"));
+        assert_eq!(b_unmapped_256.agent_id(), None);
+        assert!(!b_unmapped_256.fingerprint_hex().starts_with("sha384:"));
+        let tbl_conflict = AgentBindingTable::new(
+            HashMap::from([
+                (p384, "ai:agent-one".to_string()),
+                (p256, "ai:agent-two".to_string()),
+            ]),
+            AgentBindingMode::Enforce,
+        );
+        let b_conflict = tbl_conflict.binding_for_der(Some(der));
+        assert_eq!(b_conflict.agent_id(), None);
+        // Conflicting dual-bound cert MUST fail closed on non-sync routes even
+        // when claiming an unbound id or omitting the header, AND on per-agent keys.
+        assert_eq!(
+            decide(&b_conflict, Some("ai:unbound-other"), false),
+            CertClaimDecision::RefuseUnmapped
+        );
+        assert_eq!(
+            decide(&b_conflict, None, false),
+            CertClaimDecision::RefuseUnmapped
+        );
+        let mut req_conflict_unbound = make_req(
             "/api/v1/memories",
-            off_tbl.binding_for(Some(&[2u8; 32])),
+            b_conflict.clone(),
+            Some("ai:unbound-other"),
+        );
+        assert!(bind_request(&mut req_conflict_unbound).is_err());
+        let req_conflict_key = make_req("/api/v1/memories", b_conflict, None);
+        assert!(reconcile_per_agent_key(&req_conflict_key, "ai:unbound-other").is_err());
+
+        // Under warn mode, conflicting dual-bound cert warns without refusing.
+        let tbl_conflict_warn = AgentBindingTable::new(
+            HashMap::from([
+                (p384, "ai:agent-one".to_string()),
+                (p256, "ai:agent-two".to_string()),
+            ]),
+            AgentBindingMode::Warn,
+        );
+        let b_conflict_warn = tbl_conflict_warn.binding_for_der(Some(der));
+        assert_eq!(
+            decide(&b_conflict_warn, Some("ai:unbound-other"), false),
+            CertClaimDecision::WarnUnmapped
+        );
+        let req_conflict_warn_key = make_req("/api/v1/memories", b_conflict_warn, None);
+        assert!(
+            !reconcile_per_agent_key(&req_conflict_warn_key, "ai:unbound-other")
+                .expect("warn conflict key")
+        );
+
+        let tbl_conflict_off = AgentBindingTable::new(
+            HashMap::from([
+                (p384, "ai:agent-one".to_string()),
+                (p256, "ai:agent-two".to_string()),
+            ]),
+            AgentBindingMode::Off,
+        );
+        let req_conflict_off_key = make_req(
+            "/api/v1/memories",
+            tbl_conflict_off.binding_for_der(Some(der)),
             None,
         );
-        assert!(!reconcile_per_agent_key(&req_unmapped_off, "ai:cert-agent").expect("off ok"));
+        assert!(
+            !reconcile_per_agent_key(&req_conflict_off_key, "ai:unbound-other")
+                .expect("off conflict key")
+        );
 
         // serve_check_report(None) when env vars unset returns inactive report.
         let report = serve_check_report(None)

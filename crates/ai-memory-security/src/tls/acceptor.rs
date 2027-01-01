@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{PeerBindingAcceptor, serve_rustls_acceptor};
+use super::{CertPin, PeerBindingAcceptor, serve_rustls_acceptor};
 
 /// Per-request extension injected by [`PeerBindingAcceptor`] on the inbound
 /// mTLS `/sync/*` path (#2045 L6). Carries the operator-bound peer identity
@@ -19,25 +19,32 @@ use super::{PeerBindingAcceptor, serve_rustls_acceptor};
 #[derive(Debug, Clone)]
 pub struct ClientCertPeerId(pub Option<String>);
 
-/// Compute the SHA-256(DER) fingerprint of the leaf client cert on a
+/// Compute the SHA-384 and SHA-256 DER pins of the leaf client cert on a
 /// completed TLS connection and resolve its operator-bound peer-id from
-/// `bindings`. `None` when the peer presented no client cert (non-mTLS) or
-/// the fingerprint carries no binding.
+/// `bindings`. `None` when the peer presented no client cert (non-mTLS), the
+/// certificate carries no binding, or conflicting SHA-384 vs SHA-256 entries
+/// disagree (fail-closed).
 pub(super) fn resolve_bound_peer_id(
     peer_certs: Option<&[rustls::pki_types::CertificateDer<'_>]>,
-    bindings: &HashMap<[u8; 32], String>,
+    bindings: &HashMap<CertPin, String>,
 ) -> Option<String> {
-    bindings.get(&leaf_fingerprint(peer_certs)?).cloned()
-}
-
-/// SHA-256(DER) of the leaf client certificate on a completed TLS
-/// connection; `None` when the peer presented no certificate.
-pub(super) fn leaf_fingerprint(
-    peer_certs: Option<&[rustls::pki_types::CertificateDer<'_>]>,
-) -> Option<[u8; 32]> {
-    use sha2::{Digest, Sha256};
     let leaf = peer_certs?.first()?;
-    Some(Sha256::digest(leaf.as_ref()).into())
+    let pin384 = CertPin::sha384_of_der(leaf.as_ref());
+    let pin256 = CertPin::sha256_of_der(leaf.as_ref());
+    match (bindings.get(&pin384), bindings.get(&pin256)) {
+        (Some(p384), Some(p256)) if p384 != p256 => {
+            tracing::error!(
+                target: "ai_memory::tls",
+                sha384 = %pin384.hex_short(),
+                sha256 = %pin256.hex_short(),
+                "conflicting SHA-384 and SHA-256 cert-peer bindings for the same client certificate; failing closed"
+            );
+            None
+        }
+        (Some(p384), _) => Some(p384.clone()),
+        (None, Some(p256)) => Some(p256.clone()),
+        (None, None) => None,
+    }
 }
 
 /// Per-connection `tower` service wrapper that inserts a [`ClientCertPeerId`]
@@ -107,7 +114,7 @@ where
 #[must_use]
 pub fn serve_rustls_acceptor_with_bindings(
     config: &axum_server::tls_rustls::RustlsConfig,
-    peer_bindings: Option<HashMap<[u8; 32], String>>,
+    peer_bindings: Option<HashMap<CertPin, String>>,
     agent_table: Option<Arc<crate::mtls_agent_binding::AgentBindingTable>>,
 ) -> PeerBindingAcceptor {
     PeerBindingAcceptor {

@@ -517,7 +517,7 @@ async fn issue_3646_real_mtls_monitor_cannot_write() {
         .unwrap();
     let bindings = fingerprints
         .into_iter()
-        .map(|fp| (fp, MONITOR.to_owned()))
+        .map(|fp| (ai_memory::tls::CertPin::Sha256(fp), MONITOR.to_owned()))
         .collect();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();

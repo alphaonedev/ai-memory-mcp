@@ -93,6 +93,42 @@ impl CertPin {
         use sha2::{Digest as _, Sha384};
         Self::Sha384(Sha384::digest(der).into())
     }
+
+    /// Raw digest bytes (32 for SHA-256, 48 for SHA-384).
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Sha256(b) => b.as_slice(),
+            Self::Sha384(b) => b.as_slice(),
+        }
+    }
+
+    /// Short hex prefix for error / diagnostic messages (first 6 bytes + `…`).
+    #[must_use]
+    pub fn hex_short(self) -> String {
+        match self {
+            Self::Sha256(b) => hex_short(&b),
+            Self::Sha384(b) => format!("sha384:{}", hex_short_bytes(&b)),
+        }
+    }
+
+    /// Full canonical hex string for audit rows and `serve --check` JSON.
+    ///
+    /// SHA-256 pins render as bare 64-char lowercase hex (preserving exact
+    /// pre-#10521 audit/JSON format); SHA-384 pins render as `sha384:<96-hex>`.
+    #[must_use]
+    pub fn hex_canonical(self) -> String {
+        match self {
+            Self::Sha256(b) => hex::encode(b),
+            Self::Sha384(b) => format!("sha384:{}", hex::encode(b)),
+        }
+    }
+}
+
+impl From<[u8; 32]> for CertPin {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self::Sha256(bytes)
+    }
 }
 
 /// Parse the allowlist file: one SHA-256 or SHA-384 certificate pin per line

@@ -57,12 +57,12 @@ fn fresh_dir() -> TempDir {
     tempfile::tempdir_in(&root).expect("tempdir under .local-runs")
 }
 
-fn fp_bytes(hex: &str) -> [u8; 32] {
+fn fp_bytes(hex: &str) -> tls::CertPin {
     let mut out = [0u8; 32];
     for (i, b) in out.iter_mut().enumerate() {
         *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("hex");
     }
-    out
+    tls::CertPin::Sha256(out)
 }
 
 fn one_entry_map() -> AgentBindingMap {
@@ -264,7 +264,7 @@ fn no_map_boot_is_unchanged_and_knob_reads_off_8357() {
     );
     assert!(!plain.audit_no_map);
 
-    let allowlist: HashSet<[u8; 32]> = HashSet::from([fp_bytes(FP_A)]);
+    let allowlist: HashSet<tls::CertPin> = HashSet::from([fp_bytes(FP_A)]);
     let mtls = resolve_boot(None, None, Some(&allowlist)).expect("mTLS without a map boots");
     assert_eq!(mtls.mode, AgentBindingMode::Off);
     assert!(mtls.table.is_none());
@@ -352,9 +352,9 @@ fn plain_tls_with_map_refuses_boot_8357() {
         .expect_err("a map without client auth must refuse boot");
     assert!(err.to_string().contains("refusing to boot"), "{err:#}");
     // A mapped fingerprint the allowlist cannot admit is an operator error.
-    let other: HashSet<[u8; 32]> = HashSet::from([fp_bytes(FP_B)]);
+    let other: HashSet<tls::CertPin> = HashSet::from([fp_bytes(FP_B)]);
     assert!(resolve_boot(None, Some(one_entry_map()), Some(&other)).is_err());
-    let ok: HashSet<[u8; 32]> = HashSet::from([fp_bytes(FP_A)]);
+    let ok: HashSet<tls::CertPin> = HashSet::from([fp_bytes(FP_A)]);
     let outcome = resolve_boot(None, Some(one_entry_map()), Some(&ok)).expect("mTLS + map boots");
     assert_eq!(outcome.mode, AgentBindingMode::Enforce);
     assert_eq!(outcome.table.as_ref().map(|t| t.len()), Some(1));
@@ -685,7 +685,7 @@ async fn unmapped_cert_with_bound_agents_key_refused_under_enforce_8555() {
 // Unset or `off` with no map boots in both cases.
 #[test]
 fn explicit_mode_without_map_refuses_boot_8357() {
-    let allowlist: HashSet<[u8; 32]> = HashSet::from([fp_bytes(FP_A)]);
+    let allowlist: HashSet<tls::CertPin> = HashSet::from([fp_bytes(FP_A)]);
     for mode in ["enforce", "warn", " Enforce "] {
         let err = resolve_boot(Some(mode), None, Some(&allowlist))
             .expect_err("an mTLS listener with enforce/warn and no map must refuse boot");
@@ -853,7 +853,7 @@ async fn acceptor_resolves_presenting_cert_to_mapped_agent_8357() {
 //   map MUST FAIL CLOSED at boot, and succeeds with a valid binding map.
 #[test]
 fn asi_hard_non_mtls_boot_does_not_brick_while_mtls_without_map_fails_closed() {
-    let allowlist: HashSet<[u8; 32]> = HashSet::from([fp_bytes(FP_A)]);
+    let allowlist: HashSet<tls::CertPin> = HashSet::from([fp_bytes(FP_A)]);
 
     // 1. Non-mTLS (`allowlist = None`) + enforce/warn + no map -> boots (inert), never bricks.
     for mode in ["enforce", "warn", " Enforce "] {
@@ -894,4 +894,245 @@ fn asi_hard_non_mtls_boot_does_not_brick_while_mtls_without_map_fails_closed() {
     assert!(ok.table.is_some());
     assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
     assert!(!ok.audit_no_map);
+}
+
+// QUAL-B4: `cnsa2` + `sha384:<96-hex>` `--mtls-allowlist` + `asi-hard`
+// (`AI_MEMORY_MTLS_AGENT_BINDING=enforce`) boots cleanly end-to-end (both
+// `resolve_boot` / `serve_check_report` / `boot_from_env` AND live CNSA 2.0
+// mTLS handshake resolving both `ClientCertAgentBinding` and `ClientCertPeerId`),
+// while still failing closed on SHA-256-only allowlists, missing map under
+// enforce, or mismatched SHA-256 map against a SHA-384-only allowlist.
+#[tokio::test]
+async fn cnsa2_sha384_allowlist_agent_and_peer_binding_handshake_qual_b4() {
+    tls::install_default_tls_crypto_provider();
+    let dir = fresh_dir();
+    let leaf_pem = tokio::fs::read(fixture("valid_cert.pem"))
+        .await
+        .expect("server leaf");
+    let chain = tls::rustls_pki_pem_iter_certs(&leaf_pem).expect("parse leaf");
+    let leaf = chain.first().expect("leaf cert");
+    let pin384 = tls::CertPin::sha384_of_der(leaf.as_ref());
+    let pin256 = tls::CertPin::sha256_of_der(leaf.as_ref());
+    let pin384_str = pin384.hex_canonical();
+    let pin256_str = pin256.hex_canonical();
+
+    // 1. `sha384:` allowlist + `sha384:` agent map + `sha384:` peer map load under `cnsa2`.
+    let allowlist_path = dir.path().join("cnsa2-allowlist.txt");
+    std::fs::write(&allowlist_path, format!("{pin384_str}\n")).expect("write allowlist");
+    let config = tls::load_mtls_rustls_config_with_profile(
+        &fixture("valid_cert.pem"),
+        &fixture("valid_key_pkcs8.pem"),
+        &allowlist_path,
+        tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect("cnsa2 mTLS config with sha384 allowlist must load");
+
+    let agent_map = parse_agent_binding_map(&format!("{pin384_str} {MAPPED}\n"))
+        .expect("sha384 agent binding map parses");
+    let loaded_allowlist = tls::load_cert_pin_allowlist(&allowlist_path)
+        .await
+        .expect("load cert pin allowlist");
+    let boot = resolve_boot(Some("enforce"), Some(agent_map), Some(&loaded_allowlist))
+        .expect("cnsa2 sha384 allowlist + enforce + sha384 agent map must boot");
+    let table = boot.table.expect("active agent binding table");
+
+    let peer_map_path = dir.path().join("cnsa2-peer-binding.map");
+    std::fs::write(&peer_map_path, format!("{pin384_str} peer-cnsa2\n"))
+        .expect("write peer binding map");
+    let peer_bindings =
+        tls::load_cert_peer_binding_map(&peer_map_path).expect("sha384 peer binding map parses");
+
+    // 2. Live CNSA 2.0 mTLS handshake resolves BOTH `ClientCertAgentBinding` and `ClientCertPeerId`.
+    let pins = tls::PinnedFingerprints::try_from_pin_map(HashMap::from([(
+        SERVER_NAME.to_string(),
+        HashSet::from([pin384]),
+    )]))
+    .expect("cnsa2 server pin");
+    let client_cfg = tls::build_rustls_pinning_client_config_with_profile(
+        pins,
+        Some(&fixture("valid_cert.pem")),
+        Some(&fixture("valid_key_pkcs8.pem")),
+        tls::TlsProfile::Cnsa2,
+    )
+    .expect("cnsa2 pinned client config");
+
+    let acceptor =
+        tls::serve_rustls_acceptor_with_bindings(&config, Some(peer_bindings), Some(table));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    spawn_client(addr, client_cfg);
+    let (tcp, _peer) = listener.accept().await.expect("tcp accept");
+    let accepted = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp, ()))
+        .await
+        .expect("handshake within budget")
+        .expect("cnsa2 sha384 mTLS handshake completes");
+    let agent_binding = accepted
+        .1
+        .client_cert_agent_binding()
+        .expect("agent binding extension installed");
+    assert_eq!(agent_binding.agent_id(), Some(MAPPED));
+    assert_eq!(agent_binding.mode(), AgentBindingMode::Enforce);
+    assert_eq!(
+        accepted.1.client_cert_peer_id().0.as_deref(),
+        Some("peer-cnsa2")
+    );
+
+    // 3. Mismatched SHA-256 map against SHA-384-only allowlist fails closed with actionable hint.
+    let sha256_map = parse_agent_binding_map(&format!("{pin256_str} {MAPPED}\n"))
+        .expect("sha256 agent map parses");
+    let mismatch_err = resolve_boot(
+        Some("enforce"),
+        Some(sha256_map.clone()),
+        Some(&loaded_allowlist),
+    )
+    .expect_err("sha256 map against sha384-only allowlist must fail closed");
+    assert!(
+        format!("{mismatch_err:#}").contains("sha384:<96-hex>"),
+        "expected sha384 hint, got: {mismatch_err:#}"
+    );
+
+    // 4. Dual-pin allowlist (sha384 + sha256) with sha256 map boots cleanly and resolves DER.
+    let dual_allowlist = HashSet::from([pin384, pin256]);
+    let dual_boot = resolve_boot(Some("enforce"), Some(sha256_map), Some(&dual_allowlist))
+        .expect("dual-pin allowlist + sha256 map boots");
+    let dual_table = dual_boot.table.expect("dual table");
+    assert_eq!(
+        dual_table.binding_for_der(Some(leaf.as_ref())).agent_id(),
+        Some(MAPPED)
+    );
+}
+
+#[tokio::test]
+async fn cnsa2_serve_check_and_boot_from_paths_accept_sha384_and_refuse_downgrade_qual_b4() {
+    let dir = fresh_dir();
+    let pin384 = format!("sha384:{}", "aa".repeat(48));
+    let pin256 = "bb".repeat(32);
+
+    let sha384_allow = dir.path().join("allow-sha384.txt");
+    std::fs::write(&sha384_allow, format!("{pin384}\n")).expect("write sha384 allowlist");
+    let sha256_allow = dir.path().join("allow-sha256.txt");
+    std::fs::write(&sha256_allow, format!("{pin256}\n")).expect("write sha256 allowlist");
+    let empty_allow = dir.path().join("allow-empty.txt");
+    std::fs::write(&empty_allow, "# empty\n").expect("write empty allowlist");
+    let sha384_map = dir.path().join("map-sha384.txt");
+    std::fs::write(&sha384_map, format!("{pin384} {MAPPED}\n")).expect("write sha384 map");
+    let sha256_map = dir.path().join("map-sha256.txt");
+    std::fs::write(&sha256_map, format!("{pin256} {MAPPED}\n")).expect("write sha256 map");
+
+    // 1. `cnsa2` + `sha384:` allowlist + `enforce` + `sha384:` map -> PASSES `serve_check_report_with` & `resolve_boot_from_paths`!
+    let report = ai_memory::mtls_agent_binding::serve_check_report_with(
+        Some("enforce"),
+        Some(&sha384_map),
+        Some(&sha384_allow),
+        tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect("cnsa2 sha384 allowlist + enforce + map must pass serve --check");
+    assert_eq!(report["mtls_agent_binding"]["mode"], "enforce");
+    assert_eq!(report["mtls_agent_binding"]["active"], true);
+    assert_eq!(
+        report["mtls_agent_binding"]["entries"][0]["fingerprint"],
+        pin384
+    );
+    assert_eq!(
+        report["mtls_agent_binding"]["entries"][0]["agent_id"],
+        MAPPED
+    );
+
+    // 2. `cnsa2` + SHA-256-only allowlist -> FAILS CLOSED.
+    let downgrade_err = ai_memory::mtls_agent_binding::serve_check_report_with(
+        Some("enforce"),
+        Some(&sha256_map),
+        Some(&sha256_allow),
+        tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect_err("cnsa2 must reject sha256-only allowlist in serve --check");
+    assert!(
+        format!("{downgrade_err:#}").contains("requires SHA-384"),
+        "expected SHA-384 refusal, got: {downgrade_err:#}"
+    );
+
+    // 3. Empty allowlist -> FAILS CLOSED.
+    assert!(
+        ai_memory::mtls_agent_binding::resolve_boot_from_paths(
+            Some("off"),
+            None,
+            Some(&empty_allow),
+            tls::TlsProfile::Cnsa2,
+        )
+        .await
+        .is_err()
+    );
+
+    // 4. `cnsa2` + `sha384:` allowlist + `enforce` + NO map -> FAILS CLOSED with missing-map refusal (not parse error).
+    let no_map_err = ai_memory::mtls_agent_binding::resolve_boot_from_paths(
+        Some("enforce"),
+        None,
+        Some(&sha384_allow),
+        tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect_err("enforce with sha384 allowlist and no map must fail closed");
+    assert!(
+        format!("{no_map_err:#}").contains("AI_MEMORY_MTLS_AGENT_BINDING_MAP"),
+        "expected missing-map refusal, got: {no_map_err:#}"
+    );
+
+    // 5. `cnsa2` + `sha384:` allowlist + `off` + NO map -> boots cleanly (with warning).
+    let off = ai_memory::mtls_agent_binding::resolve_boot_from_paths(
+        Some("off"),
+        None,
+        Some(&sha384_allow),
+        tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect("cnsa2 sha384 allowlist + off boots");
+    assert!(off.table.is_none());
+
+    // 6. `cnsa2` + mixed allowlist `{sha384:valid, sha256:other}` paired with a map
+    //    binding `sha256:other` FAILS CLOSED (cnsa2 strips ignored sha256 allowlist pins
+    //    before cross-checking the agent map, returning the sha384 hint!).
+    let mixed_allow = dir.path().join("allow-mixed.txt");
+    std::fs::write(&mixed_allow, format!("{pin384}\n{pin256}\n")).expect("write mixed allowlist");
+    let mixed_cnsa2_err = ai_memory::mtls_agent_binding::resolve_boot_from_paths(
+        Some("enforce"),
+        Some(&sha256_map),
+        Some(&mixed_allow),
+        tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect_err("cnsa2 must reject sha256 map entry even when allowlist also contains sha256 pin");
+    assert!(
+        format!("{mixed_cnsa2_err:#}").contains("sha384:<96-hex>"),
+        "expected sha384 hint on mixed allowlist under cnsa2, got: {mixed_cnsa2_err:#}"
+    );
+    // Same mixed allowlist with sha384 map under cnsa2 SUCCEEDS.
+    let mixed_cnsa2_ok = ai_memory::mtls_agent_binding::resolve_boot_from_paths(
+        Some("enforce"),
+        Some(&sha384_map),
+        Some(&mixed_allow),
+        tls::TlsProfile::Cnsa2,
+    )
+    .await
+    .expect("cnsa2 accepts sha384 map against mixed allowlist");
+    assert!(mixed_cnsa2_ok.table.is_some());
+
+    // 7. Legacy `interop` + `sha256` allowlist + `sha256` map -> 100% backward compatible!
+    let legacy = ai_memory::mtls_agent_binding::serve_check_report_with(
+        Some("enforce"),
+        Some(&sha256_map),
+        Some(&sha256_allow),
+        tls::TlsProfile::Interop,
+    )
+    .await
+    .expect("interop sha256 allowlist + map remains backward compatible");
+    assert_eq!(legacy["mtls_agent_binding"]["active"], true);
+    assert_eq!(
+        legacy["mtls_agent_binding"]["entries"][0]["fingerprint"],
+        pin256
+    );
 }

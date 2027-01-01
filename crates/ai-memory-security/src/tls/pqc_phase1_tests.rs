@@ -443,3 +443,50 @@ fn tls_profile_parse_and_env_config_precedence_fail_closed() {
         assert!(err.to_string().contains("non-UTF-8"), "{err}");
     }
 }
+
+#[test]
+fn cert_pin_helpers_and_cert_peer_binding_map_accept_sha384_and_fail_closed() {
+    let pin256 = CertPin::from([0xabu8; 32]);
+    let pin384 = CertPin::Sha384([0xcdu8; 48]);
+    assert_eq!(pin256.as_bytes(), &[0xabu8; 32]);
+    assert_eq!(pin384.as_bytes(), &[0xcdu8; 48]);
+    assert_eq!(pin256.hex_short(), "abababababab…");
+    assert_eq!(pin384.hex_short(), "sha384:cdcdcdcdcdcd…");
+    assert_eq!(pin256.hex_canonical(), "ab".repeat(32));
+    assert_eq!(
+        pin384.hex_canonical(),
+        format!("sha384:{}", "cd".repeat(48))
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let map_path = dir.path().join("cert-peer-binding-sha384.map");
+    let fp384 = "cd".repeat(48);
+    let fp256 = "ab".repeat(32);
+    std::fs::write(
+        &map_path,
+        format!(
+            "# CNSA 2.0 + rotation peer bindings\n\
+             sha384:{fp384} peer-cnsa2 # primary\n\
+             {fp256} peer-cnsa2 # legacy rotation\n"
+        ),
+    )
+    .expect("write binding map");
+    let parsed = super::load_cert_peer_binding_map(&map_path).expect("parse sha384 binding map");
+    assert_eq!(parsed.get(&pin384).map(String::as_str), Some("peer-cnsa2"));
+    assert_eq!(parsed.get(&pin256).map(String::as_str), Some("peer-cnsa2"));
+
+    // Conflicting peer-id on the same sha384 pin fails closed.
+    let conflict_path = dir.path().join("cert-peer-binding-conflict.map");
+    std::fs::write(
+        &conflict_path,
+        format!("sha384:{fp384} peer-a\nsha384:{fp384} peer-b\n"),
+    )
+    .expect("write conflict map");
+    assert!(super::load_cert_peer_binding_map(&conflict_path).is_err());
+
+    // Malformed sha384 length fails closed.
+    let bad_path = dir.path().join("cert-peer-binding-bad.map");
+    std::fs::write(&bad_path, format!("sha384:{} peer-a\n", "cd".repeat(32)))
+        .expect("write bad map");
+    assert!(super::load_cert_peer_binding_map(&bad_path).is_err());
+}
