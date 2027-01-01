@@ -3009,6 +3009,7 @@ ruling, ratified under adversarial review.
 
 ### Amendment 2027-01-01
 
+- id: AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS
 - path: crates/ai-memory-core/src/models/security_floor_flags.rs
 - path: crates/ai-memory-federation/src/inbound_taint.rs
 - path: crates/ai-memory-federation/src/receive_auth/transition.rs

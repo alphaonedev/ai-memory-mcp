@@ -34,6 +34,8 @@ BOID,llm,adv,false,false,true,false,true,ACC:true:false
 BOID,llm,adv,false,false,true,true,false,ECHO
 BOID,llm,adv,false,false,true,true,true,ECHO
 BOID,llm,adv,false,true,false,false,false,ECHO
+BOID,human,hard,true,false,true,false,true,ECHO
+BOID,llm,hard,true,false,true,false,true,ECHO
 SYNC,-1,NONE
 SYNC,0,OK:false
 SYNC,1,OK:false
@@ -254,6 +256,10 @@ MTLS_MODE,true, enforce ,false,ENFORCE
 MTLS_MODE,true,,true,ERR
 MTLS_MODE,true,strict,true,ERR
 MTLS_MODE,true,none,false,ERR
+MTLS_HEX,0c656e666f726365,false,ERR
+MTLS_HEX,09656e666f7263650d0a,false,ENFORCE
+MTLS_HEX,c2a0656e666f726365,false,ERR
+MTLS_HEX,0c6f6666,true,ERR
 ENV_VER,NONE,UNK,false,false
 ENV_VER,02,LEG,true,true
 ENV_VER,03,REC,true,true
@@ -319,6 +325,9 @@ QUOTA_ADM,5,5,10,true
 QUOTA_ADM,5,6,10,false
 QUOTA_ADM,0,0,0,true
 QUOTA_ADM,100,0,100,true
+QUOTA_ADM,-9223372036854775808,1,10,false
+QUOTA_ADM,9223372036854775807,0,9223372036854775807,true
+QUOTA_ADM,9223372036854775807,1,9223372036854775807,false
 GOV_COMBINE,true,true,true,true,true,true,ALLOW
 GOV_COMBINE,false,true,false,true,false,false,DENY
 GOV_COMBINE,false,false,true,true,false,false,DENY
@@ -350,6 +359,8 @@ EGRESS_POL,LOOP,false,false,false
 EGRESS_POL,LOOP,false,true,true
 EGRESS_POL,LOOP,true,false,false
 EGRESS_POL,LOOP,true,true,true
+SCREEN_SIG,false,false
+SCREEN_SIG,true,true
 LINEAGE,true,false,false,false,UNK
 LINEAGE,true,true,false,false,MISS
 LINEAGE,false,true,true,true,FORGED
@@ -377,6 +388,8 @@ SUBKEY_WIN,true,200,100,200,true
 SUBKEY_WIN,true,99,100,200,false
 SUBKEY_WIN,true,201,100,200,false
 SUBKEY_WIN,true,150,200,100,false
+SUBKEY_WIN,true,-9223372036854775808,-9223372036854775808,9223372036854775807,true
+SUBKEY_WIN,true,9223372036854775807,-9223372036854775808,9223372036854775807,true
 REANCHOR,false,false,false,SUITE
 REANCHOR,false,false,true,SUITE
 REANCHOR,false,true,false,SUITE
@@ -397,3 +410,9 @@ FLOOR_GRAM, off ,false,true,false,true
 FLOOR_GRAM,refuse,false,false,true,true
 FLOOR_GRAM,REFUSE,false,false,true,true
 FLOOR_GRAM,warn,false,false,false,true
+FLOOR_HEX,0c74727565,false,false,false,true
+FLOOR_HEX,0c66616c7365,false,false,false,true
+FLOOR_HEX,0c726566757365,false,false,false,true
+FLOOR_HEX,09747275650d0a,true,false,false,false
+FLOOR_HEX,0966616c73650d0a,false,true,false,true
+FLOOR_HEX,c2a074727565,false,false,false,true

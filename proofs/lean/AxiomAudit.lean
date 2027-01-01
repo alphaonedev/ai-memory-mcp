@@ -1,11 +1,12 @@
 -- Copyright 2026 AlphaOne LLC
 -- SPDX-License-Identifier: Apache-2.0
 --
--- Compiled Lean 4 Kernel Axiom Auditor (`#10874` / `#10882` Round-1 3x3 audit):
+-- Compiled Lean 4 Kernel Axiom Auditor (`#10874` / `#10882` 3x3 audit):
 -- Imports `A2aTrustKernel` and `EcosystemTrustKernel`, verifies at compile time
--- via Lean's own `Lean.collectAxioms` that ALL 61 public theorems (20 A2A +
--- 41 Ecosystem across Pillars 1–16) exist, are theorems (not axioms/opaques),
--- and depend STRICTLY on subsets of `{propext, Classical.choice, Quot.sound}` —
+-- via Lean's own `Lean.collectAxioms` that ALL 65 public theorems (20 A2A +
+-- 45 Ecosystem across Pillars 1–17) exist, are unique, are theorems (not
+-- axioms/opaques), contain zero unlisted axioms/opaques anywhere in either
+-- module, and depend STRICTLY on subsets of `{propext, Classical.choice, Quot.sound}` —
 -- ZERO `sorryAx`, ZERO custom axioms, ZERO `Lean.ofReduceBool` (`native_decide`),
 -- ZERO `Lean.trustCompiler`.
 
@@ -41,7 +42,7 @@ private def auditedTheorems : List Name := [
   `A2aTrustKernel.historyLength_non_negative_exact,
   `A2aTrustKernel.checkVersion_pinning_exact,
   `A2aTrustKernel.httpStatusFor_closed_range,
-  -- Pillars 2–16: EcosystemTrustKernel (41 public theorems)
+  -- Pillars 2–17: EcosystemTrustKernel (45 public theorems)
   `EcosystemTrustKernel.verifierKind_closed_bijection,
   `EcosystemTrustKernel.quorumProfile_hard_enforced_posture,
   `EcosystemTrustKernel.boid_quorum_single_key_sybil_cap,
@@ -94,6 +95,19 @@ run_cmd do
   let env ← getEnv
   if auditedTheorems.length != 65 then
     throwError "AxiomAudit: expected 65 audited theorems, list has {auditedTheorems.length}"
+  if auditedTheorems.eraseDups.length != auditedTheorems.length then
+    throwError "AxiomAudit: duplicate theorem name in auditedTheorems"
+  -- Module-wide scan: refuse ANY custom axiom or opaque constant inside our
+  -- proof modules (`A2aTrustKernel` / `EcosystemTrustKernel`).
+  let forbidden := env.constants.fold (init := ([] : List Name)) fun acc name ci =>
+    let s := name.toString
+    if s.startsWith "A2aTrustKernel." || s.startsWith "EcosystemTrustKernel." then
+      match ci with
+      | .axiomInfo _ | .opaqueInfo _ => name :: acc
+      | _ => acc
+    else acc
+  if !forbidden.isEmpty then
+    throwError "AxiomAudit: forbidden custom axiom/opaque constant(s) in proof modules: {forbidden}"
   for thm in auditedTheorems do
     let some ci := env.find? thm
       | throwError "AxiomAudit: theorem {thm} not found in environment"

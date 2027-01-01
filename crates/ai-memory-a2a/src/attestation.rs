@@ -1127,10 +1127,15 @@ mod tests {
             out
         }
 
-        let oracle_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../proofs/lean/diff_oracle.csv");
-        let raw =
-            std::fs::read_to_string(&oracle_path).expect("proofs/lean/diff_oracle.csv must exist");
+        fn from_hex(hex: &str) -> Vec<u8> {
+            assert!(hex.len().is_multiple_of(2), "even hex length");
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex byte"))
+                .collect()
+        }
+
+        let raw = include_str!("../../../proofs/lean/diff_oracle.csv");
         let err_name = |e: &A2aAttestationError| match e {
             A2aAttestationError::RequiredMissing => "RequiredMissing",
             A2aAttestationError::Malformed => "Malformed",
@@ -1322,6 +1327,15 @@ mod tests {
                         "VERSION mismatch on {line}"
                     );
                 }
+                "VERSION_HEX" => {
+                    let raw_bytes = from_hex(cols[1]);
+                    let s = std::str::from_utf8(&raw_bytes).expect("utf8 version witness");
+                    assert_eq!(
+                        crate::rpc::check_version(Some(s)).is_ok().to_string(),
+                        cols[2],
+                        "VERSION_HEX mismatch on {line}"
+                    );
+                }
                 "HTTPSTAT" => {
                     let code: i32 = cols[1].parse().expect("code");
                     assert_eq!(
@@ -1335,8 +1349,8 @@ mod tests {
             checked += 1;
         }
         assert_eq!(
-            checked, 169,
-            "all 169 exhaustive Lean 4 oracle rows across all 13 A2A subsystems must be verified"
+            checked, 177,
+            "all 177 exhaustive Lean 4 oracle rows across all 13 A2A subsystems must be verified"
         );
     }
 }

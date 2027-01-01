@@ -183,8 +183,16 @@ impl A2aService for A2aGrpcServer {
                     .to_string(),
             ),
         };
-        let msg = request
-            .into_inner()
+        let inner = request.into_inner();
+        if let Some(cfg) = inner.configuration.as_ref() {
+            if cfg.task_push_notification_config.is_some() {
+                return Err(Status::unimplemented(
+                    "push notifications are not supported",
+                ));
+            }
+            let _ = a2a::history_length(cfg.history_length).map_err(|e| map_a2a_err(&e))?;
+        }
+        let msg = inner
             .message
             .ok_or_else(|| Status::invalid_argument("message is required"))?;
         if msg.message_id.is_empty() || msg.message_id.len() > a2a::MAX_ID_LEN {
@@ -415,12 +423,17 @@ impl A2aService for A2aGrpcServer {
         if req.id.is_empty() || req.id.len() > a2a::MAX_ID_LEN {
             return Err(Status::invalid_argument(ERR_ID_REQUIRED));
         }
-        let _history_len = a2a::history_length(req.history_length).map_err(|e| map_a2a_err(&e))?;
+        let history_len = a2a::history_length(req.history_length).map_err(|e| map_a2a_err(&e))?;
         let row = store_ops::store_get(&self.app, &agent, &req.id)
             .await
             .map_err(|e| map_a2a_err(&e))?
             .ok_or_else(|| Status::not_found(ERR_TASK_NOT_FOUND))?;
-        Ok(Response::new(row_to_pb_task(&row)))
+        let history = super::render_history(&self.app, &agent, &row, history_len)
+            .await
+            .map_err(|e| map_a2a_err(&e))?;
+        Ok(Response::new(convert::row_to_pb_task_with_history(
+            &row, history,
+        )))
     }
 
     async fn list_tasks(
@@ -429,7 +442,7 @@ impl A2aService for A2aGrpcServer {
     ) -> Result<Response<ListTasksResponse>, Status> {
         let agent = self.auth_caller(&request)?;
         let req = request.into_inner();
-        let _history_len = a2a::history_length(req.history_length).map_err(|e| map_a2a_err(&e))?;
+        let history_len = a2a::history_length(req.history_length).map_err(|e| map_a2a_err(&e))?;
         let page_size = match req.page_size {
             None => DEFAULT_PAGE_SIZE,
             Some(n) => usize::try_from(n)
@@ -473,7 +486,13 @@ impl A2aService for A2aGrpcServer {
         } else {
             String::new()
         };
-        let tasks = page.rows.iter().map(row_to_pb_task).collect();
+        let mut tasks = Vec::with_capacity(page.rows.len());
+        for row in &page.rows {
+            let history = super::render_history(&self.app, &agent, row, history_len)
+                .await
+                .map_err(|e| map_a2a_err(&e))?;
+            tasks.push(convert::row_to_pb_task_with_history(row, history));
+        }
         Ok(Response::new(ListTasksResponse {
             tasks,
             next_page_token,

@@ -97,6 +97,18 @@ impl ResolvedPeerKey {
 /// unenrolled federation pair operational while the strict-deny
 /// arms fire once an operator enrols a peer key.
 /// `AI_MEMORY_FED_REQUIRE_SIG=0` bypasses every branch.
+fn default_replay_response() -> Response {
+    const ERR_NONCE_REPLAY: &str = "x_memory_nonce_replay";
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "error": ERR_NONCE_REPLAY,
+            "note": crate::handlers::federation_wire_notes::wire::SIG_INVALID,
+        })),
+    )
+        .into_response()
+}
+
 pub(super) async fn verify_push_signature_with_key(
     route: &str,
     sig_header: Option<&str>,
@@ -106,7 +118,10 @@ pub(super) async fn verify_push_signature_with_key(
     pubkey: Option<&ResolvedPeerKey>,
     nonce_authority: &NonceAuthority<'_>,
 ) -> Result<GetSignatureOutcome, Response> {
-    match (sig_header, pubkey) {
+    use ai_memory_core::trust_kernel::federation_authz::{
+        PushSigOutcome, evaluate_push_sig_matrix,
+    };
+    let (sig_valid, sig_err_tag, nonce_rejection) = match (sig_header, pubkey) {
         (Some(sig), Some(pk)) => {
             // v0.7.0 #922 + #10521 Phase 3 — nonce-bound signature verify
             // enforcing enrolled-suite authority (`Ed25519` / `MlDsa87` / `Hybrid`).
@@ -121,47 +136,49 @@ pub(super) async fn verify_push_signature_with_key(
             } else {
                 fed_signing::verify_header_for_enrolled(Some(sig), body_bytes, enrolled)
             };
-            if let Err(e) = verify_result {
-                const M_VER_01: &str = "sync_push: X-Memory-Sig verification failed";
-                tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, tag = e.tag(), peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_01}");
-                return Err((
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({
-                        "error": e.tag(),
-                        "note": crate::handlers::federation_wire_notes::wire::SIG_INVALID,
-                    })),
-                )
-                    .into_response());
-            }
-            let nonce_key = pk.nonce_key_bytes();
-            let nonce_rejection = nonce::nonce_freshness_gate(
-                route,
-                nonce_header,
-                &nonce_key,
-                peer_id,
-                nonce_authority,
-            )
-            .await;
-            let matrix = ai_memory_core::trust_kernel::federation_authz::evaluate_push_sig_matrix(
-                true,
-                true,
-                true,
-                nonce_rejection.is_none(),
-            );
-            if matches!(
-                matrix,
-                ai_memory_core::trust_kernel::federation_authz::PushSigOutcome::RefuseReplay
-            ) {
-                if let Some(rejection) = nonce_rejection {
-                    return Err(rejection);
+            match verify_result {
+                Ok(()) => {
+                    let nonce_key = pk.nonce_key_bytes();
+                    let rej = nonce::nonce_freshness_gate(
+                        route,
+                        nonce_header,
+                        &nonce_key,
+                        peer_id,
+                        nonce_authority,
+                    )
+                    .await;
+                    (true, None, rej)
                 }
+                Err(e) => (false, Some(e.tag()), None),
             }
-            Ok(GetSignatureOutcome::Verified)
         }
-        (Some(_), None) => {
-            let _ = ai_memory_core::trust_kernel::federation_authz::evaluate_push_sig_matrix(
-                true, false, false, false,
-            );
+        _ => (false, None, None),
+    };
+
+    match evaluate_push_sig_matrix(
+        sig_header.is_some(),
+        pubkey.is_some(),
+        sig_valid,
+        nonce_rejection.is_none(),
+    ) {
+        PushSigOutcome::Verified => Ok(GetSignatureOutcome::Verified),
+        PushSigOutcome::RefuseInvalidSig => {
+            let tag = sig_err_tag.unwrap_or(fed_signing::VerifyError::BadSignature.tag());
+            const M_VER_01: &str = "sync_push: X-Memory-Sig verification failed";
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, tag = tag, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_01}");
+            Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": tag,
+                    "note": crate::handlers::federation_wire_notes::wire::SIG_INVALID,
+                })),
+            )
+                .into_response())
+        }
+        PushSigOutcome::RefuseReplay => {
+            Err(nonce_rejection.unwrap_or_else(default_replay_response))
+        }
+        PushSigOutcome::RefuseNoEnrolledKey => {
             const M_VER_02: &str =
                 "sync_push: X-Memory-Sig present but no enrolled public key for peer-id";
             tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_02}");
@@ -174,10 +191,7 @@ pub(super) async fn verify_push_signature_with_key(
             )
                 .into_response())
         }
-        (None, Some(_)) => {
-            let _ = ai_memory_core::trust_kernel::federation_authz::evaluate_push_sig_matrix(
-                false, true, false, false,
-            );
+        PushSigOutcome::RefuseMissingSig => {
             const M_VER_03: &str = "sync_push: enrolled peer omitted X-Memory-Sig header";
             tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_03}");
             Err((
@@ -189,14 +203,7 @@ pub(super) async fn verify_push_signature_with_key(
             )
                 .into_response())
         }
-        (None, None) => {
-            // v0.7.0 #1088 (SR-1 #3, MEDIUM) — fail-CLOSED on
-            // unenrolled-peer attribution spoofing. v0.8.0 #1789 flipped
-            // the secure default ON: enrollment is REQUIRED by default,
-            // and the companion escape hatch
-            // `AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1` opens a rollout
-            // window that accepts unenrolled peers on this SAME arm.
-            // 5-agent vote (memory `4d3ea1c5`) fixed the flip.
+        PushSigOutcome::DegradedAllowUnenrolled => {
             if require_peer_enrollment_enabled() && !allow_unenrolled_peers_enabled() {
                 const M_VER_04: &str = "sync_push: refusing unenrolled peer-id (peer enrollment required, v0.8 secure default #1789)";
                 tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::PEER_ENROLLMENT, "{M_VER_04}");
@@ -322,9 +329,12 @@ pub(super) async fn verify_get_signature_with_key(
     pubkey: Option<&ResolvedPeerKey>,
     nonce_authority: &NonceAuthority<'_>,
 ) -> Result<GetSignatureOutcome, Response> {
+    use ai_memory_core::trust_kernel::federation_authz::{
+        PushSigOutcome, evaluate_push_sig_matrix,
+    };
     let canonical = canonical_get_bytes(method, path, query);
 
-    match (sig_header, pubkey) {
+    let (sig_valid, sig_err_tag, nonce_rejection) = match (sig_header, pubkey) {
         (Some(sig), Some(pk)) => {
             let enrolled = pk.as_peer_verifying_key();
             let verify_result = if let Some(nonce) = nonce_header {
@@ -337,33 +347,49 @@ pub(super) async fn verify_get_signature_with_key(
             } else {
                 fed_signing::verify_header_for_enrolled(Some(sig), &canonical, enrolled)
             };
-            if let Err(e) = verify_result {
-                const M_VER_06: &str = "sync_since: X-Memory-Sig verification failed";
-                tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, tag = e.tag(), peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_06}");
-                return Err((
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({
-                        "error": e.tag(),
-                        "note": crate::handlers::federation_wire_notes::wire::SIG_INVALID,
-                    })),
-                )
-                    .into_response());
-            }
-            let nonce_key = pk.nonce_key_bytes();
-            match nonce::nonce_freshness_gate(
-                route,
-                nonce_header,
-                &nonce_key,
-                peer_id,
-                nonce_authority,
-            )
-            .await
-            {
-                Some(refusal) => Err(refusal),
-                None => Ok(GetSignatureOutcome::Verified),
+            match verify_result {
+                Ok(()) => {
+                    let nonce_key = pk.nonce_key_bytes();
+                    let rej = nonce::nonce_freshness_gate(
+                        route,
+                        nonce_header,
+                        &nonce_key,
+                        peer_id,
+                        nonce_authority,
+                    )
+                    .await;
+                    (true, None, rej)
+                }
+                Err(e) => (false, Some(e.tag()), None),
             }
         }
-        (Some(_), None) => {
+        _ => (false, None, None),
+    };
+
+    match evaluate_push_sig_matrix(
+        sig_header.is_some(),
+        pubkey.is_some(),
+        sig_valid,
+        nonce_rejection.is_none(),
+    ) {
+        PushSigOutcome::Verified => Ok(GetSignatureOutcome::Verified),
+        PushSigOutcome::RefuseInvalidSig => {
+            let tag = sig_err_tag.unwrap_or(fed_signing::VerifyError::BadSignature.tag());
+            const M_VER_06: &str = "sync_since: X-Memory-Sig verification failed";
+            tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, tag = tag, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_06}");
+            Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": tag,
+                    "note": crate::handlers::federation_wire_notes::wire::SIG_INVALID,
+                })),
+            )
+                .into_response())
+        }
+        PushSigOutcome::RefuseReplay => {
+            Err(nonce_rejection.unwrap_or_else(default_replay_response))
+        }
+        PushSigOutcome::RefuseNoEnrolledKey => {
             const M_VER_07: &str =
                 "sync_since: X-Memory-Sig present but no enrolled public key for peer-id (#1031)";
             tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_07}");
@@ -376,7 +402,7 @@ pub(super) async fn verify_get_signature_with_key(
             )
                 .into_response())
         }
-        (None, Some(_)) => {
+        PushSigOutcome::RefuseMissingSig => {
             const M_VER_08: &str = "sync_since: enrolled peer omitted X-Memory-Sig header (#1031)";
             tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::REQUIRE_SIG, "{M_VER_08}");
             Err((
@@ -388,14 +414,7 @@ pub(super) async fn verify_get_signature_with_key(
             )
                 .into_response())
         }
-        (None, None) => {
-            // v0.7.0 #1088 — same fail-CLOSED arm as
-            // `verify_signature_or_reject`. v0.8.0 #1789 flipped the
-            // secure default ON: enrollment is REQUIRED by default, and
-            // the companion escape hatch
-            // `AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1` opens a rollout
-            // window that accepts unenrolled peers on this SAME arm.
-            // 5-agent vote (memory `4d3ea1c5`) fixed the flip.
+        PushSigOutcome::DegradedAllowUnenrolled => {
             if require_peer_enrollment_enabled() && !allow_unenrolled_peers_enabled() {
                 const M_VER_09: &str = "sync_since: refusing unenrolled peer-id (peer enrollment required, v0.8 secure default #1789)";
                 tracing::warn!(target: crate::federation::SIGNING_TRACE_TARGET, peer_id = %peer_id.unwrap_or(""), remediation = crate::handlers::federation_wire_notes::remediation::PEER_ENROLLMENT, "{M_VER_09}");

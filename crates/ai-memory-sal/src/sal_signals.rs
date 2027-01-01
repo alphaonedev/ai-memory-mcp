@@ -1680,7 +1680,7 @@ fn compute_entry_weight(
         QuorumProfile::HardEnforced,
         false,
         false,
-        normalized_model_family.is_some(),
+        normalized_model_family.is_some_and(|mf| !mf.trim().is_empty()),
         already_seen,
         true,
     );

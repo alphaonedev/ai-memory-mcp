@@ -83,10 +83,10 @@ pub const fn resolve_mtls_binding_mode_bytes(
     }
     let mut start = 0;
     let mut end = raw.len();
-    while start < end && raw[start].is_ascii_whitespace() {
+    while start < end && matches!(raw[start], b' ' | b'\t' | b'\r' | b'\n') {
         start += 1;
     }
-    while end > start && raw[end - 1].is_ascii_whitespace() {
+    while end > start && matches!(raw[end - 1], b' ' | b'\t' | b'\r' | b'\n') {
         end -= 1;
     }
     let len = end - start;

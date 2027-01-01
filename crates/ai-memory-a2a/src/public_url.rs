@@ -39,12 +39,13 @@ pub fn valid_public_url(raw: &str) -> Option<String> {
 
 /// `host[:port]` of a public base URL (RFC 3986 `host [ ":" port ]`). The
 /// host is non-empty: a bracketed IPv6 literal (parsed as an
-/// [`std::net::Ipv6Addr`], with an optional `%25` zone of unreserved or
-/// percent-encoded characters), or a `reg-name` restricted to ALPHA, DIGIT,
-/// `-._~`, and sub-delims (percent-escapes are refused fail-closed, #8681, so
-/// WHATWG URL parsers never reject an advertised host). The port, when a colon
-/// follows the host, is 1 to 5 digits in 1..=65535 with no leading zero, so the
-/// published URL never echoes a non-canonical port.
+/// [`std::net::Ipv6Addr`], with an optional `%25` zone of strictly unreserved
+/// ASCII characters — percent-escapes refused fail-closed), or a `reg-name`
+/// restricted to ALPHA, DIGIT, `-._~`, and sub-delims (percent-escapes are
+/// refused fail-closed, #8681, so WHATWG URL parsers never reject an
+/// advertised host). The port, when a colon follows the host, is 1 to 5 digits
+/// in 1..=65535 with no leading zero, so the published URL never echoes a
+/// non-canonical port.
 ///
 /// decision: the RFC 3986 grammar over the earlier "any byte but a bracket"
 /// predicate because a host with angle brackets, quotes or a non-ASCII letter

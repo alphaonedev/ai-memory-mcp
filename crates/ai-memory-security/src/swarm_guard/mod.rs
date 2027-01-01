@@ -689,6 +689,17 @@ impl SwarmGuard {
                 (rec_cnt, reader_cnt, tsum)
             };
 
+            let token_step = ai_memory_core::trust_kernel::swarm_fsm::evaluate_swarm_thresholds(
+                0,
+                1,
+                token_sum,
+                max_tokens,
+                0,
+                1,
+                false,
+                now,
+                guard.cfg.cooldown_secs,
+            );
             if distinct_readers > max_readers {
                 trips.push(guard.trip(
                     namespace,
@@ -711,7 +722,14 @@ impl SwarmGuard {
                     Some(memory_id.to_string()),
                     now,
                 ));
-            } else if token_sum > max_tokens {
+            } else if matches!(
+                token_step,
+                ai_memory_core::trust_kernel::swarm_fsm::SwarmPostWriteOutcome::Trip {
+                    trigger:
+                        ai_memory_core::trust_kernel::swarm_fsm::SwarmTripTrigger::TokenBurnVelocity,
+                    ..
+                }
+            ) {
                 trips.push(guard.trip(
                     namespace,
                     TripReason::TokenBurnVelocity {

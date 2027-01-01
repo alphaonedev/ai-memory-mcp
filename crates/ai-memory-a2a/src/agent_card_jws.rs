@@ -707,18 +707,66 @@ pub fn verify_signed_agent_card(
 /// Parse raw JSON Agent Card bytes rejecting duplicate keys at any nesting
 /// depth (before [`AgentCard`] deserialization), then verify every detached JWS
 /// signature strictly.
+/// Validate a raw JSON Agent Card value before typed deserialization so
+/// unknown / attacker-smuggled JSON keys cannot be silently stripped by
+/// `serde_json::from_value` prior to detached JWS verification (`#10882` R2).
+fn validate_raw_card_json_matches_canonical(
+    raw_value: &Value,
+    card: &AgentCard,
+) -> Result<(), CardJwsError> {
+    let Some(obj) = raw_value.as_object() else {
+        return Err(CardJwsError::AllowlistViolation(
+            "card must be a JSON object".to_string(),
+        ));
+    };
+    if let Some(sigs_val) = obj.get(FIELD_SIGNATURES) {
+        let Some(sigs_arr) = sigs_val.as_array() else {
+            return Err(CardJwsError::AllowlistViolation(
+                "signatures must be an array".to_string(),
+            ));
+        };
+        const JWS_ENTRY_ALLOWLIST: &[&str] = &[FIELD_PROTECTED, FIELD_SIGNATURE, FIELD_HEADER];
+        for entry in sigs_arr {
+            let Some(eobj) = entry.as_object() else {
+                return Err(CardJwsError::AllowlistViolation(
+                    "signatures[] entry must be an object".to_string(),
+                ));
+            };
+            check_allowed_keys(eobj, JWS_ENTRY_ALLOWLIST, "signatures[]")?;
+        }
+    }
+    let mut stripped = raw_value.clone();
+    if let Some(sobj) = stripped.as_object_mut() {
+        sobj.remove(FIELD_SIGNATURES);
+    }
+    let raw_jcs = canonical_jcs_bytes(&stripped)?;
+    let card_jcs = public_agent_card_jcs(card)?;
+    if raw_jcs != card_jcs {
+        return Err(CardJwsError::AllowlistViolation(
+            "raw Agent Card JSON contains disallowed or non-canonical fields".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Parse raw JSON Agent Card bytes rejecting duplicate keys at any nesting
+/// depth, rejecting any smuggled/disallowed JSON fields, and verifying the
+/// detached JWS signatures.
 ///
 /// # Errors
 ///
 /// Returns [`CardJwsError::DuplicateJsonKey`] on duplicate JSON keys,
-/// [`CardJwsError::Jcs`] if nesting exceeds [`MAX_JCS_DEPTH`], or any error
-/// from [`verify_signed_agent_card`].
+/// [`CardJwsError::AllowlistViolation`] if any unsigned/unknown field is
+/// present, [`CardJwsError::Jcs`] if nesting exceeds [`MAX_JCS_DEPTH`], or any
+/// error from [`verify_signed_agent_card`].
 pub fn verify_raw_agent_card_jws(
     raw: &[u8],
     resolve_key: impl Fn(&str) -> Option<VerifyingKey>,
 ) -> Result<(AgentCard, Vec<String>), CardJwsError> {
     let value = parse_json_no_duplicates(raw)?;
-    let card: AgentCard = serde_json::from_value(value).map_err(|e| invalid_card_json(&e))?;
+    let card: AgentCard =
+        serde_json::from_value(value.clone()).map_err(|e| invalid_card_json(&e))?;
+    validate_raw_card_json_matches_canonical(&value, &card)?;
     let kids = verify_signed_agent_card(&card, resolve_key)?;
     Ok((card, kids))
 }
@@ -782,8 +830,8 @@ where
     let payload_jcs = public_agent_card_jcs(card)?;
     let input = signing_input(&sig.protected, &payload_jcs);
 
-    match alg {
-        JWS_ALG_EDDSA => {
+    match classify_jws_alg(alg)? {
+        PinnedJwsAlg::EdDsa => {
             let key =
                 resolve_ed25519(kid).ok_or_else(|| CardJwsError::UnknownKeyId(kid.to_string()))?;
             let sig_arr: [u8; 64] = sig_bytes
@@ -797,7 +845,7 @@ where
                 kid: kid.to_string(),
             })
         }
-        JWS_ALG_MLDSA87 => {
+        PinnedJwsAlg::MlDsa87 => {
             let pk =
                 resolve_mldsa87(kid).ok_or_else(|| CardJwsError::UnknownKeyId(kid.to_string()))?;
             if pk.len() != super::attestation::A2A_MLDSA87_PUBLIC_KEY_LEN
@@ -813,7 +861,6 @@ where
                 kid: kid.to_string(),
             })
         }
-        other => Err(CardJwsError::UnsupportedAlgorithm(other.to_string())),
     }
 }
 
@@ -894,8 +941,9 @@ where
         return Err(CardJwsError::MissingSignature);
     }
     let value = parse_json_no_duplicates(raw)?;
-    let card: AgentCard = serde_json::from_value(value).map_err(|e| invalid_card_json(&e))?;
-    let _ = public_agent_card_jcs(&card)?;
+    let card: AgentCard =
+        serde_json::from_value(value.clone()).map_err(|e| invalid_card_json(&e))?;
+    validate_raw_card_json_matches_canonical(&value, &card)?;
     let sigs = card
         .signatures
         .as_deref()
@@ -987,7 +1035,9 @@ where
     VP: Fn(&[u8], &[u8], &[u8]) -> bool,
 {
     let value = parse_json_no_duplicates(raw)?;
-    let card: AgentCard = serde_json::from_value(value).map_err(|e| invalid_card_json(&e))?;
+    let card: AgentCard =
+        serde_json::from_value(value.clone()).map_err(|e| invalid_card_json(&e))?;
+    validate_raw_card_json_matches_canonical(&value, &card)?;
     let verified =
         verify_signed_agent_card_pqc(&card, resolve_ed25519, resolve_mldsa87, verify_mldsa87)?;
     Ok((card, verified))
@@ -1433,5 +1483,34 @@ mod tests {
         let err = verify_raw_agent_card_jws(br#"{"not_an_agent_card":true}"#, |_| Some(vk))
             .expect_err("invalid AgentCard shape");
         assert!(matches!(err, CardJwsError::AllowlistViolation(_)));
+
+        // Round-2 Voter 1A security regression: attacker injects an unknown
+        // top-level JSON field into a validly signed Agent Card. Must fail
+        // closed BEFORE returning any verified AgentCard.
+        let mut signed = public_agent_card("https://agent.example").expect("card");
+        signed.signatures = Some(vec![
+            sign_agent_card(&signed, "k-smuggle", &sk).expect("sign card"),
+        ]);
+        let mut smuggled_val = serde_json::to_value(&signed).expect("to_value");
+        smuggled_val
+            .as_object_mut()
+            .expect("obj")
+            .insert("evil_extra".to_string(), serde_json::json!("smuggled"));
+        let smuggled_bytes = serde_json::to_vec(&smuggled_val).expect("to_vec");
+        assert!(matches!(
+            verify_raw_agent_card_jws(&smuggled_bytes, |_| Some(vk)),
+            Err(CardJwsError::AllowlistViolation(_))
+        ));
+        assert!(matches!(
+            verify_raw_agent_card_jws_pqc_selective(
+                &smuggled_bytes,
+                true,
+                false,
+                |_| Some(vk),
+                |_| None,
+                |_, _, _| false,
+            ),
+            Err(CardJwsError::AllowlistViolation(_))
+        ));
     }
 }

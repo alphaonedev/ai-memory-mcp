@@ -22,7 +22,9 @@ use crate::trust_kernel::crypto_spine_and_floors::{
     evaluate_re_anchor_step, evaluate_subkey_validity_window, is_falsy_env_bytes,
     is_truthy_env_bytes, plaintext_peers_hatch_safe_bytes, secret_screen_refuse_bytes,
 };
-use crate::trust_kernel::egress_and_screen::{EgressPolicyMode, evaluate_egress_policy};
+use crate::trust_kernel::egress_and_screen::{
+    EgressPolicyMode, evaluate_egress_policy, should_drop_write_signature_after_screen,
+};
 use crate::trust_kernel::envelope_crypto::{
     EnvelopeV3HeaderOutcome, EnvelopeVersionDispatch, bound_open_admitted,
     classify_envelope_version, unbound_open_admitted, validate_envelope_v3_header,
@@ -102,12 +104,17 @@ fn cls_tag(c: ClassificationLevel) -> &'static str {
     }
 }
 
+fn from_hex_oracle(hex: &str) -> Vec<u8> {
+    assert!(hex.len().is_multiple_of(2), "even hex length");
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex byte"))
+        .collect()
+}
+
 #[test]
 fn rust_matches_lean4_ecosystem_differential_oracle_exhaustively_10874() {
-    let oracle_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../proofs/lean/ecosystem_diff_oracle.csv");
-    let raw = std::fs::read_to_string(&oracle_path)
-        .expect("proofs/lean/ecosystem_diff_oracle.csv must exist");
+    let raw = include_str!("../../../../proofs/lean/ecosystem_diff_oracle.csv");
     let mut checked = 0usize;
 
     for line in raw.lines().filter(|l| !l.trim().is_empty()) {
@@ -738,13 +745,39 @@ fn rust_matches_lean4_ecosystem_differential_oracle_exhaustively_10874() {
                 let exp = format!("{},{},{},{}", cols[2], cols[3], cols[4], cols[5]);
                 assert_eq!(got, exp, "FLOOR_GRAM mismatch on {line}");
             }
+            "MTLS_HEX" => {
+                let bytes = from_hex_oracle(cols[1]);
+                let got = match resolve_mtls_binding_mode_bytes(true, &bytes, cols[2] == "true") {
+                    Some(MtlsBindingModeKind::Off) => "OFF",
+                    Some(MtlsBindingModeKind::Warn) => "WARN",
+                    Some(MtlsBindingModeKind::Enforce) => "ENFORCE",
+                    None => "ERR",
+                };
+                assert_eq!(got, cols[3], "MTLS_HEX mismatch on {line}");
+            }
+            "SCREEN_SIG" => {
+                let got = should_drop_write_signature_after_screen(cols[1] == "true");
+                assert_eq!(got.to_string(), cols[2], "SCREEN_SIG mismatch on {line}");
+            }
+            "FLOOR_HEX" => {
+                let bytes = from_hex_oracle(cols[1]);
+                let got = format!(
+                    "{},{},{},{}",
+                    is_truthy_env_bytes(&bytes),
+                    is_falsy_env_bytes(&bytes),
+                    secret_screen_refuse_bytes(&bytes),
+                    plaintext_peers_hatch_safe_bytes(&bytes),
+                );
+                let exp = format!("{},{},{},{}", cols[2], cols[3], cols[4], cols[5]);
+                assert_eq!(got, exp, "FLOOR_HEX mismatch on {line}");
+            }
             other => panic!("unexpected ecosystem oracle row kind: {other}"),
         }
         checked += 1;
     }
     assert_eq!(
-        checked, 399,
-        "all 399 exhaustive Lean 4 ecosystem oracle rows across Pillars 2-17 must be verified"
+        checked, 418,
+        "all 418 exhaustive Lean 4 ecosystem oracle rows across Pillars 2-17 must be verified"
     );
 }
 

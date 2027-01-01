@@ -323,6 +323,8 @@ fn host_predicate_is_rfc_3986_8444() {
         "https://[::1%25]",
         "https://[::1%eth0]",
         "https://[::1%25e th]",
+        "https://[::1%25%0d%0a%00]",
+        "https://[::1%25eth0%20evil]",
         "https://h<x>.example",
         "https://h\"x.example",
         "https://h{x}.example",

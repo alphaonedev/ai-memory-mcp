@@ -128,19 +128,6 @@ pub enum GlobalConfigError {
 pub const fn evaluate_global_deployment(
     cfg: GlobalDeploymentConfig,
 ) -> Result<ResolvedGlobalPosture, GlobalConfigError> {
-    // Pillar 2 composition: verify same-family LLM echo collapses to zero weight.
-    let boid_collapse = matches!(
-        decide_boid_claim(
-            VerifierKind::DistinctModelFamily,
-            QuorumProfile::HardEnforced,
-            false,
-            false,
-            true,
-            true,
-            true,
-        ),
-        BoidClaimDisposition::CollapsedEcho
-    );
     // Pillar 5 composition: verify default `LOCAL-ONLY` (`is_local_only = true`) is
     // blocked on `E2LatentA2a` (non-shadow) by the real Sovereign Export kernel.
     let sovereign_closed = matches!(
@@ -172,11 +159,24 @@ pub const fn evaluate_global_deployment(
             batman_mode,
         } => {
             let mask = normalize_profile_mask(profile_mask);
+            let local_profile = QuorumProfile::for_deployment(false, false);
+            let boid_collapse = matches!(
+                decide_boid_claim(
+                    VerifierKind::DistinctModelFamily,
+                    local_profile,
+                    false,
+                    false,
+                    true,
+                    true,
+                    true,
+                ),
+                BoidClaimDisposition::CollapsedEcho
+            );
             Ok(ResolvedGlobalPosture {
                 effective_tool_mask: mask,
                 always_on_capabilities_exposed: (mask & PROFILE_MASK_CORE) == PROFILE_MASK_CORE,
                 asi_hard_enforced: false,
-                boid_quorum_profile: QuorumProfile::for_deployment(false, false),
+                boid_quorum_profile: local_profile,
                 boid_same_family_collapse_active: boid_collapse,
                 crypto_and_egress_fail_closed: crypto_egress_closed,
                 audit_chain_v2_enforced: chain_hash_v2_enabled_policy(false, false),
@@ -209,6 +209,19 @@ pub const fn evaluate_global_deployment(
                 return Err(GlobalConfigError::NonCnsa2TlsRefused);
             }
             let mask = normalize_profile_mask(PROFILE_MASK_FULL);
+            let ent_profile = QuorumProfile::for_deployment(true, true);
+            let boid_collapse = matches!(
+                decide_boid_claim(
+                    VerifierKind::DistinctModelFamily,
+                    ent_profile,
+                    false,
+                    false,
+                    true,
+                    true,
+                    true,
+                ),
+                BoidClaimDisposition::CollapsedEcho
+            );
             Ok(ResolvedGlobalPosture {
                 effective_tool_mask: mask,
                 always_on_capabilities_exposed: (mask & PROFILE_MASK_CORE) == PROFILE_MASK_CORE,

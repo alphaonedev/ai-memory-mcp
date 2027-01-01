@@ -411,38 +411,46 @@ pub fn open_content(envelope_bytes: &[u8], agent_id: &str) -> Result<String> {
         EnvelopeVersionDispatch, classify_envelope_version, unbound_open_admitted,
     };
     let dispatch = classify_envelope_version(envelope_bytes.first().copied());
+    if !unbound_open_admitted(dispatch) {
+        return match dispatch {
+            EnvelopeVersionDispatch::Erased => Err(anyhow!(
+                "record has been crypto-erased (envelope key destroyed); content is unrecoverable"
+            )),
+            EnvelopeVersionDispatch::PqcV3 => {
+                Err(anyhow::Error::new(super::EnvelopeV3Error::BindingRequired))
+            }
+            EnvelopeVersionDispatch::ReservedPqc => {
+                let version = envelope_bytes.first().copied().unwrap_or(0);
+                Err(anyhow::Error::new(super::ReservedEnvelopeVersionError {
+                    version,
+                }))
+            }
+            EnvelopeVersionDispatch::ScopeBound => Err(anyhow::Error::new(
+                super::scope::ScopeEnvelopeError::BindingRequired,
+            )),
+            EnvelopeVersionDispatch::Unknown
+            | EnvelopeVersionDispatch::LegacyAgent
+            | EnvelopeVersionDispatch::PerRecord => {
+                // Unknown version / empty slice: Envelope::from_bytes returns
+                // the typed parse error.
+                let _ = Envelope::from_bytes(envelope_bytes)?;
+                Err(anyhow!("envelope version refused on unbound read"))
+            }
+        };
+    }
     match dispatch {
-        EnvelopeVersionDispatch::PerRecord if unbound_open_admitted(dispatch) => {
-            open_content_per_record(envelope_bytes, agent_id)
-        }
-        EnvelopeVersionDispatch::Erased => Err(anyhow!(
-            "record has been crypto-erased (envelope key destroyed); content is unrecoverable"
-        )),
-        EnvelopeVersionDispatch::PqcV3 => {
-            Err(anyhow::Error::new(super::EnvelopeV3Error::BindingRequired))
-        }
-        EnvelopeVersionDispatch::ReservedPqc => {
-            let version = envelope_bytes.first().copied().unwrap_or(0);
-            Err(anyhow::Error::new(super::ReservedEnvelopeVersionError {
-                version,
-            }))
-        }
-        // #8278 — a 0x05 row is bound to its memory id + namespace, which this
-        // signature does not carry: refuse typed (the row stays sealed) and
-        // let the caller use `open_content_bound`.
-        EnvelopeVersionDispatch::ScopeBound => Err(anyhow::Error::new(
-            super::scope::ScopeEnvelopeError::BindingRequired,
-        )),
-        // 0x02 legacy per-agent scheme (and any other unknown value ->
-        // Envelope::from_bytes rejects unknown versions with a typed error).
-        EnvelopeVersionDispatch::LegacyAgent
-        | EnvelopeVersionDispatch::PerRecord
-        | EnvelopeVersionDispatch::Unknown => {
+        EnvelopeVersionDispatch::PerRecord => open_content_per_record(envelope_bytes, agent_id),
+        EnvelopeVersionDispatch::LegacyAgent => {
             let env = Envelope::from_bytes(envelope_bytes)?;
             // #3718 — a READ never mints: absent key => typed KeyAbsent.
             let kp = load_keypair(agent_id)?.ok_or_else(|| key_absent_error(agent_id))?;
             decrypt(&env, &kp.secret)
         }
+        EnvelopeVersionDispatch::Erased
+        | EnvelopeVersionDispatch::ScopeBound
+        | EnvelopeVersionDispatch::PqcV3
+        | EnvelopeVersionDispatch::ReservedPqc
+        | EnvelopeVersionDispatch::Unknown => Err(anyhow!("envelope version refused")),
     }
 }
 

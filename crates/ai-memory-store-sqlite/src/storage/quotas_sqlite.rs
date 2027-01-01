@@ -108,7 +108,11 @@ pub fn check_quota(
             // ceiling fields themselves are bounded by
             // `DEFAULT_MAX_STORAGE_BYTES` (100 MB) — `i64::MAX` is
             // unambiguously over cap.
-            if memories_today.saturating_add(1) > row.max_memories_per_day {
+            if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+                memories_today,
+                1,
+                row.max_memories_per_day,
+            ) {
                 return Err(QuotaCheckError::Quota(QuotaError {
                     agent_id: agent_id.to_string(),
                     namespace: namespace.to_string(),
@@ -117,7 +121,11 @@ pub fn check_quota(
                     max: row.max_memories_per_day,
                 }));
             }
-            if row.current_storage_bytes.saturating_add(bytes) > row.max_storage_bytes {
+            if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+                row.current_storage_bytes,
+                bytes,
+                row.max_storage_bytes,
+            ) {
                 return Err(QuotaCheckError::Quota(QuotaError {
                     agent_id: agent_id.to_string(),
                     namespace: namespace.to_string(),
@@ -128,9 +136,11 @@ pub fn check_quota(
             }
         }
         QuotaOp::Link => {
-            // #1256 — same saturating-add safety net for the daily
-            // links counter.
-            if links_today.saturating_add(1) > row.max_links_per_day {
+            if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+                links_today,
+                1,
+                row.max_links_per_day,
+            ) {
                 return Err(QuotaCheckError::Quota(QuotaError {
                     agent_id: agent_id.to_string(),
                     namespace: namespace.to_string(),

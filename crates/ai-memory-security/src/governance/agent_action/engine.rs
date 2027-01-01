@@ -180,100 +180,71 @@ impl RuleEngine {
     /// quotas) can consult it without an API break.
     #[must_use]
     pub fn evaluate(&self, _agent_id: &str, action: &AgentAction) -> Decision {
+        use ai_memory_core::trust_kernel::governance_rules::{
+            AgentActionStepOutcome, RuleMatcherStatusKind, RuleSeverityKind,
+            evaluate_agent_action_step,
+        };
         let mut first_warn: Option<(String, String)> = None;
         for rule in self.rules.iter() {
             let severity = Severity::from_str(&rule.severity).unwrap_or(Severity::Log);
-            match matcher_status(rule, action) {
-                MatcherStatus::Applies => {}
-                MatcherStatus::DoesNotApply => continue,
-                MatcherStatus::Inert => {
-                    // v1.0.0 #3031 — this ENABLED rule's matcher cannot be
-                    // evaluated (malformed JSON, or no field its kind
-                    // recognises), so the engine has no way to know whether it
-                    // would have fired. Pre-fix this silently returned
-                    // `Allow` — an operator-signed `refuse` rule that
-                    // enforced NOTHING with no signal anywhere.
-                    //
-                    // FAIL CLOSED for the BLOCKING severities: a broken
-                    // `refuse` / `escalate` policy blocks (degrade) rather
-                    // than permits (corrupt-by-omission). `warn` / `log` are
-                    // non-blocking by definition, so an inert one is reported
-                    // loudly and otherwise skipped — upgrading them to a block
-                    // would invent an enforcement the operator never asked
-                    // for.
-                    tracing::error!(
-                        target: "governance.rules",
-                        rule_id = %rule.id,
-                        kind = %rule.kind,
-                        severity = %rule.severity,
-                        attest_level = %rule.attest_level,
-                        "governance rule {} is ENABLED but its matcher is INERT (malformed \
-                         JSON, or no field recognised for kind '{}') — it can never fire. \
-                         #3031: a blocking (refuse/escalate) inert rule now REFUSES the \
-                         action instead of silently allowing it. Fix the matcher \
-                         (`ai-memory rules add` validates the per-kind schema at write \
-                         time) or `ai-memory rules disable {}`.",
-                        rule.id,
-                        rule.kind,
-                        rule.id,
-                    );
-                    let step =
-                        ai_memory_core::trust_kernel::governance_rules::evaluate_agent_action_step(
-                            ai_memory_core::trust_kernel::governance_rules::RuleMatcherStatusKind::Inert,
-                            match severity {
-                                Severity::Refuse => ai_memory_core::trust_kernel::governance_rules::RuleSeverityKind::Refuse,
-                                Severity::Escalate => ai_memory_core::trust_kernel::governance_rules::RuleSeverityKind::Escalate,
-                                Severity::Warn => ai_memory_core::trust_kernel::governance_rules::RuleSeverityKind::Warn,
-                                Severity::Log => ai_memory_core::trust_kernel::governance_rules::RuleSeverityKind::Log,
-                            },
-                        );
-                    match step {
-                        ai_memory_core::trust_kernel::governance_rules::AgentActionStepOutcome::Refuse => {
-                            return Decision::Refuse {
-                                rule_id: rule.id.clone(),
-                                reason: inert_matcher_reason(&rule.reason, &rule.kind),
-                            };
-                        }
-                        ai_memory_core::trust_kernel::governance_rules::AgentActionStepOutcome::Escalate => {
-                            return Decision::Escalate {
-                                rule_id: rule.id.clone(),
-                                reason: inert_matcher_reason(&rule.reason, &rule.kind),
-                            };
-                        }
-                        ai_memory_core::trust_kernel::governance_rules::AgentActionStepOutcome::Warn
-                        | ai_memory_core::trust_kernel::governance_rules::AgentActionStepOutcome::Continue => {
-                            continue;
-                        }
-                    }
-                }
+            let mstatus = matcher_status(rule, action);
+            let is_inert = matches!(mstatus, MatcherStatus::Inert);
+            if is_inert {
+                tracing::error!(
+                    target: "governance.rules",
+                    rule_id = %rule.id,
+                    kind = %rule.kind,
+                    severity = %rule.severity,
+                    attest_level = %rule.attest_level,
+                    "governance rule {} is ENABLED but its matcher is INERT (malformed \
+                     JSON, or no field recognised for kind '{}') — it can never fire. \
+                     #3031: a blocking (refuse/escalate) inert rule now REFUSES the \
+                     action instead of silently allowing it. Fix the matcher \
+                     (`ai-memory rules add` validates the per-kind schema at write \
+                     time) or `ai-memory rules disable {}`.",
+                    rule.id,
+                    rule.kind,
+                    rule.id,
+                );
             }
-            match severity {
-                Severity::Refuse => {
+            let status_kind = match mstatus {
+                MatcherStatus::Applies => RuleMatcherStatusKind::Applies,
+                MatcherStatus::DoesNotApply => RuleMatcherStatusKind::DoesNotApply,
+                MatcherStatus::Inert => RuleMatcherStatusKind::Inert,
+            };
+            let sev_kind = match severity {
+                Severity::Refuse => RuleSeverityKind::Refuse,
+                Severity::Escalate => RuleSeverityKind::Escalate,
+                Severity::Warn => RuleSeverityKind::Warn,
+                Severity::Log => RuleSeverityKind::Log,
+            };
+            match evaluate_agent_action_step(status_kind, sev_kind) {
+                AgentActionStepOutcome::Refuse => {
                     return Decision::Refuse {
                         rule_id: rule.id.clone(),
-                        reason: rule.reason.clone(),
+                        reason: if is_inert {
+                            inert_matcher_reason(&rule.reason, &rule.kind)
+                        } else {
+                            rule.reason.clone()
+                        },
                     };
                 }
-                Severity::Escalate => {
-                    // §22 PE-5 — a matched `escalate` rule pauses the
-                    // action for human review. Returns immediately
-                    // (escalation-wins, mirroring refusal-wins); the
-                    // verdict fails closed via `is_allowed() == false`.
+                AgentActionStepOutcome::Escalate => {
                     return Decision::Escalate {
                         rule_id: rule.id.clone(),
-                        reason: rule.reason.clone(),
+                        reason: if is_inert {
+                            inert_matcher_reason(&rule.reason, &rule.kind)
+                        } else {
+                            rule.reason.clone()
+                        },
                     };
                 }
-                Severity::Warn => {
+                AgentActionStepOutcome::Warn => {
                     if first_warn.is_none() {
                         first_warn = Some((rule.id.clone(), rule.reason.clone()));
                     }
                 }
-                Severity::Log => {
-                    // Log-only: silent in the engine. Audited entry
-                    // points still emit the final decision's signed
-                    // event below; per-log emission would amplify.
-                }
+                AgentActionStepOutcome::Continue => {}
             }
         }
         match first_warn {

@@ -112,14 +112,15 @@ pub const fn evaluate_re_anchor_step(
     ReAnchorStepOutcome::Valid
 }
 
-/// Trim leading/trailing ASCII whitespace bounds on a byte slice.
+/// Trim leading/trailing 4-byte ASCII whitespace (`SP | HTAB | CR | LF`,
+/// excluding form-feed `0x0C` for exact parity with Lean 4 `String.trimAscii`).
 const fn trim_ascii_bounds(raw: &[u8]) -> (usize, usize) {
     let mut s = 0;
     let mut e = raw.len();
-    while s < e && raw[s].is_ascii_whitespace() {
+    while s < e && matches!(raw[s], b' ' | b'\t' | b'\r' | b'\n') {
         s += 1;
     }
-    while e > s && raw[e - 1].is_ascii_whitespace() {
+    while e > s && matches!(raw[e - 1], b' ' | b'\t' | b'\r' | b'\n') {
         e -= 1;
     }
     (s, e)

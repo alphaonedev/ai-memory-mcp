@@ -977,7 +977,7 @@ fn cmd_card(
         };
         let require_ed = ed_vk.is_some();
         let require_pq = pq_pk.is_some();
-        verify_raw_agent_card_jws_pqc_selective(
+        let (verified_card, _) = verify_raw_agent_card_jws_pqc_selective(
             &raw_body,
             require_ed,
             require_pq,
@@ -986,6 +986,12 @@ fn cmd_card(
             |pk, msg, sig| crate::identity::mldsa87::verify_mldsa87(pk, msg, sig).is_ok(),
         )
         .map_err(|e| anyhow::anyhow!("Agent Card JWS verification failed: {e}"))?;
+        writeln!(
+            out.stdout,
+            "{}",
+            serde_json::to_string_pretty(&verified_card)?
+        )?;
+        return Ok(0);
     }
     writeln!(out.stdout, "{}", serde_json::to_string_pretty(&body)?)?;
     Ok(0)

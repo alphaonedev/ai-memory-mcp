@@ -386,8 +386,9 @@ fn kani_s01_swarm_tripped_fails_closed_before_cooldown() {
     }
 }
 
-/// K-S2: `HalfOpen` ALWAYS blocks bulk writes (`batch_count > 1`) AND blocks
-/// concurrent second probes while lease has not expired.
+/// K-S2: `Closed` always allows; `HalfOpen` ALWAYS blocks bulk writes
+/// (`batch_count > 1`) AND blocks concurrent second probes while lease has not
+/// expired, and on admit sets exact `probe_in_flight: true` & `probe_started_at_secs: now`.
 #[kani::proof]
 fn kani_s02_swarm_half_open_blocks_bulk_and_concurrent_probe() {
     let probe_in_flight: bool = kani::any();
@@ -395,6 +396,11 @@ fn kani_s02_swarm_half_open_blocks_bulk_and_concurrent_probe() {
     let now: u64 = kani::any();
     let lease: u64 = kani::any();
     let batch_count: usize = kani::any();
+
+    assert_eq!(
+        evaluate_swarm_admission(SwarmFsmState::Closed, batch_count, now, lease),
+        SwarmAdmission::AllowClosed
+    );
 
     let adm = evaluate_swarm_admission(
         SwarmFsmState::HalfOpen {
@@ -409,12 +415,20 @@ fn kani_s02_swarm_half_open_blocks_bulk_and_concurrent_probe() {
     if batch_count > 1 || (probe_in_flight && !lease_expired) {
         assert!(matches!(adm, SwarmAdmission::Deny { .. }));
     } else {
-        assert!(matches!(adm, SwarmAdmission::AllowHalfOpenProbe { .. }));
+        assert_eq!(
+            adm,
+            SwarmAdmission::AllowHalfOpenProbe {
+                next_state: SwarmFsmState::HalfOpen {
+                    probe_in_flight: true,
+                    probe_started_at_secs: now,
+                }
+            }
+        );
     }
 }
 
 /// K-S3: Any write/token/contradiction threshold breach ALWAYS transitions to
-/// `Tripped` with non-wrapping saturating cooldown deadline.
+/// `Tripped` with exact `now.saturating_add(cooldown)` deadline.
 #[kani::proof]
 fn kani_s03_swarm_threshold_breach_always_trips() {
     let w: usize = kani::any();
@@ -437,7 +451,7 @@ fn kani_s03_swarm_threshold_breach_always_trips() {
                         cooldown_until_secs,
                     },
                 ..
-            } => assert!(cooldown_until_secs >= now),
+            } => assert_eq!(cooldown_until_secs, now.saturating_add(cooldown)),
             _ => panic!("threshold breach must always trip"),
         }
     } else if was_ho {
@@ -546,13 +560,19 @@ fn kani_e01_classification_lattice_laws() {
     if c.dominates(a) && c.dominates(b) {
         assert!(c.dominates(a.join(b)));
     }
+    // Pin exact strict total-order orientation (kills order-inversion mutants).
+    assert!(ClassificationLevel::Restricted.dominates(ClassificationLevel::Confidential));
+    assert!(!ClassificationLevel::Confidential.dominates(ClassificationLevel::Restricted));
+    assert!(ClassificationLevel::Confidential.dominates(ClassificationLevel::Internal));
+    assert!(!ClassificationLevel::Internal.dominates(ClassificationLevel::Confidential));
+    assert!(ClassificationLevel::Internal.dominates(ClassificationLevel::Public));
+    assert!(!ClassificationLevel::Public.dominates(ClassificationLevel::Internal));
 }
 
-/// K-E2: Exhaustive sovereign export safety across ALL `E1..E4` gate inputs:
+/// K-E2: Exact biconditional sovereign export safety across ALL `E1..E4` gate inputs:
 /// (a) `shadow_mode` NEVER relaxes `E2`, `E3`, or `E4`,
 /// (b) `LOCAL-ONLY` NEVER leaves via `E2`/`E3`/`E4` or any cross-org export,
-/// (c) non-shadow permit ALWAYS implies clearance dominance & (if cross-org)
-///     verified, unexpired, domain-matching, class-dominating `D11` grant.
+/// (c) exact `Result<ExportGatePermit, ExportRefusalKind>` parity kills every mutant.
 #[kani::proof]
 fn kani_e02_sovereign_export_fail_closed_and_shadow_e1_only() {
     let input = ExportGateInput {
@@ -571,35 +591,51 @@ fn kani_e02_sovereign_export_fail_closed_and_shadow_e1_only() {
     };
 
     let res = evaluate_sovereign_export(input);
-    match res {
-        Ok(permit) => {
-            if permit.shadow_would_deny {
-                assert_eq!(input.channel, ExportChannelKind::E1Sync);
-                assert!(input.shadow_mode);
+    let raw_refusal: Option<ExportRefusalKind> =
+        if !input.target_clearance.dominates(input.row_class) {
+            Some(ExportRefusalKind::InsufficientClearance)
+        } else if input.is_local_only {
+            if input.intra_org && matches!(input.channel, ExportChannelKind::E1Sync) {
+                None
             } else {
-                assert!(input.target_clearance.dominates(input.row_class));
-                if input.is_local_only {
-                    assert!(input.intra_org);
-                    assert_eq!(input.channel, ExportChannelKind::E1Sync);
-                } else {
-                    assert!(input.jurisdiction_matches_origin);
-                    if !input.intra_org {
-                        assert!(input.has_grant);
-                        assert!(input.grant_dual_operator_verified);
-                        assert!(input.grant_unexpired);
-                        assert!(input.grant_domains_match);
-                        assert!(input.grant_max_data_class.dominates(input.row_class));
-                    }
-                }
+                Some(ExportRefusalKind::LocalOnlyBlocked)
             }
-        }
-        Err(refusal) => {
-            assert!(!(input.shadow_mode && matches!(input.channel, ExportChannelKind::E1Sync)));
-            if matches!(refusal, ExportRefusalKind::LocalOnlyBlocked) {
-                assert!(input.is_local_only);
+        } else if !input.jurisdiction_matches_origin {
+            Some(ExportRefusalKind::JurisdictionOriginMismatch)
+        } else if !input.intra_org {
+            if !input.has_grant {
+                Some(ExportRefusalKind::CrossOrgAgreementRequired)
+            } else if !input.grant_dual_operator_verified {
+                Some(ExportRefusalKind::CrossOrgAgreementUnverified)
+            } else if !input.grant_unexpired {
+                Some(ExportRefusalKind::CrossOrgAgreementExpired)
+            } else if !input.grant_domains_match {
+                Some(ExportRefusalKind::CrossOrgAgreementDomainMismatch)
+            } else if !input.grant_max_data_class.dominates(input.row_class) {
+                Some(ExportRefusalKind::CrossOrgAgreementClassExceeded)
+            } else {
+                None
             }
+        } else {
+            None
+        };
+
+    let expected = match raw_refusal {
+        None => Ok(crate::trust_kernel::sovereign_export::ExportGatePermit {
+            channel: input.channel,
+            intra_org: input.intra_org,
+            shadow_would_deny: false,
+        }),
+        Some(_) if input.shadow_mode && matches!(input.channel, ExportChannelKind::E1Sync) => {
+            Ok(crate::trust_kernel::sovereign_export::ExportGatePermit {
+                channel: input.channel,
+                intra_org: input.intra_org,
+                shadow_would_deny: true,
+            })
         }
-    }
+        Some(refusal) => Err(refusal),
+    };
+    assert_eq!(res, expected);
 }
 
 // =========================================================================
@@ -663,36 +699,68 @@ fn kani_a02_audit_v2_enabled_under_asi_hard_never_downgrades() {
 
 /// K-A3: Production 9-field canonical audit framing: v1 vs v2 domain separation
 /// + length-prefixed boundary-shift collision immunity (`"a"+"bc"` vs `"ab"+"c"`)
-/// + `None` vs `Some(&[])` cause-hash presence-tag separation.
+/// + `None` vs `Some(&[])` cause-hash presence-tag separation
+/// + payload/sequence/`prev_hash` sensitivity (kills field-dropping mutants).
 #[kani::proof]
 fn kani_a03_audit_canonical_v1_v2_domain_separation_and_lp_framing() {
-    let p: u8 = kani::any();
-    let seq: i64 = kani::any();
-    let v1 = canonical_audit_frame_v1(b"a", b"bc", b"e", &[p], b"", b"d", b"t", seq, None);
-    let v1_shift = canonical_audit_frame_v1(b"ab", b"c", b"e", &[p], b"", b"d", b"t", seq, None);
+    let p1: u8 = kani::any();
+    let p2: u8 = kani::any();
+    let seq1: i64 = kani::any();
+    let seq2: i64 = kani::any();
+    let prev1: u8 = kani::any();
+    let prev2: u8 = kani::any();
+
+    let v1 = canonical_audit_frame_v1(b"a", b"bc", b"e", &[p1], b"", b"d", b"t", seq1, None);
+    let v1_shift = canonical_audit_frame_v1(b"ab", b"c", b"e", &[p1], b"", b"d", b"t", seq1, None);
     assert_eq!(v1[7], 1);
     assert_eq!(v1_shift[7], 2);
     assert_ne!(v1[7], v1_shift[7]);
 
+    // Sensitivity to payload_hash and sequence in v1.
+    let v1_p2 = canonical_audit_frame_v1(b"a", b"bc", b"e", &[p2], b"", b"d", b"t", seq1, None);
+    if p1 != p2 {
+        assert_ne!(v1, v1_p2);
+    }
+    let v1_s2 = canonical_audit_frame_v1(b"a", b"bc", b"e", &[p1], b"", b"d", b"t", seq2, None);
+    if seq1 != seq2 {
+        assert_ne!(v1, v1_s2);
+    }
+
     let v1_some_empty =
-        canonical_audit_frame_v1(b"a", b"bc", b"e", &[p], b"", b"d", b"t", seq, Some(&[]));
+        canonical_audit_frame_v1(b"a", b"bc", b"e", &[p1], b"", b"d", b"t", seq1, Some(&[]));
     assert_ne!(v1.len(), v1_some_empty.len());
 
+    // Sensitivity to prev_hash and domain separation in v2.
     let v2 = canonical_audit_frame_v2(
         b"a",
         b"bc",
         b"e",
-        &[p],
+        &[p1],
         b"",
         b"d",
         b"t",
-        seq,
+        seq1,
         None,
-        &[0u8; 4],
+        &[prev1],
+    );
+    let v2_other_prev = canonical_audit_frame_v2(
+        b"a",
+        b"bc",
+        b"e",
+        &[p1],
+        b"",
+        b"d",
+        b"t",
+        seq1,
+        None,
+        &[prev2],
     );
     assert_eq!(v2[0], AUDIT_CHAIN_V2_DOMAIN[0]);
     assert_eq!(v1[0], 0);
     assert_ne!(v1[0], v2[0]);
+    if prev1 != prev2 {
+        assert_ne!(v2, v2_other_prev);
+    }
 }
 
 // =========================================================================
@@ -734,9 +802,9 @@ fn kani_q01_m_of_n_quorum_fail_closed_and_threshold_exact() {
     }
 }
 
-/// K-Q2: Capability gate (`#3111`) NEVER flips terminal `Deny` to `Allow`,
-/// macaroon caveat attenuation ONLY narrows (never widens), and op-level
-/// ceiling clamps strictly to `min(token_rank, issuer_ceiling_rank)`.
+/// K-Q2: Exact biconditional on capability gate (`#3111`) — NEVER flips
+/// terminal `Deny` to `Allow`, exact `GrantFlipToAllow`/`RejectKeepBase`/`NoOp`,
+/// exact macaroon caveat conjunction, and exact op-level ceiling biconditional.
 #[kani::proof]
 fn kani_q02_capability_deny_terminal_and_attenuation_monotone() {
     let base = any_base_decision();
@@ -746,33 +814,29 @@ fn kani_q02_capability_deny_terminal_and_attenuation_monotone() {
     let verified: bool = kani::any();
 
     let tr = evaluate_capability_gate(base, enabled, enforce, has_tok, verified);
-    // Terminal Deny (#3111): NEVER reaches GrantFlipToAllow!
-    if matches!(
-        base,
-        BaseDecisionKind::Deny | BaseDecisionKind::Modify | BaseDecisionKind::Allow
-    ) {
-        assert_eq!(tr, CapGateTransition::NoOp(base));
-    }
-    if matches!(tr, CapGateTransition::GrantFlipToAllow) {
-        assert_eq!(base, BaseDecisionKind::Ask);
-        assert!(enabled && enforce && has_tok && verified);
-    }
+    let expected_tr = if !enabled || !enforce || !has_tok || !matches!(base, BaseDecisionKind::Ask)
+    {
+        CapGateTransition::NoOp(base)
+    } else if verified {
+        CapGateTransition::GrantFlipToAllow
+    } else {
+        CapGateTransition::RejectKeepBase(base)
+    };
+    assert_eq!(tr, expected_tr);
 
-    // Macaroon caveat attenuation strictly narrows.
+    // Macaroon caveat attenuation exact biconditional.
     let existing: bool = kani::any();
     let extra: bool = kani::any();
-    if attenuate_caveat_step(existing, extra) {
-        assert!(existing);
-        assert!(extra);
-    }
+    assert_eq!(attenuate_caveat_step(existing, extra), existing && extra);
 
-    // OpLevel ceiling clamping.
+    // OpLevel ceiling clamping exact biconditional (kills `<` vs `<=` and const-false mutants).
     let req: u8 = kani::any();
     let tok: u8 = kani::any();
     let ceil: u8 = kani::any();
-    if op_level_fits_ceiling(req, tok, ceil) {
-        assert!(req <= tok && req <= ceil);
-    }
+    assert_eq!(
+        op_level_fits_ceiling(req, tok, ceil),
+        req <= tok && req <= ceil
+    );
 }
 
 // =========================================================================
@@ -851,6 +915,7 @@ fn kani_g01_global_deployment_configs_local_sqlite_and_enterprise_pg_age_batman(
 fn kani_g02_mcp_tool_family_surface_complete_and_monotonic() {
     let raw: u8 = kani::any();
     let norm = normalize_profile_mask(raw);
+    assert_eq!(norm, raw | PROFILE_MASK_CORE);
     assert!((norm & PROFILE_MASK_CORE) == PROFILE_MASK_CORE);
     assert!((norm & PROFILE_MASK_FULL) == norm);
 
@@ -1067,10 +1132,10 @@ fn kani_r02_mtls_binding_mode_fail_closed() {
     let raw = &buf[..len];
     let mut s = 0;
     let mut e = len;
-    while s < e && raw[s].is_ascii_whitespace() {
+    while s < e && matches!(raw[s], b' ' | b'\t' | b'\r' | b'\n') {
         s += 1;
     }
-    while e > s && raw[e - 1].is_ascii_whitespace() {
+    while e > s && matches!(raw[e - 1], b' ' | b'\t' | b'\r' | b'\n') {
         e -= 1;
     }
     let trimmed = &raw[s..e];
@@ -1240,17 +1305,26 @@ fn kani_f03_federation_remote_transition_authz_fail_closed() {
         sig_valid,
         require_sig,
     );
-    if lease_conflict {
-        assert_eq!(out, RemoteTransitionOutcome::RejectLeaseConflict);
-    } else if sig_present && key_enrolled && !sig_valid {
-        assert_eq!(out, RemoteTransitionOutcome::RejectForged);
-    } else if require_sig {
-        assert_ne!(out, RemoteTransitionOutcome::AcceptUnverified);
-        assert_eq!(
-            out == RemoteTransitionOutcome::Accept,
-            sig_present && key_enrolled && sig_valid
-        );
-    }
+    let expected = if lease_conflict {
+        RemoteTransitionOutcome::RejectLeaseConflict
+    } else if !sig_present {
+        if require_sig {
+            RemoteTransitionOutcome::RejectUnsigned
+        } else {
+            RemoteTransitionOutcome::AcceptUnverified
+        }
+    } else if !key_enrolled {
+        if require_sig {
+            RemoteTransitionOutcome::RejectNotEnrolled
+        } else {
+            RemoteTransitionOutcome::AcceptUnverified
+        }
+    } else if sig_valid {
+        RemoteTransitionOutcome::Accept
+    } else {
+        RemoteTransitionOutcome::RejectForged
+    };
+    assert_eq!(out, expected);
 }
 
 // =========================================================================
@@ -1287,6 +1361,17 @@ fn kani_n02_auth_backoff_bounds_and_quota_overflow_fail_closed() {
     let max_secs: u64 = kani::any();
     let secs = compute_auth_backoff_secs(failures, base, max_dbl, max_secs);
     let upper = if max_secs < 1 { 1 } else { max_secs };
+    let cap_shift = if max_dbl > 63 { 63 } else { max_dbl };
+    let shift = if failures > cap_shift {
+        cap_shift
+    } else {
+        failures
+    };
+    let mult = 1u64 << shift;
+    let raw = base.saturating_mul(mult);
+    let clamped = if raw > upper { upper } else { raw };
+    let expected_secs = if clamped < 1 { 1 } else { clamped };
+    assert_eq!(secs, expected_secs);
     assert!(secs >= 1 && secs <= upper);
 
     let used: i64 = kani::any();
@@ -1349,16 +1434,21 @@ fn kani_m02_agent_action_inert_matcher_blocking_fails_closed() {
         _ => RuleSeverityKind::Log,
     };
     let out = evaluate_agent_action_step(status, sev);
-    if matches!(status, RuleMatcherStatusKind::Inert) {
-        match sev {
+    match status {
+        RuleMatcherStatusKind::DoesNotApply => assert_eq!(out, AgentActionStepOutcome::Continue),
+        RuleMatcherStatusKind::Applies => match sev {
+            RuleSeverityKind::Refuse => assert_eq!(out, AgentActionStepOutcome::Refuse),
+            RuleSeverityKind::Escalate => assert_eq!(out, AgentActionStepOutcome::Escalate),
+            RuleSeverityKind::Warn => assert_eq!(out, AgentActionStepOutcome::Warn),
+            RuleSeverityKind::Log => assert_eq!(out, AgentActionStepOutcome::Continue),
+        },
+        RuleMatcherStatusKind::Inert => match sev {
             RuleSeverityKind::Refuse => assert_eq!(out, AgentActionStepOutcome::Refuse),
             RuleSeverityKind::Escalate => assert_eq!(out, AgentActionStepOutcome::Escalate),
             RuleSeverityKind::Warn | RuleSeverityKind::Log => {
                 assert_eq!(out, AgentActionStepOutcome::Continue);
             }
-        }
-    } else if matches!(status, RuleMatcherStatusKind::DoesNotApply) {
-        assert_eq!(out, AgentActionStepOutcome::Continue);
+        },
     }
 }
 
@@ -1510,9 +1600,9 @@ fn kani_z03_re_anchor_suite_first_and_exact() {
     );
 }
 
-/// K-Z4 (`#3167`/`#3200`/`#2477`): House truthy & falsy env byte grammars are
-/// strictly disjoint for ALL symbolic byte slices up to 8 bytes; plaintext-peers
-/// hatch is exact negation of truthy; secret-screen floor admits ONLY `"refuse"`.
+/// K-Z4 (`#3167`/`#3200`/`#2477`): Exact 4-byte-ASCII-trimmed case-insensitive
+/// biconditionals for truthy, falsy, secret-screen `"refuse"`, and plaintext-peers
+/// hatch safety across ALL symbolic byte slices up to 8 bytes.
 #[kani::proof]
 #[kani::unwind(10)]
 fn kani_z04_asi_hard_floor_grammar_disjoint_over_arbitrary_bytes() {
@@ -1521,14 +1611,42 @@ fn kani_z04_asi_hard_floor_grammar_disjoint_over_arbitrary_bytes() {
     kani::assume(len <= 8);
     let slice = &buf[..len];
 
+    let mut s = 0usize;
+    let mut e = len;
+    while s < e && matches!(slice[s], b' ' | b'\t' | b'\r' | b'\n') {
+        s += 1;
+    }
+    while e > s && matches!(slice[e - 1], b' ' | b'\t' | b'\r' | b'\n') {
+        e -= 1;
+    }
+    let tr = &slice[s..e];
+    let eq_ci = |lit: &[u8]| -> bool {
+        if tr.len() != lit.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < lit.len() {
+            if tr[i].to_ascii_lowercase() != lit[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    };
+
+    let expected_t = eq_ci(b"1") || eq_ci(b"true") || eq_ci(b"yes") || eq_ci(b"on");
+    let expected_f = eq_ci(b"0") || eq_ci(b"false") || eq_ci(b"no") || eq_ci(b"off");
+    let expected_ref = eq_ci(b"refuse");
+
     let t = is_truthy_env_bytes(slice);
     let f = is_falsy_env_bytes(slice);
-    // Strict disjointness: NO byte sequence can ever be both truthy and falsy.
+    let r = secret_screen_refuse_bytes(slice);
+    assert_eq!(t, expected_t);
+    assert_eq!(f, expected_f);
+    assert_eq!(r, expected_ref);
     assert!(!(t && f));
-    // Plaintext peers hatch safety is exact negation of truthy.
     assert_eq!(plaintext_peers_hatch_safe_bytes(slice), !t);
-    // Secret-screen refuse cannot overlap with truthy or falsy tokens.
-    if secret_screen_refuse_bytes(slice) {
+    if r {
         assert!(!t && !f);
     }
 }

@@ -93,12 +93,16 @@ def main : IO Unit := do
           | .error e => s!"ERR:{errStr e}"
         IO.println s!"POLICY,{asi},{xorg},{hk},{p.required},{boot}"
 
-  -- 5. CANON_V1 & CANON_V2 exact hex bytes (6)
+  -- 5. CANON_V1 & CANON_V2 exact hex bytes (8 incl. empty-slice boundary)
   let c1 := canonicalV1 "alice".toUTF8.toList "kid-1".toUTF8.toList "2027-01-01T00:00:00Z".toUTF8.toList "hello".toUTF8.toList
   IO.println s!"CANON_V1,alice,kid-1,2027-01-01T00:00:00Z,hello,{toHex c1}"
+  let c1Empty := canonicalV1 [] [] [] []
+  IO.println s!"CANON_V1,,,,,{toHex c1Empty}"
   for s in suites do
     let c2 := canonicalV2 "alice".toUTF8.toList "kid-1".toUTF8.toList "2027-01-01T00:00:00Z".toUTF8.toList s.asStr.toUTF8.toList "hello".toUTF8.toList
     IO.println s!"CANON_V2,alice,kid-1,2027-01-01T00:00:00Z,{s.asStr},hello,{toHex c2}"
+  let c2Empty := canonicalV2 [] [] [] "mldsa87".toUTF8.toList []
+  IO.println s!"CANON_V2,,,,mldsa87,,{toHex c2Empty}"
   let bLeft := canonicalV2 "a".toUTF8.toList "bc".toUTF8.toList "t".toUTF8.toList "mldsa87".toUTF8.toList "x".toUTF8.toList
   let bRight := canonicalV2 "ab".toUTF8.toList "c".toUTF8.toList "t".toUTF8.toList "mldsa87".toUTF8.toList "x".toUTF8.toList
   IO.println s!"CANON_V2,a,bc,t,mldsa87,x,{toHex bLeft}"
@@ -131,8 +135,12 @@ def main : IO Unit := do
     let outStr := String.intercalate ";" (out.map toString)
     IO.println s!"SSE,{init},{xsStr},{outStr}"
 
-  -- 10. SKEW (6)
-  for (a, b) in [(1000, 1000), (1000, 1300), (1000, 1301), (1000, 700), (1000, 699), (-9223372036854775808, 0)] do
+  -- 10. SKEW (8 incl. i64::MIN / i64::MAX extreme boundaries)
+  for (a, b) in [
+    (1000, 1000), (1000, 1300), (1000, 1301), (1000, 700), (1000, 699),
+    (-9223372036854775808, 0), (9223372036854775807, 9223372036854775807),
+    (-9223372036854775808, 9223372036854775807)
+  ] do
     IO.println s!"SKEW,{a},{b},{isTimestampWithinSkew a b}"
 
   -- 11. PUBLIC_URL_PORT (10) & REG_NAME (10)
@@ -152,5 +160,8 @@ def main : IO Unit := do
   for v in [none, some "1.0", some " 1.0 ", some "\u00a01.0", some "", some "2.0", some "1.0.0"] do
     let inStr := match v with | none => "NONE" | some s => s
     IO.println s!"VERSION,{inStr},{checkVersion v}"
+  -- Hex-encoded control/whitespace version witnesses (SP, HTAB, CR, LF, FF 0x0C, NBSP)
+  for s in ["\x0c1.0", "\t1.0\r\n", "\u00a01.0", " 1.0 "] do
+    IO.println s!"VERSION_HEX,{toHex s.toUTF8.toList},{checkVersion (some s)}"
   for code in [-32700, -32600, -32601, -32602, -32603, -32001, -32004, -32006, 0] do
     IO.println s!"HTTPSTAT,{code},{httpStatusFor code}"

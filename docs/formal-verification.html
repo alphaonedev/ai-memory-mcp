@@ -11,7 +11,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Formal Verification (Kani + Lean 4) — ai-memory Trust Kernel &amp; A2A 1.0</title>
-<meta name="description" content="How ai-memory v1.1.0 uses Kani 0.69.0 (57 Rust MIR proofs) and Lean 4.37.1 (65 unbounded machine-checked theorems audited by Lean.collectAxioms) across all 17 Trust Kernel pillars (3.61% governed enforcement surface / 0.77% pure L0 kernel).">
+<meta name="description" content="How ai-memory v1.1.0 uses Kani 0.69.0 (57 Rust MIR proofs) and Lean 4.37.1 (65 unbounded machine-checked theorems audited by Lean.collectAxioms) across all 17 Trust Kernel pillars (3.97% governed enforcement surface / 0.72% pure L0 kernel).">
 <link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/formal-verification.html">
 <meta name="theme-color" content="#0c0b08">
 <style>
@@ -166,21 +166,21 @@ tr:last-child td{border-bottom:none}
 
 <!-- HERO -->
 <div class="hero"><div class="wrap hero-in">
-  <div class="pill-top"><span class="d"></span> v1.1.0 (pre-GA) &middot; 17-Pillar Ecosystem Trust Kernel (57 Kani + 65 Lean 4 + 568 Oracle Rows) &middot; Kani 0.69.0 + Lean 4.37.1 Verified</div>
+  <div class="pill-top"><span class="d"></span> v1.1.0 (pre-GA) &middot; 17-Pillar Ecosystem Trust Kernel (57 Kani + 65 Lean 4 + 595 Oracle Rows) &middot; Kani 0.69.0 + Lean 4.37.1 Verified</div>
   <h1 class="hero-h">Tests sample software.<br><span class="a">Mathematics proves it.</span></h1>
-  <p class="hero-sub"><b>A new era of producing software in the AI Era:</b> Traditional software ships on hope &mdash; run tests on 50 inputs, hope input #51 doesn't break security, patch after a breach. With AI-assisted formal verification, <b>ai-memory v1.1.0 (pre-GA)</b> mathematically proves <b>all 17 security-critical Trust Kernel pillars</b> &mdash; <b>7,185 LoC (0.77%)</b> of pure zero-I/O L0 decision code directly governing <b>49 live security-gate files (33,843 LoC = 3.61% excl. proofs / 36,619 LoC = 3.91% incl. proofs of 936,348 LoC production Rust)</b> across A2A 1.0 + PQC, M-13 Boid Poisoning Anti-Echo Quorum, SwarmGuard, CNSA 2.0 TLS/SuiteId, Sovereign Export (<code>E1..E4</code>) + <code>D11</code>, Audit Chain V1&rarr;V2 Ratchet, M-of-N Quorum &amp; Macaroon Attenuation, Multi-Tenant Visibility Isolation, Key-Bound Admin/mTLS Authority, At-Rest PQC Envelope v3 (<code>0x06</code>) &amp; Crypto-Erase (<code>0x04</code>), Federation Taint/Authz, Replay/Backoff/Quotas, Governance Deny-First + H8 + <code>#3031</code>, Egress SSRF/Plaintext, Identity Lineage &amp; Byzantine Equivocation / Subkey / Re-Anchor / Boot-Floor Grammar, and Composed Global Posture (Local MCP/SQLite &amp; Enterprise PG+AGE+pgvector+<code>asi-hard</code>+Batman).</p>
+  <p class="hero-sub"><b>A new era of producing software in the AI Era:</b> Traditional software ships on hope &mdash; run tests on 50 inputs, hope input #51 doesn't break security, patch after a breach. With AI-assisted formal verification, <b>ai-memory v1.1.0 (pre-GA)</b> mathematically proves <b>all 17 security-critical Trust Kernel pillars</b> &mdash; <b>6,737 LoC (0.72%)</b> of pure zero-I/O L0 decision code directly governing <b>49 live security-gate files (30,489 LoC; combined 37,226 LoC = 3.97% excl. proofs / 40,768 LoC = 4.35% incl. proofs of 936,867 LoC production Rust)</b> across A2A 1.0 + PQC, M-13 Boid Poisoning Anti-Echo Quorum, SwarmGuard, CNSA 2.0 TLS/SuiteId, Sovereign Export (<code>E1..E4</code>) + <code>D11</code>, Audit Chain V1&rarr;V2 Ratchet, M-of-N Quorum &amp; Macaroon Attenuation, Multi-Tenant Visibility Isolation, Key-Bound Admin/mTLS Authority, At-Rest PQC Envelope v3 (<code>0x06</code>) &amp; Crypto-Erase (<code>0x04</code>), Federation Taint/Authz, Replay/Backoff/Quotas, Governance Deny-First + H8 + <code>#3031</code>, Egress SSRF/Plaintext, Identity Lineage &amp; Byzantine Equivocation / Subkey / Re-Anchor / Boot-Floor Grammar, and Composed Global Posture (Local MCP/SQLite &amp; Enterprise PG+AGE+pgvector+<code>asi-hard</code>+Batman).</p>
 
   <div class="rigor-strip">
     <div class="rigor-head">
       <span class="rigor-kicker">Executed Formal Verification Evidence &middot; Layer L0 (<code>crates/ai-memory-a2a</code> + <code>crates/ai-memory-core/src/trust_kernel</code>, Zero I/O, Zero <code>unsafe</code>)</span>
-      <span class="rigor-note">Pre-<code>v1.1.0</code> GA &middot; PR Verification Workflow: <code>.github/workflows/formal-verification.yml</code> (branch-protection promotion queued post-merge per <code>#3554</code>)</span>
+      <span class="rigor-note">Pre-<code>v1.1.0</code> GA &middot; PR Verification Workflow: <code>.github/workflows/formal-verification.yml</code> (unconditional on every PR; branch-protection promotion queued post-merge per <code>#3554</code>)</span>
     </div>
     <div class="rigor-grid">
       <div class="rcard"><div class="rv vital">57 / 57</div><div class="rl">Kani Rust MIR Proofs</div><div class="rs">17 A2A + 40 Ecosystem (Kani 0.69.0 + CBMC 6.11)</div></div>
       <div class="rcard"><div class="rv vital">65 / 65</div><div class="rl">Lean 4.37.1 Theorems</div><div class="rs">20 A2A + 45 Ecosystem &middot; compiled <code>AxiomAudit</code> (<b>0 sorry</b>, <b>0 custom axioms</b>)</div></div>
-      <div class="rcard"><div class="rv vital">568 / 568</div><div class="rl">Rust &harr; Lean Oracle</div><div class="rs">169 A2A + 399 Ecosystem bit-for-bit parity</div></div>
-      <div class="rcard"><div class="rv">3.61%</div><div class="rl">Governed Surface</div><div class="rs"><b>33,843 LoC</b> (<b>3.91%</b> incl. proofs) across 49 wired files (<b>7,185 LoC / 0.77%</b> pure L0)</div></div>
-      <div class="rcard"><div class="rv">17 / 17</div><div class="rl">Pillars Wired Live</div><div class="rs">100% production-wired across L0&ndash;L5 + live MCP registry 8-family bijection</div></div>
+      <div class="rcard"><div class="rv vital">595 / 595</div><div class="rl">Rust &harr; Lean Oracle</div><div class="rs">177 A2A + 418 Ecosystem bit-for-bit parity (<code>include_str!</code>)</div></div>
+      <div class="rcard"><div class="rv">3.97%</div><div class="rl">Governed Surface</div><div class="rs"><b>37,226 LoC</b> combined (<b>4.35%</b> incl. proofs) &middot; <b>6,737 LoC (0.72%)</b> pure L0 + 49 live callers (<b>30,489 LoC</b>)</div></div>
+      <div class="rcard"><div class="rv">17 / 17</div><div class="rl">Pillars Wired Live</div><div class="rs">100% production-wired across L0&ndash;L5 + unfiltered live MCP registry 8-family bijection</div></div>
     </div>
   </div>
 
@@ -217,7 +217,7 @@ tr:last-child td{border-bottom:none}
       <ul>
         <li><b>Historically unaffordable:</b> Formal mathematical proofs used to require PhD teams spending months per module &mdash; only aerospace, nuclear, and the seL4 microkernel could afford them.</li>
         <li><b>2026&ndash;2027 breakthrough:</b> AI-assisted proof synthesis makes proving the critical 3&ndash;5% Trust Kernel economically viable inside normal engineering sprints.</li>
-        <li><b>Automated anti-regression verification:</b> In an AI-speed codebase, PRs touching the Trust Kernel or its 49 live security-gate callers automatically trigger <code>.github/workflows/formal-verification.yml</code> (with branch-protection promotion scheduled post-merge per <code>#3554</code>), running compiled Lean <code>AxiomAudit</code>, all 57 Kani harnesses, and 568 oracle rows.</li>
+        <li><b>Automated anti-regression verification:</b> In an AI-speed codebase, every PR unconditionally triggers <code>.github/workflows/formal-verification.yml</code> (with branch-protection promotion scheduled post-merge per <code>#3554</code>), running compiled Lean <code>AxiomAudit</code>, all 57 Kani harnesses with summary verification, and 595 oracle rows.</li>
         <li><b>Independent zero-trust verification:</b> Enterprises and external AI NHIs don't have to trust vendor slides. Anyone can run <code>cargo kani</code> and <code>lake build</code> in minutes and verify the math themselves.</li>
       </ul>
     </div>
@@ -229,7 +229,7 @@ tr:last-child td{border-bottom:none}
   <div class="sec-h">
     <div class="eyebrow">AI NHI Engineering Assessment &middot; The 3&ndash;5% = 95% Blast-Radius Law</div>
     <h2>Why prove <span class="a">3&ndash;5%</span> &mdash; and NOT 100% of the codebase?</h2>
-    <p>In a 1.5-million-line production system, <b>95&ndash;97% of the code</b> is I/O plumbing: HTTP routers, SQLite/PostgreSQL drivers, TLS sockets, embedding runtimes, JSON serializers, and CLI output formatting. If a bug hits that 95%, a single request fails loudly and gets caught by integration tests. Trying to mathematically prove PostgreSQL drivers or async network runtimes wastes months and collapses on every dependency upgrade.</p>
+    <p>In a ~937k-LoC production Rust codebase (~1.75M LoC incl. tests/benches/examples), <b>95&ndash;97% of the code</b> is I/O plumbing: HTTP routers, SQLite/PostgreSQL drivers, TLS sockets, embedding runtimes, JSON serializers, and CLI output formatting. If a bug hits that 95%, a single request fails loudly and gets caught by integration tests. Trying to mathematically prove PostgreSQL drivers or async network runtimes wastes months and collapses on every dependency upgrade.</p>
     <p>The remaining <b>3&ndash;5% is the pure Trust Kernel</b> &mdash; small, zero-I/O, deterministic decision gates where a <b>single 1-line logic mistake causes ~95% of the catastrophic systemic blast radius</b>: silent PQC downgrade, forged agent identity, field-boundary signature collisions, cross-tenant memory leaks, or swarm-wide poisoning.</p>
   </div>
 
@@ -246,9 +246,9 @@ tr:last-child td{border-bottom:none}
     <tbody>
       <tr>
         <td><b>Pure L0 Trust Kernel &amp; Wired Security Gates</b><br><span class="pill ok">Kani + Lean 4 Proved (v1.1.0)</span></td>
-        <td><code>3.61%</code> governed<br>(<code>3.91%</code> incl. proofs;<br><code>0.77%</code> pure L0)</td>
+        <td><code>3.97%</code> governed<br>(<code>4.35%</code> incl. proofs;<br><code>0.72%</code> pure L0)</td>
         <td><b>~95%</b><br>(estimated systemic security blast radius)</td>
-        <td><b>Kani 0.69.0 (57 MIR proofs) + Lean 4.37.1 (65 unbounded theorems + compiled <code>AxiomAudit</code>) + 568 Rust&harr;Lean oracle rows</b></td>
+        <td><b>Kani 0.69.0 (57 MIR proofs) + Lean 4.37.1 (65 unbounded theorems + compiled <code>AxiomAudit</code>) + 595 Rust&harr;Lean oracle rows</b></td>
         <td>
           <b>All 17 Pillars Shipped in v1.1.0 (#10882 &amp; #10874):</b> <code>crates/ai-memory-a2a</code> (Pillar 1) + <code>crates/ai-memory-core/src/trust_kernel/</code> (Pillars 2&ndash;17: Boid anti-echo quorum, SwarmGuard FSM, PQC <code>SuiteId</code>/CNSA-2 TLS, Sovereign Export <code>E1..E4</code> + <code>D11</code>, Audit Chain V1&rarr;V2, M-of-N Quorum &amp; Macaroons, Composed Global Posture + MCP 8-family bijection, Multi-Tenant Visibility Isolation, Admin/mTLS Authority, Envelope v3 <code>0x06</code> &amp; Crypto-Erase <code>0x04</code>, Federation Taint/Push/Transition Authz, Replay/Backoff/Quotas, Governance Deny-First + H8 + <code>#3031</code>, Egress SSRF/Plaintext, Identity Lineage Precedence, and Byzantine Equivocation / Subkey Validity / PQ Re-Anchor / <code>asi-hard</code> Boot-Floor Grammar).
         </td>
@@ -443,8 +443,8 @@ tr:last-child td{border-bottom:none}
     </tbody>
   </table>
 
-  <h3 style="font-size:20px;margin:28px 0 12px">Part C &mdash; 568-Row Rust &harr; Lean 4 Differential Oracles (All 17 Pillars)</h3>
-  <p style="font-size:14.2px;color:var(--ink-mid);margin:0 0 12px"><b>Why this closes the model-drift gap:</b> A common formal-verification criticism is <i>"your Lean model could silently diverge from your Rust code."</i> To eliminate that gap, <code>proofs/lean/DiffCheck.lean</code> (169 rows across all 13 A2A subsystems, incl. exact <code>CANON_V1</code>/<code>CANON_V2</code> hex bytes, <code>TaskState::can_cas_transition_state</code>, <code>public_url</code> ports &amp; <code>reg-name</code>, <code>historyLength</code>, <code>A2A-Version</code> incl. Unicode whitespace rejection, and HTTP status codes) and <code>proofs/lean/EcosystemDiffCheck.lean</code> (399 rows across Pillars 2&ndash;17) compile Lean's exact proved functions into executable oracles. Rust's <code>cargo test -p ai-memory-a2a</code>, <code>cargo test -p ai-memory-mcp-core --lib trust_kernel::</code>, and <code>cargo test -p ai-memory-mcp --lib trust_kernel_registry_bijection_10874</code> assert <b>568 / 568 bit-for-bit equality</b> plus <b>100% live MCP registry 8-family bijection</b> on every test run.</p>
+  <h3 style="font-size:20px;margin:28px 0 12px">Part C &mdash; 595-Row Rust &harr; Lean 4 Differential Oracles (All 17 Pillars)</h3>
+  <p style="font-size:14.2px;color:var(--ink-mid);margin:0 0 12px"><b>Why this closes the model-drift gap:</b> A common formal-verification criticism is <i>"your Lean model could silently diverge from your Rust code."</i> To eliminate that gap, <code>proofs/lean/DiffCheck.lean</code> (177 rows across all 13 A2A subsystems, incl. exact <code>CANON_V1</code>/<code>CANON_V2</code> hex bytes, <code>TaskState::can_cas_transition_state</code>, <code>public_url</code> ports &amp; <code>reg-name</code>, <code>historyLength</code>, <code>A2A-Version</code> incl. <code>0x0C</code> form-feed &amp; Unicode whitespace rejection, and HTTP status codes) and <code>proofs/lean/EcosystemDiffCheck.lean</code> (418 rows across Pillars 2&ndash;17 incl. hex-encoded whitespace/<code>0x0C</code>/NBSP &amp; <code>i64::MIN</code>/<code>i64::MAX</code> boundary witnesses) compile Lean's exact proved functions into executable oracles. Rust's <code>cargo test -p ai-memory-a2a</code>, <code>cargo test -p ai-memory-mcp-core --lib trust_kernel::</code>, and <code>cargo test -p ai-memory-mcp --lib trust_kernel_registry_bijection_10874</code> embed the CSVs via <code>include_str!</code> and assert <b>595 / 595 bit-for-bit equality</b> plus <b>100% unfiltered live MCP registry 8-family bijection</b> on every test run.</p>
 
   <h3 style="font-size:20px;margin:28px 0 12px">Part D &mdash; Pillars 1&ndash;17 Ecosystem Trust Kernel (40 Core Kani + 45 Core Lean 4 Proofs, <code>crates/ai-memory-core/src/trust_kernel</code>)</h3>
   <table>
@@ -556,7 +556,7 @@ tr:last-child td{border-bottom:none}
       <tr>
         <td><b>Pillar 17 (Production-Wired):</b> Identity Crypto Spine (Byzantine Equivocation, Subkey Validity Window, PQ Checkpoint Re-Anchor) &amp; <code>asi-hard</code> Boot-Floor Grammar</td>
         <td><code>kani_z01</code>..<code>kani_z04</code> (4 harnesses)</td>
-        <td><code>equivocation_safety_zero_false_accusation</code>, <code>subkey_validity_window_fail_closed_and_inverted_impossible</code>, <code>re_anchor_suite_first_and_exact</code>, <code>asi_hard_floor_grammar_disjoint_and_exact</code></td>
+        <td><code>equivocation_non_false_accusation_safety</code>, <code>subkey_validity_window_sound</code>, <code>re_anchor_suite_first_and_exact</code>, <code>asi_hard_floor_grammar_disjoint_and_exact</code></td>
         <td>Wired into <code>identity/equivocation.rs</code>, <code>identity/subkey_cert.rs</code>, <code>identity/re_anchor.rs</code>, &amp; <code>security_profile/floors.rs</code>: proves zero false Byzantine accusations (unresolvable epochs always withhold to <code>Indeterminate</code>), impossible inverted subkey windows, suite-first PQ re-anchor verification, and unbounded string disjointness between truthy &amp; falsy <code>asi-hard</code> env grammars.</td>
       </tr>
     </tbody>
@@ -586,7 +586,7 @@ tr:last-child td{border-bottom:none}
         <li><b>Exhaustive policy soundness</b> across all 17 pillars: PQC/CNSA-2 anti-downgrade, A2A framing/JWS/URL, Boid quorum, SwarmGuard FSM, Sovereign Export/<code>D11</code>, Audit Chain V1&rarr;V2, M-of-N/Macaroons, Multi-Tenant Visibility, Admin/mTLS Authority, Envelope v3/Crypto-Erase, Federation Taint/Authz, Replay/Backoff/Quotas, Governance Deny-First+H8, Egress SSRF, Identity Lineage, Byzantine Equivocation / Subkey / Re-Anchor / Boot-Floor Grammar, and Composed Global Posture.</li>
         <li><b>Unbounded framing injectivity</b> for all byte sequences up to <code>2<sup>32</sup>-1</code> bytes and unconditional <code>v1 &ne; v2</code> separation.</li>
         <li><b>Terminal-absorbing task states</b>, strict JWS algorithm allowlisting, and strictly monotonic zero-duplicate SSE cursor filtering.</li>
-        <li><b>100% Rust &harr; Lean state-table parity</b> (568/568 rows) + compiled Lean 4 <code>Lean.collectAxioms</code> audit across all 65 theorems checked on every <code>cargo test</code> / <code>lake build</code> run.</li>
+        <li><b>100% Rust &harr; Lean state-table parity</b> (595/595 rows) + compiled Lean 4 <code>Lean.collectAxioms</code> audit across all 65 theorems checked on every <code>cargo test</code> / <code>lake build</code> run.</li>
       </ul>
     </div>
     <div class="col warned">
@@ -596,7 +596,7 @@ tr:last-child td{border-bottom:none}
         <li><b>Underlying cryptographic hardness:</b> We do not prove Curve25519 or Module-LWE (FIPS 204 ML-DSA-87) hardness inside <code>ed25519-dalek</code> / <code>aws-lc-rs</code>. We prove our protocol, framing, and anti-downgrade logic <i>around</i> them (where ~90% of real-world crypto CVEs occur).</li>
         <li><b>OS, database, and network I/O:</b> <code>tokio</code>, <code>sqlx</code>, PostgreSQL 19, SQLite, Linux syscalls, and <code>rustls</code> socket I/O sit outside the L0 kernel.</li>
         <li><b>L5 adapter wiring:</b> Pure L0 proofs cannot catch an L5 daemon forgetting to wire a lookup or CLI handler &mdash; covered instead by full-spectrum E2E tests (<code>#10881</code>), 43 fail-closed CI gates, and 3-continent DigitalOcean soaks.</li>
-        <li><b>Not "zero bugs in 1.5M lines of Rust":</b> It proves specific, named security laws over the highest-blast-radius 3&ndash;5% Trust Kernel.</li>
+        <li><b>Not "zero bugs in ~937k lines of production Rust":</b> It proves specific, named security laws over the highest-blast-radius 3&ndash;5% Trust Kernel.</li>
       </ul>
     </div>
   </div>
@@ -610,20 +610,23 @@ tr:last-child td{border-bottom:none}
     <p>Every Kani harness, Lean 4 theorem, and Rust &harr; Lean differential oracle is checked directly into the repository under Apache License 2.0:</p>
   </div>
 
-<pre><code># 0. Install pinned toolchains (Kani 0.69.0 + Elan / Lean 4.37.1 pinned by proofs/lean/lean-toolchain)
+<pre><code># 0. Install pinned toolchains (Kani 0.69.0 + Elan v4.5.0 / Lean 4.37.1 pinned by proofs/lean/lean-toolchain)
 cargo install --locked kani-verifier --version 0.69.0 &amp;&amp; cargo kani setup
-curl -fsSL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --no-modify-path --default-toolchain none
+curl -fsSL -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
+echo "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  elan.tar.gz" | sha256sum -c -
+tar -xzf elan.tar.gz &amp;&amp; ./elan-init -y --no-modify-path --default-toolchain none
+export PATH="$HOME/.elan/bin:$PATH"
 
 # 1. Run all 57 Kani Rust MIR bounded model-checking proofs (17 A2A + 40 Ecosystem, 0 failures)
 cargo kani -p ai-memory-a2a
 cargo kani -p ai-memory-mcp-core
 
-# 2. Build all 65 Lean 4.37.1 unbounded theorems, run compiled Lean.collectAxioms AxiomAudit, &amp; diff all 568 oracle rows
+# 2. Build all 65 Lean 4.37.1 unbounded theorems, run compiled Lean.collectAxioms AxiomAudit, &amp; diff all 595 oracle rows
 (cd proofs/lean &amp;&amp; lake build &amp;&amp; .lake/build/bin/axiom_audit &amp;&amp; \
   diff -u diff_oracle.csv &lt;(.lake/build/bin/diff_check) &amp;&amp; \
   diff -u ecosystem_diff_oracle.csv &lt;(.lake/build/bin/ecosystem_diff_check))
 
-# 3. Verify all 568 Rust &lt;-&gt; Lean 4 differential oracle rows &amp; live MCP registry 8-family bijection
+# 3. Verify all 595 Rust &lt;-&gt; Lean 4 differential oracle rows &amp; live unfiltered MCP registry 8-family bijection
 cargo test --locked -p ai-memory-a2a --lib
 cargo test --locked -p ai-memory-mcp-core --lib trust_kernel::
 cargo test --locked -p ai-memory-mcp --lib trust_kernel_registry_bijection_10874

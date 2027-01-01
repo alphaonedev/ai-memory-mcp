@@ -61,16 +61,17 @@ fn kani_t01_resolve_required_suite_anti_downgrade() {
     let min_suite = any_suite();
 
     let res = resolve_required_suite_flags(has_ed, has_pq, min_suite);
-    if !has_ed && !has_pq {
-        assert_eq!(res, Err(A2aAttestationError::UnknownKey));
-    } else if min_suite.is_post_quantum() && !has_pq {
-        assert_eq!(res, Err(A2aAttestationError::SuiteDowngrade));
-    } else {
-        let req = res.expect("valid enrolled suite must resolve");
+    let expected = match (has_ed, has_pq, min_suite) {
+        (false, false, _) => Err(A2aAttestationError::UnknownKey),
+        (true, false, A2aAttestationSuite::Ed25519) => Ok(A2aAttestationSuite::Ed25519),
+        (true, false, _) => Err(A2aAttestationError::SuiteDowngrade),
+        (false, true, _) => Ok(A2aAttestationSuite::MlDsa87),
+        (true, true, A2aAttestationSuite::MlDsa87) => Ok(A2aAttestationSuite::MlDsa87),
+        (true, true, _) => Ok(A2aAttestationSuite::HybridEd25519MlDsa87),
+    };
+    assert_eq!(res, expected);
+    if let Ok(req) = res {
         assert!(req.security_rank() >= min_suite.security_rank());
-        if has_pq {
-            assert!(req.is_post_quantum());
-        }
     }
 }
 
@@ -267,13 +268,13 @@ fn kani_t08_task_state_terminal_partition_and_no_escape() {
 }
 
 /// Theorem 10: Exhaustive symbolic proof over ALL possible byte slices of length
-/// 0..=9 (`256^9 + ... + 1` inputs) that `classify_jws_alg_bytes` accepts ONLY
-/// `b"EdDSA"` and `b"ML-DSA-87"` and rejects `"none"` and every other byte sequence.
+/// 0..=10 (incl. 10-byte slices killing prefix-match mutants) that
+/// `classify_jws_alg_bytes` accepts ONLY `b"EdDSA"` and `b"ML-DSA-87"`.
 #[kani::proof]
 fn kani_t09_jws_alg_pinning_fail_closed() {
-    let buf: [u8; 9] = kani::any();
+    let buf: [u8; 10] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 9);
+    kani::assume(len <= 10);
     let slice = &buf[..len];
 
     match classify_jws_alg_bytes(slice) {
@@ -317,6 +318,7 @@ fn kani_t11_sse_cursor_monotonicity_no_duplicates() {
     for s in [s1, s2, s3] {
         let prev = cursor;
         if let Some(next) = advance_sse_cursor(cursor, s) {
+            assert_eq!(next, s);
             assert!(next > prev);
             cursor = next;
             emitted[count] = next;
@@ -378,13 +380,30 @@ fn kani_t13_public_url_port_and_reg_name_fail_closed() {
     assert_eq!(valid_port_bytes(pslice), expected_port);
 
     assert!(!valid_reg_name_bytes(b""));
-    let b: u8 = kani::any();
-    let is_unres = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
-    let is_sub = matches!(
-        b,
-        b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'='
-    );
-    assert_eq!(valid_reg_name_bytes(&[b]), is_unres || is_sub);
+    let b0: u8 = kani::any();
+    let b1: u8 = kani::any();
+    let ok_byte = |b: u8| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+            )
+    };
+    assert_eq!(valid_reg_name_bytes(&[b0]), ok_byte(b0));
+    assert_eq!(valid_reg_name_bytes(&[b0, b1]), ok_byte(b0) && ok_byte(b1));
 }
 
 /// Theorem 14: Exhaustive symbolic proof over the ENTIRE `Option<i32>` domain

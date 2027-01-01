@@ -55,7 +55,7 @@ pub const fn evaluate_lineage_precedence(
 pub enum D11VerdictKind {
     /// Valid dual distinct enrolled operator agreement.
     Valid,
-    /// Agreement expired (`now_epoch_secs > expires_at_epoch_secs`).
+    /// Agreement expired (`now_epoch_secs >= expires_at_epoch_secs`).
     Expired,
     /// Required agreement/domain field is blank.
     InvalidField,

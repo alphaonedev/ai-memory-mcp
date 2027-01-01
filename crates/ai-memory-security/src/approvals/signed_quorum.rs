@@ -24,7 +24,8 @@ pub const APPROVER_PUBKEYS_ENV: &str = "AI_MEMORY_APPROVER_PUBKEYS";
 
 /// The m-of-n approval threshold — the minimum count of DISTINCT valid
 /// enrolled approver signatures required before an escalated / pending
-/// operation proceeds. Defaults to 1; a value below 1 clamps to 1.
+/// operation proceeds. Unset/blank defaults to 1; explicit `0` or invalid
+/// tokens fail closed (`0` -> `InvalidThreshold`).
 pub const APPROVAL_THRESHOLD_ENV: &str = "AI_MEMORY_APPROVAL_THRESHOLD";
 
 /// `#10830` (`STD5-P2-10`) — strict parser for [`APPROVAL_THRESHOLD_ENV`]

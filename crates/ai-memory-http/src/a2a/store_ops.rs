@@ -114,6 +114,19 @@ pub(super) async fn store_cas(
     to_state: &str,
     update: &A2aTaskUpdate,
 ) -> A2aResult<bool> {
+    // Pillar 1 (`#10882`): enforce Kani+Lean-proved CAS state-transition
+    // authority on every live SQLite & Postgres state change — terminal states
+    // may NEVER transition to a different state (idempotent `from == to_state`
+    // receipt append on an already-terminal row stays terminal).
+    for &from in from_states {
+        if from != to_state {
+            let allowed = a2a::wire_task_state_from_str(from)
+                .is_some_and(|st| a2a::can_cas_transition_state(&st));
+            if !allowed {
+                return Err(A2aError::task_terminal(from));
+            }
+        }
+    }
     #[cfg(feature = "sal")]
     if is_postgres(app) {
         return app

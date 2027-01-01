@@ -71,6 +71,22 @@ pub use attestation::{
     verify_request_attestation_pqc,
 };
 
+/// Parse a persisted wire state string into its [`wire::TaskState`] enum.
+#[must_use]
+pub fn wire_task_state_from_str(raw: &str) -> Option<wire::TaskState> {
+    match raw {
+        state::SUBMITTED => Some(wire::TaskState::Submitted),
+        state::WORKING => Some(wire::TaskState::Working),
+        state::COMPLETED => Some(wire::TaskState::Completed),
+        state::FAILED => Some(wire::TaskState::Failed),
+        state::CANCELED => Some(wire::TaskState::Canceled),
+        state::INPUT_REQUIRED => Some(wire::TaskState::InputRequired),
+        state::REJECTED => Some(wire::TaskState::Rejected),
+        state::AUTH_REQUIRED => Some(wire::TaskState::AuthRequired),
+        _ => None,
+    }
+}
+
 /// Whether a [`wire::TaskState`] may participate as a CAS transition source
 /// (non-terminal working states `Submitted` and `Working` only; terminal
 /// states `Completed`, `Failed`, `Canceled`, `Rejected` and non-active states

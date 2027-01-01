@@ -1,10 +1,8 @@
 -- Copyright 2026 AlphaOne LLC
 -- SPDX-License-Identifier: Apache-2.0
 --
--- Exhaustive Rust <-> Lean 4 differential oracle for ALL 6 Ecosystem Trust Kernel
--- Pillars (Pillars 2–7: Boid Quorum, Floor Flags, SwarmGuard FSM, Global PQC
--- SuiteId & CNSA 2.0 TLS, Sovereign Export E1..E4, Audit Chain Ratchet, M-of-N
--- Quorum & Capability Gate).
+-- Exhaustive Rust <-> Lean 4 differential oracle for ALL 16 Ecosystem Trust Kernel
+-- Pillars (Pillars 2–17, paired with Pillar 1 in `DiffCheck.lean`).
 
 import EcosystemTrustKernel
 
@@ -39,6 +37,13 @@ def refStr : ExportRefusal → String
   | .crossOrgAgreementDomainMismatch => "CrossOrgAgreementDomainMismatch"
   | .crossOrgAgreementClassExceeded => "CrossOrgAgreementClassExceeded"
 
+def hexNib (n : Nat) : Char :=
+  if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+
+def toHexStr (s : String) : String :=
+  String.ofList <| s.toUTF8.toList.flatMap fun b =>
+    [hexNib (b.toNat / 16), hexNib (b.toNat % 16)]
+
 def baseStr : BaseDecision → String
   | .allow => "allow" | .ask => "ask" | .deny => "deny" | .modify => "modify"
 
@@ -56,6 +61,10 @@ def main : IO Unit := do
               if !pkSeen || (!hasFam && !famSeen && !att) then
                 let d := decideBoidClaim k prof false pkSeen hasFam famSeen att
                 IO.println s!"BOID,{vkStr k},{pStr},false,{pkSeen},{hasFam},{famSeen},{att},{dispStr d}"
+  -- P2.1b: explicit pkEmpty = true boundary witnesses
+  for k in [VerifierKind.human, .distinctModelFamily] do
+    let d := decideBoidClaim k .hardEnforced true false true false true
+    IO.println s!"BOID,{vkStr k},hard,true,false,true,false,true,{dispStr d}"
 
   -- P2.2: SYNC_PRAGMA (-1..=4 = 6 rows)
   for v in [-1, 0, 1, 2, 3, 4] do
@@ -237,6 +246,11 @@ def main : IO Unit := do
     let res := match resolveMtlsMode opt mapCfg with
       | some .off => "OFF" | some .warn => "WARN" | some .enforce => "ENFORCE" | none => "ERR"
     IO.println s!"MTLS_MODE,{hasRaw},{tok},{mapCfg},{res}"
+  -- Hex-encoded whitespace/0x0C/NBSP parity witnesses for Pillar 10 mTLS mode
+  for (tok, mapCfg) in [("\x0cenforce", false), ("\tenforce\r\n", false), ("\u00a0enforce", false), ("\x0coff", true)] do
+    let res := match resolveMtlsMode (some tok) mapCfg with
+      | some .off => "OFF" | some .warn => "WARN" | some .enforce => "ENFORCE" | none => "ERR"
+    IO.println s!"MTLS_HEX,{toHexStr tok},{mapCfg},{res}"
 
   -- P11: ENV_VER (8 rows) & ENV_V3_HDR (7 rows)
   for (tag, ob) in [("NONE", none), ("02", some 0x02), ("03", some 0x03), ("04", some 0x04), ("05", some 0x05), ("06", some 0x06), ("07", some 0x07), ("FF", some 0xFF)] do
@@ -281,7 +295,11 @@ def main : IO Unit := do
     IO.println s!"NONCE_LEAVE,{cur},{rem},{pr},{evalHasOtherInFlight cur true},{evalHasOtherInFlight cur false}"
   for (f, b, md, ms) in [(0,1,10,300),(1,2,10,300),(10,2,8,300),(100,2,63,300),(0,0,5,0),(5,1,2,10)] do
     IO.println s!"AUTH_BACKOFF,{f},{b},{md},{ms},{computeAuthBackoffSecs f b md ms}"
-  for (u, d, l) in [(-1,1,10),(0,-1,10),(0,1,-1),(5,5,10),(5,6,10),(0,0,0),(100,0,100)] do
+  for (u, d, l) in [
+    (-1,1,10),(0,-1,10),(0,1,-1),(5,5,10),(5,6,10),(0,0,0),(100,0,100),
+    (-9223372036854775808,1,10),(9223372036854775807,0,9223372036854775807),
+    (9223372036854775807,1,9223372036854775807)
+  ] do
     IO.println s!"QUOTA_ADM,{u},{d},{l},{evalQuotaAdmission u d l}"
 
   -- P14: GOV_COMBINE (10 rows) & ACTION_STEP (12 rows)
@@ -299,11 +317,13 @@ def main : IO Unit := do
         | .refuse => "REF" | .escalate => "ESC" | .warn => "WARN" | .cont => "CONT"
       IO.println s!"ACTION_STEP,{stTag},{svTag},{res}"
 
-  -- P15: EGRESS_POL (12 rows)
+  -- P15: EGRESS_POL (12 rows) & SCREEN_SIG (2 rows)
   for (mTag, m) in [("ALLOW", EgressPolicyMode.allow), ("DENY", .deny), ("LOOP", .loopbackOnly)] do
     for hp in bools do
       for lb in bools do
         IO.println s!"EGRESS_POL,{mTag},{hp},{lb},{evalEgressPolicy m hp lb}"
+  for red in bools do
+    IO.println s!"SCREEN_SIG,{red},{shouldDropWriteSigAfterScreen red}"
 
   -- P16: LINEAGE (10 rows) & D11_GATE (10 rows)
   for (em, req, fg, rv) in [
@@ -342,7 +362,9 @@ def main : IO Unit := do
     IO.println s!"EQUIV,{s},{su},{ep},{sq},{hd},{ec},{res}"
   for (ap, nw, nb, na) in [
     (false, 100, 0, 200), (true, 100, 100, 200), (true, 200, 100, 200),
-    (true, 99, 100, 200), (true, 201, 100, 200), (true, 150, 200, 100)
+    (true, 99, 100, 200), (true, 201, 100, 200), (true, 150, 200, 100),
+    (true, -9223372036854775808, -9223372036854775808, 9223372036854775807),
+    (true, 9223372036854775807, -9223372036854775808, 9223372036854775807)
   ] do
     IO.println s!"SUBKEY_WIN,{ap},{nw},{nb},{na},{evalSubkeyValidity ap nw nb na}"
   for su in bools do
@@ -353,3 +375,6 @@ def main : IO Unit := do
         IO.println s!"REANCHOR,{su},{sl},{sv},{res}"
   for tok in ["", "1", "true", "YES", " on ", "0", "false", "NO", " off ", "refuse", "REFUSE", "warn"] do
     IO.println s!"FLOOR_GRAM,{tok},{isTruthyEnvStr tok},{isFalsyEnvStr tok},{secretScreenRefuseStr tok},{plaintextPeersSafeStr tok}"
+  -- Hex-encoded whitespace/0x0C/NBSP parity witnesses for Pillar 17 floor grammar
+  for tok in ["\x0ctrue", "\x0cfalse", "\x0crefuse", "\ttrue\r\n", "\tfalse\r\n", "\u00a0true"] do
+    IO.println s!"FLOOR_HEX,{toHexStr tok},{isTruthyEnvStr tok},{isFalsyEnvStr tok},{secretScreenRefuseStr tok},{plaintextPeersSafeStr tok}"

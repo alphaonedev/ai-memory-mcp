@@ -530,13 +530,33 @@ async fn a2a_full_spectrum_db_bound_pqc_hybrid_sse_canary_and_card_jws_10881() {
     );
 }
 
+#[cfg(unix)]
+struct A2aChildGuard(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for A2aChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
+fn a2a_bin_command(bin: &str) -> std::process::Command {
+    std::process::Command::new(bin)
+}
+
 #[allow(clippy::too_many_lines)]
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10881() {
     use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
     use std::os::unix::fs::PermissionsExt as _;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let bin = env!("CARGO_BIN_EXE_ai-memory");
     let dir = scratch_dir("a2a-10881-live-e2e");
@@ -560,17 +580,17 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
         false,
     )
     .expect("ensure daemon ed25519 keypair");
-    let daemon_ed = daemon_ed_opt.expect("daemon ed25519 keypair");
-    let daemon_id = daemon_ed.agent_id.clone();
+    let daemon_ed_kp = daemon_ed_opt.expect("daemon ed25519 keypair");
+    let daemon_id = daemon_ed_kp.agent_id.clone();
     let daemon_pq =
         ai_memory::identity::mldsa87::MlDsa87Keypair::generate(&daemon_id).expect("d pq");
     ai_memory::identity::mldsa87::save(&daemon_pq, &key_dir).expect("save d pq");
 
     let sender_id = "ai:sender-10881";
-    let sender_ed = ai_memory::identity::keypair::generate(sender_id).expect("s ed");
+    let sender_ed_kp = ai_memory::identity::keypair::generate(sender_id).expect("s ed");
     let sender_pq =
         ai_memory::identity::mldsa87::MlDsa87Keypair::generate(sender_id).expect("s pq");
-    ai_memory::identity::keypair::save(&sender_ed, &key_dir).expect("save s ed");
+    ai_memory::identity::keypair::save(&sender_ed_kp, &key_dir).expect("save s ed");
     ai_memory::identity::mldsa87::save(&sender_pq, &key_dir).expect("save s pq");
 
     // Write minimal config.toml providing `api_key` (daemon refuses boot under
@@ -633,7 +653,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     {
         let conn = ai_memory::db::open(&db_path).expect("open db");
         ai_memory::db::register_agent(&conn, sender_id, "nhi", &[]).expect("register sender");
-        ai_memory::db::bind_agent_pubkey_with_keypair(&conn, sender_id, &sender_ed)
+        ai_memory::db::bind_agent_pubkey_with_keypair(&conn, sender_id, &sender_ed_kp)
             .expect("bind sender ed in db");
         let token_hash =
             ai_memory::handlers::identity_binding::api_key_sha256_hex(&sender_credential);
@@ -658,7 +678,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     let recovery_pub_b64 = URL_SAFE_NO_PAD.encode(recovery_kp.public.as_bytes());
     // Emit initial off-table witness anchor + lineage genesis (cold-boot
     // ceremony before engaging `asi-hard` open-time rollback-evidence check).
-    let _seed_boot = Command::new(bin)
+    let _seed_boot = a2a_bin_command(bin)
         .args([
             "--db",
             db_path.to_str().expect("db str"),
@@ -684,7 +704,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     drop(probe);
 
     // Spawn live `ai-memory serve` under `asi-hard` + `cnsa2` (MLKEM1024) + `hybrid-ed25519-mldsa87`.
-    let daemon = Command::new(bin)
+    let daemon = a2a_bin_command(bin)
         .args([
             "--db",
             db_path.to_str().expect("db str"),
@@ -715,17 +735,10 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
         .spawn()
         .expect("spawn ai-memory serve");
 
-    struct ChildGuard(std::process::Child);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let mut guard = ChildGuard(daemon);
+    let mut guard = A2aChildGuard(daemon);
 
     let base_url = format!("https://127.0.0.1:{port}");
-    let daemon_ed_b64 = URL_SAFE_NO_PAD.encode(daemon_ed.public.as_bytes());
+    let daemon_ed_b64 = URL_SAFE_NO_PAD.encode(daemon_ed_kp.public.as_bytes());
     let daemon_pq_pub_path =
         ai_memory::identity::mldsa87::agent_mldsa87_pub_path(&key_dir, &daemon_id);
 
@@ -742,7 +755,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
             }
             panic!("ai-memory serve exited early ({status}): {err_buf}");
         }
-        let out = Command::new(bin)
+        let out = a2a_bin_command(bin)
             .args([
                 "a2a",
                 "card",
@@ -799,7 +812,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
 
     // 1. REAL `ai-memory a2a send --sign` as non-daemon agent over `cnsa2` (MLKEM1024) +
     //    `hybrid-ed25519-mldsa87` under `asi-hard` MUST SUCCEED (exit 0, TASK_STATE_COMPLETED)!
-    let send_ok = Command::new(bin)
+    let send_ok = a2a_bin_command(bin)
         .args([
             "--agent-id",
             sender_id,
@@ -842,7 +855,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     );
 
     // 2. REAL `ai-memory a2a send` WITHOUT `--sign` MUST FAIL (403) under `asi-hard`!
-    let send_unsigned = Command::new(bin)
+    let send_unsigned = a2a_bin_command(bin)
         .args([
             "--agent-id",
             sender_id,
@@ -874,7 +887,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     );
 
     // 3. REAL `ai-memory a2a send --sign --suite ed25519` (downgrade attempt) MUST FAIL (403)!
-    let send_downgrade = Command::new(bin)
+    let send_downgrade = a2a_bin_command(bin)
         .args([
             "--agent-id",
             sender_id,
@@ -913,7 +926,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     // 4. REAL `ai-memory a2a watch --once --cursor-file` over `cnsa2` (MLKEM1024) mTLS
     //    replays the delivered event and writes a 0600 cursor file!
     let cursor_file = dir.path().join("sender.cursor");
-    let watch_ok = Command::new(bin)
+    let watch_ok = a2a_bin_command(bin)
         .args([
             "--agent-id",
             sender_id,
@@ -959,7 +972,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     assert_eq!(mode, 0o600, "cursor file must be 0600");
 
     // 5. Classical TLS client MUST be refused by `cnsa2` (MLKEM1024-only) daemon (zero silent downgrade)!
-    let classical_card = Command::new(bin)
+    let classical_card = a2a_bin_command(bin)
         .args([
             "a2a",
             "card",
@@ -984,7 +997,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     //    write #2 exceeds `max_writes` (`2 > 1`) and trips the breaker on
     //    `_inbox/<sender_id>`, and write #3 MUST fail closed with HTTP 429
     //    (`swarm circuit breaker tripped`).
-    let send_second = Command::new(bin)
+    let send_second = a2a_bin_command(bin)
         .args([
             "--agent-id",
             sender_id,
@@ -1020,7 +1033,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
         String::from_utf8_lossy(&send_second.stderr)
     );
 
-    let send_tripped = Command::new(bin)
+    let send_tripped = a2a_bin_command(bin)
         .args([
             "--agent-id",
             sender_id,
@@ -1101,7 +1114,7 @@ fn serve_refuses_configured_a2a_grpc_bind_when_feature_omitted_10881() {
     std::fs::write(&key, srv_key.serialize_pem()).expect("key");
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("0600");
 
-    let out = Command::new(bin)
+    let out = a2a_bin_command(bin)
         .args([
             "--db",
             db_path.to_str().expect("db"),

@@ -226,19 +226,35 @@ pub fn open_content_bound(
     agent_id: &str,
     binding: RecordBinding<'_>,
 ) -> anyhow::Result<String> {
-    if let Some(&version) = envelope_bytes.first()
-        && is_reserved_pqc_envelope_version(version)
-    {
-        return Err(anyhow::Error::new(ReservedEnvelopeVersionError { version }));
+    use ai_memory_core::trust_kernel::envelope_crypto::{
+        EnvelopeVersionDispatch, bound_open_admitted, classify_envelope_version,
+    };
+    let dispatch = classify_envelope_version(envelope_bytes.first().copied());
+    if !bound_open_admitted(dispatch) {
+        return match dispatch {
+            EnvelopeVersionDispatch::ReservedPqc => {
+                let version = envelope_bytes.first().copied().unwrap_or(0);
+                Err(anyhow::Error::new(ReservedEnvelopeVersionError { version }))
+            }
+            EnvelopeVersionDispatch::Erased | EnvelopeVersionDispatch::Unknown => {
+                open_content(envelope_bytes, agent_id)
+            }
+            _ => Err(anyhow::anyhow!("envelope version refused on bound read")),
+        };
     }
-    match envelope_bytes.first() {
-        Some(&ENVELOPE_V3_VERSION) => {
+    match dispatch {
+        EnvelopeVersionDispatch::PqcV3 => {
             envelope_v3::open_content_v3_from_disk(envelope_bytes, agent_id, binding.memory_id)
         }
-        Some(&SCOPE_ENVELOPE_VERSION) => {
+        EnvelopeVersionDispatch::ScopeBound => {
             scope::open_content_scoped(envelope_bytes, agent_id, binding)
         }
-        _ => open_content(envelope_bytes, agent_id),
+        EnvelopeVersionDispatch::LegacyAgent | EnvelopeVersionDispatch::PerRecord => {
+            open_content(envelope_bytes, agent_id)
+        }
+        EnvelopeVersionDispatch::Erased
+        | EnvelopeVersionDispatch::ReservedPqc
+        | EnvelopeVersionDispatch::Unknown => open_content(envelope_bytes, agent_id),
     }
 }
 

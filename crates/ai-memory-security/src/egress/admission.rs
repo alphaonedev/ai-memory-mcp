@@ -96,42 +96,50 @@ pub fn evaluate_inference_egress(
     let is_plaintext_http = crate::transit_encryption::url_is_plaintext_http(base_url);
     let is_loopback = target_is_loopback(base_url);
     match mode {
-        InferenceEgressMode::Allow => {
-            if evaluate_egress_policy(EgressPolicyMode::Allow, is_plaintext_http, is_loopback) {
+        InferenceEgressMode::Allow
+        | InferenceEgressMode::Deny
+        | InferenceEgressMode::LoopbackOnly => {
+            let policy_mode = match mode {
+                InferenceEgressMode::Allow => EgressPolicyMode::Allow,
+                InferenceEgressMode::Deny => EgressPolicyMode::Deny,
+                InferenceEgressMode::LoopbackOnly => EgressPolicyMode::LoopbackOnly,
+                InferenceEgressMode::InternalOnly => unreachable!(),
+            };
+            if evaluate_egress_policy(policy_mode, is_plaintext_http, is_loopback) {
                 EgressDecision::Allow
             } else {
-                refuse_offhost_plaintext_inference_egress(class, base_url)
-                    .unwrap_or(EgressDecision::Allow)
-            }
-        }
-        InferenceEgressMode::Deny => {
-            let _ = evaluate_egress_policy(EgressPolicyMode::Deny, is_plaintext_http, is_loopback);
-            EgressDecision::Refuse {
-                class,
-                target: base_url.to_string(),
-                reason: format!(
-                    "inference-plane egress refused: {ENV_INFERENCE_EGRESS}=deny (no memory \
-                     content may leave the host for {class})",
-                    class = class.as_str()
-                ),
-            }
-        }
-        InferenceEgressMode::LoopbackOnly => {
-            if evaluate_egress_policy(
-                EgressPolicyMode::LoopbackOnly,
-                is_plaintext_http,
-                is_loopback,
-            ) {
-                EgressDecision::Allow
-            } else {
-                EgressDecision::Refuse {
-                    class,
-                    target: base_url.to_string(),
-                    reason: format!(
-                        "inference-plane egress refused: {ENV_INFERENCE_EGRESS}=loopback-only \
-                         but target is not loopback ({class})",
-                        class = class.as_str()
-                    ),
+                match mode {
+                    InferenceEgressMode::Allow => refuse_offhost_plaintext_inference_egress(
+                        class, base_url,
+                    )
+                    .unwrap_or_else(|| EgressDecision::Refuse {
+                        class,
+                        target: base_url.to_string(),
+                        reason: format!(
+                            "inference-plane egress refused: off-host plaintext HTTP is \
+                                     forbidden ({class})",
+                            class = class.as_str()
+                        ),
+                    }),
+                    InferenceEgressMode::Deny => EgressDecision::Refuse {
+                        class,
+                        target: base_url.to_string(),
+                        reason: format!(
+                            "inference-plane egress refused: {ENV_INFERENCE_EGRESS}=deny (no memory \
+                             content may leave the host for {class})",
+                            class = class.as_str()
+                        ),
+                    },
+                    InferenceEgressMode::LoopbackOnly => EgressDecision::Refuse {
+                        class,
+                        target: base_url.to_string(),
+                        reason: format!(
+                            "inference-plane egress refused: {ENV_INFERENCE_EGRESS}=loopback-only \
+                             but target is not loopback ({class})",
+                            class = class.as_str()
+                        ),
+                    },
+                    InferenceEgressMode::InternalOnly => unreachable!(),
                 }
             }
         }
