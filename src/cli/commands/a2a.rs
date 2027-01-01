@@ -203,7 +203,13 @@ pub struct A2aCardArgs {
     #[arg(long = "api-key-file", value_name = "PATH")]
     pub api_key_file: Option<PathBuf>,
     /// Optional base64-encoded 32-byte Ed25519 verifying key to verify the card `EdDSA` JWS.
-    #[arg(long = "pubkey-b64", value_name = "B64", conflicts_with = "extended")]
+    // #3511: URL-safe base64 can begin with `-`, which clap would parse as a flag.
+    #[arg(
+        long = "pubkey-b64",
+        value_name = "B64",
+        conflicts_with = "extended",
+        allow_hyphen_values = true
+    )]
     pub pubkey_b64: Option<String>,
     /// Optional path to a 2,592-byte raw or base64-encoded FIPS 204 ML-DSA-87 public key
     /// to verify the card `ML-DSA-87` JWS (`#10881`).
@@ -1315,5 +1321,21 @@ mod tests {
         .expect("inbox unread");
         let val3: Value = serde_json::from_slice(&stdout3).expect("json");
         assert!(val3["events"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn card_pubkey_b64_accepts_leading_hyphen_base64url_10881() {
+        use clap::Parser as _;
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            args: A2aCardArgs,
+        }
+
+        let leading_hyphen = "-fAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let parsed = Wrapper::try_parse_from(["card", "--pubkey-b64", leading_hyphen])
+            .expect("base64url pubkey starting with '-' must parse (#3511)");
+        assert_eq!(parsed.args.pubkey_b64.as_deref(), Some(leading_hyphen));
     }
 }
