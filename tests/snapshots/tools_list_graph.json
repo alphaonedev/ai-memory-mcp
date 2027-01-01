@@ -553,7 +553,7 @@
       "name": "memory_get_taxonomy"
     },
     {
-      "description": "Register an entity (canonical",
+      "description": "Register an entity",
       "inputSchema": {
         "properties": {
           "agent_id": {

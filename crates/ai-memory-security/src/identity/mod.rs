@@ -512,6 +512,29 @@ pub fn resolve_agent_id(explicit: Option<&str>, mcp_client: Option<&str>) -> Res
     Ok(id)
 }
 
+/// Local host default daemon principal ids (`host:<hostname>` + `"daemon"`),
+/// resolved purely from the local hostname without reading `AI_MEMORY_AGENT_ID`.
+///
+/// Used by unpinned local audit verification (`QUAL-B2`) so a verifier run
+/// under a custom `AI_MEMORY_AGENT_ID` still recognises rows signed by the
+/// local host's default daemon key anchored in the out-of-database key
+/// directory.
+#[must_use]
+pub fn local_host_daemon_ids() -> Vec<String> {
+    let mut ids = Vec::with_capacity(2);
+    if let Some(host) = hostname_opt() {
+        let host_s = sanitize_component(&host);
+        if !host_s.is_empty() {
+            let id = format!("host:{host_s}");
+            if validate::validate_agent_id(&id).is_ok() {
+                ids.push(id);
+            }
+        }
+    }
+    ids.push(keypair::DAEMON_KEYPAIR_LABEL.to_string());
+    ids
+}
+
 /// v0.7.0 #1468/#1469 — resolve the visibility *caller* for MCP read
 /// paths (`memory_session_start` / `memory_list` / `memory_search` /
 /// `memory_recall`).
@@ -1899,5 +1922,22 @@ mod tests {
             resolve_governance_subject(Some("ai:alice"), None, "probe").expect("valid wire id"),
             "ai:alice"
         );
+    }
+
+    #[test]
+    fn local_host_daemon_ids_includes_daemon_and_valid_host_id() {
+        let ids = local_host_daemon_ids();
+        assert!(
+            ids.iter()
+                .any(|id| id == crate::identity::keypair::DAEMON_KEYPAIR_LABEL),
+            "must include daemon label: {ids:?}"
+        );
+        for id in &ids {
+            assert!(!id.is_empty());
+            if id != crate::identity::keypair::DAEMON_KEYPAIR_LABEL {
+                assert!(id.starts_with("host:"), "unexpected host id: {id:?}");
+                validate::validate_agent_id(id).expect("host id must be valid");
+            }
+        }
     }
 }

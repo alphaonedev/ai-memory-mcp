@@ -770,6 +770,50 @@ pub(super) fn sign_cutovers_at(
             }
         }
     }
+    // QUAL-B1 security fix: when first-arming a never-armed legacy v1 store
+    // (`__store__.format_version == 1` and zero signed cutovers yet), upgrade
+    // `__store__` to FORMAT_VERSION (2) with a recomputed `attestation_digest`
+    // and backfill missing unsigned cutovers for all v2 tables atomically so
+    // the store never lands in a mixed `__store__=v1` + `cutover=v2` state.
+    let store_row_meta: Option<(i64, i64, String)> = conn
+        .query_row(
+            "SELECT id, format_version, attested_at FROM row_attestations \
+             WHERE table_name = ?1 LIMIT 1",
+            [STORE_ROW_TABLE],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let any_signed_cutover = conn
+        .query_row(SIGNED_CUTOVER_SQL, [], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if let Some((store_row_id, FORMAT_VERSION_V1, store_attested_at)) = store_row_meta
+        && !any_signed_cutover
+    {
+        let mut upgraded = blank(STORE_ROW_TABLE, Op::Store, &store, "");
+        upgraded.id = store_row_id;
+        upgraded.attested_at = store_attested_at;
+        upgraded.attestation_digest = attestation_digest(&upgraded);
+        conn.execute(
+            "UPDATE row_attestations SET format_version = ?1, attestation_digest = ?2 WHERE id = ?3",
+            params![upgraded.format_version, upgraded.attestation_digest, store_row_id],
+        )?;
+        for spec in TABLES {
+            let has_cutover = conn
+                .query_row(
+                    "SELECT 1 FROM row_attestations WHERE table_name = ?1 AND op = 'cutover' LIMIT 1",
+                    [spec.table],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !has_cutover {
+                let mut missing = blank(spec.table, Op::Cutover, &store, &spec.covered());
+                missing.attestation_digest = attestation_digest(&missing);
+                insert_row(conn, &missing)?;
+            }
+        }
+    }
     for spec in TABLES {
         let unsigned: Option<i64> = conn
             .query_row(TABLE_UNSIGNED_CUTOVER_SQL, [spec.table], |r| r.get(0))
@@ -862,6 +906,21 @@ pub fn install(conn: &Connection) -> Result<ArmState> {
 thread_local! {
     pub(super) static TEST_INJECT_RECONCILE_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static TEST_INJECT_DISARM_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn sign_cutovers_for_test(
+    conn: &Connection,
+    agent_id: &str,
+    signing: &ed25519_dalek::SigningKey,
+    sealed: &SealState,
+) -> Result<()> {
+    let who = Signer {
+        agent_id: agent_id.to_string(),
+        key_id: key_id_of(&signing.verifying_key()),
+        signing: signing.clone(),
+    };
+    sign_cutovers(conn, &who, sealed)
 }
 
 #[cfg(test)]

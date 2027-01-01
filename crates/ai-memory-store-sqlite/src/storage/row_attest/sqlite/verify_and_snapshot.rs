@@ -14,8 +14,9 @@ use super::{
 use crate::storage::row_attest::anchor::{AnchorLoad, TrustAnchor};
 use crate::storage::row_attest::seal::{self, SealRecord, SealState};
 use crate::storage::row_attest::{
-    Attestation, CanonicalRow, Cell, LiveRow, Op, Outcome, Report, STORE_ROW_TABLE, TABLES,
-    TableSpec, ZERO_DIGEST, encode_key, memory_id_of_key, row_digest, v1_row_digest_from_v2_cells,
+    Attestation, CanonicalRow, Cell, FORMAT_VERSION, FORMAT_VERSION_V1, LiveRow, Op, Outcome,
+    Report, STORE_ROW_TABLE, TABLES, TABLES_V1, TableSpec, ZERO_DIGEST, encode_key,
+    memory_id_of_key, row_digest, v1_row_digest_from_v2_cells,
 };
 
 /// #10112 (R-10) — advance the anchored seal strictly under `anchor_dir` after
@@ -500,17 +501,49 @@ pub(in crate::storage::row_attest) fn check_snapshot_with(
     // on a never-armed one (a row that does not decode is an error there
     // too, never a pass). One read snapshot covers every query.
     crate::governance::policy_version::with_read_snapshot(conn, |conn| {
-        let stores: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM row_attestations WHERE table_name = ?1",
+        let (stores, store_fmt): (i64, Option<i64>) = conn.query_row(
+            "SELECT COUNT(*), MIN(format_version) FROM row_attestations WHERE table_name = ?1",
             [STORE_ROW_TABLE],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if stores != 1 {
             return Err(refuse(&format!(
                 "it holds {stores} store-identity rows, not one"
             )));
         }
-        for spec in TABLES {
+        // QUAL-B1 (#10830): legacy FORMAT_VERSION_V1 stores (v1.0.x -> v1.1.0
+        // in-place upgrades) carry cutover watermarks for the 14 TABLES_V1
+        // tables only, matching `register()` and `stream::run()`. V2 stores
+        // require all 24 TABLES cutovers; any unknown format_version fails
+        // closed immediately.
+        let required_tables = match store_fmt {
+            Some(FORMAT_VERSION_V1) => {
+                // QUAL-B1 security fix: `__store__` is unsigned, so an attacker
+                // must not downgrade a v2 store by flipping `__store__.format_version`
+                // to 1 and deleting v2-only tables' attestations. A genuine legacy
+                // v1 store never has non-v1 cutover watermarks (zero attestation
+                // decodes — preserves #10116 J2).
+                let has_non_v1_cutover: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM row_attestations \
+                     WHERE op = ?1 AND format_version <> ?2)",
+                    params![Op::Cutover.as_str(), FORMAT_VERSION_V1],
+                    |r| r.get(0),
+                )?;
+                if has_non_v1_cutover {
+                    return Err(refuse(
+                        "its store-identity row claims format_version 1 but a cutover watermark is not format_version 1",
+                    ));
+                }
+                TABLES_V1
+            }
+            Some(FORMAT_VERSION) => TABLES,
+            other => {
+                return Err(refuse(&format!(
+                    "its store-identity row has unsupported format_version {other:?}"
+                )));
+            }
+        };
+        for spec in required_tables {
             let cut: bool = conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM row_attestations \
                  WHERE table_name = ?1 AND op = ?2)",

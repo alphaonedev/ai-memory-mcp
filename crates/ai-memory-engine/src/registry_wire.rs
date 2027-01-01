@@ -454,11 +454,16 @@ pub const COMPACT_DESCRIPTION_EXTEND_MAX: usize = 80;
 
 /// Last tokens that mean the compact cut landed mid-phrase.
 /// `#3378` named `'Report per-agent +'` / `'Skill body +'`; the rest
-/// are the same class (`"Recall memories relevant to a"`).
+/// are the same class (`"Recall memories relevant to a"`), plus `"vs"`
+/// (`QUAL-B3`: `"Check action vs"`).
 const COMPACT_DANGLING_LAST_TOKENS: &[&str] = &[
     "+", "-", "/", "to", "for", "of", "with", "from", "a", "an", "the", "and", "or", "per", "by",
-    "in", "on", "at", "as", "into", "onto", "between", "over", "under", "via",
+    "in", "on", "at", "as", "into", "onto", "between", "over", "under", "via", "vs",
 ];
+
+/// Minimum trimmed prefix length before an unclosed `(` required to strip the
+/// trailing parenthetical instead of extending the compact label (`QUAL-B3`).
+const COMPACT_MIN_UNCLOSED_PAREN_PREFIX: usize = 10;
 
 /// Compact `tools/list` label for the always-on bootstrap (#3378 unit 3
 /// ruling). One pointer on the wire, zero per-tool suffix cost. This
@@ -505,12 +510,33 @@ pub fn compact_description(s: &str) -> String {
     finish_compact(compact_description_inner(s))
 }
 
-/// Strip trailing `,` / `:` (and surrounding whitespace) from a compact
-/// label. A word-walk can stop on a token that still carries list
-/// punctuation (`memory_forget` shipped `"… a pattern,"` after unit 1).
-fn finish_compact(s: String) -> String {
+/// Strip any trailing unclosed `(` clause plus trailing `,` / `:` (and
+/// surrounding whitespace) from a compact label. A word-walk can stop on a
+/// token that still carries list punctuation (`memory_forget` shipped
+/// `"… a pattern,"` after unit 1) or mid-parenthetical (`QUAL-B3`: e.g.
+/// `"Register an entity (canonical"` -> `"Register an entity"`).
+fn finish_compact(mut s: String) -> String {
+    while has_unclosed_paren(&s)
+        && let Some(idx) = s.rfind('(')
+    {
+        s.truncate(idx);
+    }
     s.trim_end_matches(|c: char| matches!(c, ',' | ':') || c.is_whitespace())
         .to_string()
+}
+
+fn has_unclosed_paren(s: &str) -> bool {
+    s.bytes().filter(|&b| b == b'(').count() > s.bytes().filter(|&b| b == b')').count()
+}
+
+fn strip_unclosed_paren_prefix(s: &str) -> &str {
+    let mut cur = s;
+    while has_unclosed_paren(cur)
+        && let Some(idx) = cur.rfind('(')
+    {
+        cur = &cur[..idx];
+    }
+    cur.trim_end()
 }
 
 fn compact_description_inner(s: &str) -> String {
@@ -600,6 +626,16 @@ fn compact_last_token(s: &str) -> &str {
 }
 
 pub fn compact_ends_dangling(s: &str) -> bool {
+    if has_unclosed_paren(s) {
+        let prefix = strip_unclosed_paren_prefix(s);
+        if prefix.len() < COMPACT_MIN_UNCLOSED_PAREN_PREFIX {
+            return true;
+        }
+        let tok = compact_last_token(prefix);
+        return COMPACT_DANGLING_LAST_TOKENS
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(tok));
+    }
     let tok = compact_last_token(s);
     COMPACT_DANGLING_LAST_TOKENS
         .iter()
@@ -924,5 +960,88 @@ pub fn overlay_tool_payloads(
             })
             .collect();
         obj.insert("tool_payloads".to_string(), Value::Array(payloads));
+    }
+}
+
+#[cfg(test)]
+mod qual_b3_compact_description_tests {
+    use super::*;
+    use crate::profile::Profile;
+
+    #[test]
+    fn every_registered_tool_compact_description_is_clean_and_balanced_qual_b3() {
+        let defs = tool_definitions_for_profile(&Profile::full());
+        let tools = defs
+            .get("tools")
+            .and_then(Value::as_array)
+            .expect("tools array");
+        assert!(!tools.is_empty(), "tool catalog must not be empty");
+
+        let mut violations: Vec<String> = Vec::new();
+        for tool in tools {
+            let name = tool
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("<unnamed>");
+            let desc = tool
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if desc.is_empty() || desc.len() < COMPACT_MIN_UNCLOSED_PAREN_PREFIX {
+                violations.push(format!("{name}: too short ({:?})", desc));
+            }
+            if desc.len() > COMPACT_DESCRIPTION_EXTEND_MAX {
+                violations.push(format!(
+                    "{name}: exceeds extend cap {} ({} bytes: {:?})",
+                    COMPACT_DESCRIPTION_EXTEND_MAX,
+                    desc.len(),
+                    desc
+                ));
+            }
+            let opens = desc.bytes().filter(|&b| b == b'(').count();
+            let closes = desc.bytes().filter(|&b| b == b')').count();
+            if opens != closes {
+                violations.push(format!("{name}: unbalanced parentheses ({:?})", desc));
+            }
+            if desc.ends_with(',')
+                || desc.ends_with(':')
+                || desc.ends_with("...")
+                || desc.ends_with('\u{2026}')
+            {
+                violations.push(format!(
+                    "{name}: trailing punctuation/ellipsis ({:?})",
+                    desc
+                ));
+            }
+            if compact_ends_dangling(desc) {
+                violations.push(format!("{name}: ends dangling ({:?})", desc));
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "QUAL-B3 compact description violations:\n{}",
+            violations.join("\n")
+        );
+
+        let desc_of = |target: &str| -> String {
+            tools
+                .iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(target))
+                .and_then(|t| t.get("description").and_then(Value::as_str))
+                .unwrap_or_else(|| panic!("missing tool {target}"))
+                .to_string()
+        };
+
+        assert_eq!(
+            desc_of("memory_check_agent_action"),
+            "Check action vs governance_rules (#691)"
+        );
+        assert_eq!(desc_of("memory_entity_register"), "Register an entity");
+        assert_eq!(desc_of("memory_promote"), "Promote a memory to long");
+        assert_eq!(desc_of("memory_archive_stats"), "Show archive statistics");
+        assert_eq!(
+            desc_of("memory_skill_retire"),
+            "Retire (hide + block re-register) or unretire a skill lineage"
+        );
     }
 }

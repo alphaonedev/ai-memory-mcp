@@ -551,7 +551,7 @@
       "name": "memory_delete"
     },
     {
-      "description": "Promote a memory to long (or",
+      "description": "Promote a memory to long",
       "inputSchema": {
         "properties": {
           "agent_id": {

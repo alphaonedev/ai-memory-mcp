@@ -625,7 +625,7 @@
       "name": "memory_check_duplicate"
     },
     {
-      "description": "Register an entity (canonical",
+      "description": "Register an entity",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -918,7 +918,7 @@
       "name": "memory_delete"
     },
     {
-      "description": "Promote a memory to long (or",
+      "description": "Promote a memory to long",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -2790,7 +2790,7 @@
       "name": "memory_archive_purge"
     },
     {
-      "description": "Show archive statistics (total",
+      "description": "Show archive statistics",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -3280,7 +3280,7 @@
       "name": "memory_quota_status"
     },
     {
-      "description": "Check action vs",
+      "description": "Check action vs governance_rules (#691)",
       "inputSchema": {
         "properties": {
           "agent_id": {
@@ -3535,7 +3535,7 @@
       "name": "memory_skill_promote_from_reflection"
     },
     {
-      "description": "Retire (hide + block",
+      "description": "Retire (hide + block re-register) or unretire a skill lineage",
       "inputSchema": {
         "properties": {
           "agent_id": {

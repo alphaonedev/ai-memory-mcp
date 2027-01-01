@@ -559,3 +559,298 @@ fn seal_advance_writes_only_when_a_mark_moves_j3_10116() {
         }
     }
 }
+
+/// Build a legacy `FORMAT_VERSION_V1` SQLite snapshot database containing
+/// `__store__` (format_version = 1) and signed cutover watermarks for the 14
+/// `TABLES_V1` tables only (zero cutovers for the 10 v2-only tables such as
+/// `memory_links`, matching a `v1.0.x -> v1.1.0` in-place upgraded DB).
+fn legacy_v1_snapshot_db(
+    dir: &std::path::Path,
+    name: &str,
+) -> (rusqlite::Connection, ed25519_dalek::SigningKey, SealRecord) {
+    const V1_TS: &str = "2026-06-01T00:00:00.000000Z";
+    let signing = ed25519_dalek::SigningKey::from_bytes(&[91u8; 32]);
+    let kid = key_id_of(&signing.verifying_key());
+    let conn = side_table_db(dir, name);
+    base_tables(&conn);
+    let store_id = "legacy-v1-store-qual-b1";
+    let mut rec = SealRecord::default();
+    let mut next_id = 1_i64;
+
+    let mut store_row = Attestation {
+        id: next_id,
+        table: STORE_ROW_TABLE.to_string(),
+        row_key: Vec::new(),
+        seq: 0,
+        op: Op::Store.as_str().to_string(),
+        row_digest: None,
+        prior_digest: ZERO_DIGEST.to_vec(),
+        agent_id: String::new(),
+        key_id: String::new(),
+        attested_at: V1_TS.to_string(),
+        format_version: FORMAT_VERSION_V1,
+        covered_columns: String::new(),
+        store_id: store_id.to_string(),
+        table_seq: 0,
+        table_acc: ZERO_DIGEST.to_vec(),
+        signature: None,
+        attestation_digest: Vec::new(),
+    };
+    store_row.attestation_digest = attestation_digest(&store_row);
+    next_id += 1;
+    insert_att(&conn, &store_row);
+    rec.add(&store_row);
+
+    for v1_spec in TABLES_V1 {
+        let mut cut = Attestation {
+            id: next_id,
+            table: v1_spec.table.to_string(),
+            row_key: Vec::new(),
+            seq: 0,
+            op: Op::Cutover.as_str().to_string(),
+            row_digest: None,
+            prior_digest: ZERO_DIGEST.to_vec(),
+            agent_id: AGENT.to_string(),
+            key_id: kid.clone(),
+            attested_at: V1_TS.to_string(),
+            format_version: FORMAT_VERSION_V1,
+            covered_columns: v1_spec.covered(),
+            store_id: store_id.to_string(),
+            table_seq: 0,
+            table_acc: ZERO_DIGEST.to_vec(),
+            signature: None,
+            attestation_digest: Vec::new(),
+        };
+        sign(&mut cut, &signing);
+        next_id += 1;
+        insert_att(&conn, &cut);
+        rec.add(&cut);
+    }
+    (conn, signing, rec)
+}
+
+/// QUAL-B1 (#10830): `check_snapshot_with` must accept legacy
+/// `FORMAT_VERSION_V1` stores (14 `TABLES_V1` cutovers, both signed/verified
+/// and never-armed) while still refusing fail-closed when:
+/// - a `FORMAT_VERSION_V1` store is missing any of the 14 `TABLES_V1` cutovers,
+/// - a `FORMAT_VERSION = 2` store is missing a v2-only cutover (`memory_links`),
+/// - `__store__` carries an unsupported `format_version`.
+#[test]
+fn check_snapshot_accepts_legacy_v1_and_enforces_v1_v2_cutovers_qual_b1() {
+    let dir = anchor_dir();
+    let target = dir.path().join("target-qual-b1.db");
+
+    // 1. Legacy v1 signed store (14 TABLES_V1 cutovers, no memory_links cutover) -> Verified.
+    let (v1_signed, signing, expected_seal) = legacy_v1_snapshot_db(dir.path(), "v1_signed.db");
+    let v1_anchor = anchored(&[(AGENT, signing.verifying_key(), None, None)]);
+    let verdict = sq::check_snapshot_with(&v1_signed, &target, &v1_anchor)
+        .expect("legacy v1 signed store must pass check_snapshot_with");
+    assert_eq!(verdict, SnapshotVerdict::Verified(expected_seal));
+
+    // 2. Legacy v1 never-armed store (unsigned 14 TABLES_V1 cutovers) -> NeverArmed.
+    let (v1_unsigned, _, _) = legacy_v1_snapshot_db(dir.path(), "v1_unsigned.db");
+    v1_unsigned
+        .execute_batch("UPDATE row_attestations SET signature = NULL")
+        .expect("strip signatures for never-armed v1 fixture");
+    assert_eq!(
+        sq::check_snapshot_with(&v1_unsigned, &target, &unanchored_10116())
+            .expect("legacy v1 never-armed store must pass check_snapshot_with"),
+        SnapshotVerdict::NeverArmed
+    );
+
+    // 3. Legacy v1 store missing 1 of the 14 TABLES_V1 cutovers -> refused fail-closed.
+    let (v1_missing, signing2, _) = legacy_v1_snapshot_db(dir.path(), "v1_missing.db");
+    let v1_anchor2 = anchored(&[(AGENT, signing2.verifying_key(), None, None)]);
+    v1_missing
+        .execute(
+            "DELETE FROM row_attestations WHERE table_name = 'leases' AND op = 'cutover'",
+            [],
+        )
+        .expect("drop leases cutover");
+    let err = sq::check_snapshot_with(&v1_missing, &target, &v1_anchor2)
+        .expect_err("v1 store missing leases cutover must be refused");
+    assert_eq!(err.to_string(), refused("leases has no cutover watermark"));
+
+    // 4. V2 store missing a v2-only cutover (`memory_links`) -> refused fail-closed.
+    let (v2_missing, f) = snapshot_db(dir.path(), "v2_missing_links.db", 1);
+    v2_missing
+        .execute(
+            "DELETE FROM row_attestations WHERE table_name = 'memory_links' AND op = 'cutover'",
+            [],
+        )
+        .expect("drop memory_links cutover");
+    let err = sq::check_snapshot_with(&v2_missing, &target, &f.anchor_for_snapshot())
+        .expect_err("v2 store missing memory_links cutover must be refused");
+    assert_eq!(
+        err.to_string(),
+        refused("memory_links has no cutover watermark")
+    );
+
+    // 5. Unsupported `__store__.format_version` -> refused fail-closed.
+    let (bad_fmt, f_bad) = snapshot_db(dir.path(), "bad_fmt.db", 1);
+    bad_fmt
+        .execute(
+            "UPDATE row_attestations SET format_version = 99 WHERE table_name = ?1",
+            [STORE_ROW_TABLE],
+        )
+        .expect("corrupt format_version");
+    let err = sq::check_snapshot_with(&bad_fmt, &target, &f_bad.anchor_for_snapshot())
+        .expect_err("unsupported format_version must be refused");
+    assert_eq!(
+        err.to_string(),
+        refused("its store-identity row has unsupported format_version Some(99)")
+    );
+}
+
+/// QUAL-B1 security regression: an attacker with DB write access must NOT be
+/// able to downgrade a signed v2 store by flipping `__store__.format_version`
+/// from 2 to 1 (with or without recomputing `__store__.attestation_digest`)
+/// and deleting v2-only tables' attestations (`memory_links`, etc.). Both
+/// `check_snapshot_with` AND `verify_sqlite_with` MUST refuse fail-closed,
+/// sealed v2-only tables must surface `DEFECT_SEAL_HEAD_ROLLED_BACK`, and
+/// first-arming a never-armed legacy v1 DB via `sign_cutovers` must upgrade
+/// `__store__` to v2 + sign all 24 tables cleanly.
+#[test]
+fn downgraded_v2_store_with_deleted_v2_cutovers_refused_fail_closed_qual_b1() {
+    let dir = anchor_dir();
+    let target = dir.path().join("target-downgrade-qual-b1.db");
+
+    // (a) Raw downgrade: flip __store__.format_version=1 + delete memory_links rows.
+    let (raw_down, f) = snapshot_db(dir.path(), "v2_downgrade_raw.db", 1);
+    raw_down
+        .execute(
+            "UPDATE row_attestations SET format_version = 1 WHERE table_name = ?1",
+            [STORE_ROW_TABLE],
+        )
+        .expect("downgrade __store__");
+    raw_down
+        .execute(
+            "DELETE FROM row_attestations WHERE table_name = 'memory_links'",
+            [],
+        )
+        .expect("delete memory_links attestations");
+    let err = sq::check_snapshot_with(&raw_down, &target, &f.anchor_for_snapshot())
+        .expect_err("raw v2->v1 downgrade must be refused by check_snapshot_with");
+    assert_eq!(
+        err.to_string(),
+        refused(
+            "its store-identity row claims format_version 1 but a cutover watermark is not format_version 1"
+        )
+    );
+    let rep_raw = sq::verify_sqlite_with(&raw_down, &f.anchor_for_snapshot()).expect("verify raw");
+    assert!(
+        matches!(rep_raw.outcome(), Outcome::Defective { .. }),
+        "verify_sqlite_with must refuse raw v2->v1 downgrade: {:?}",
+        rep_raw.outcome()
+    );
+    assert!(
+        rep_raw
+            .store_defects
+            .iter()
+            .any(|d| d.contains("store-identity row attestation_digest mismatch")),
+        "expected __store__ digest mismatch defect: {:?}",
+        rep_raw.store_defects
+    );
+
+    // (b) Recomputed-digest downgrade: attacker also recomputes __store__.attestation_digest
+    //     for format_version=1 and deletes memory_links rows.
+    let (recomp_down, f2) = snapshot_db(dir.path(), "v2_downgrade_recomp.db", 1);
+    let mut forged_store = f2.atts[0].clone();
+    forged_store.format_version = FORMAT_VERSION_V1;
+    forged_store.attestation_digest = attestation_digest(&forged_store);
+    recomp_down
+        .execute(
+            "UPDATE row_attestations SET format_version = ?1, attestation_digest = ?2 \
+             WHERE table_name = ?3",
+            rusqlite::params![
+                forged_store.format_version,
+                forged_store.attestation_digest,
+                STORE_ROW_TABLE,
+            ],
+        )
+        .expect("forged __store__");
+    recomp_down
+        .execute(
+            "DELETE FROM row_attestations WHERE table_name = 'memory_links'",
+            [],
+        )
+        .expect("delete memory_links attestations");
+    let err2 = sq::check_snapshot_with(&recomp_down, &target, &f2.anchor_for_snapshot())
+        .expect_err("recomputed-digest v2->v1 downgrade must still be refused");
+    assert_eq!(
+        err2.to_string(),
+        refused(
+            "its store-identity row claims format_version 1 but a cutover watermark is not format_version 1"
+        )
+    );
+    let rep_recomp =
+        sq::verify_sqlite_with(&recomp_down, &f2.anchor_for_snapshot()).expect("verify recomp");
+    assert!(
+        matches!(rep_recomp.outcome(), Outcome::Defective { .. }),
+        "verify_sqlite_with must refuse recomputed-digest v2->v1 downgrade: {:?}",
+        rep_recomp.outcome()
+    );
+    assert!(
+        rep_recomp
+            .defects
+            .iter()
+            .any(|d| d.contains("format or covered columns differ")),
+        "expected v2 cutover under v1 __store__ defect: {:?}",
+        rep_recomp.defects
+    );
+
+    // (c) Sealed v2-only table deleted under a downgraded v1 store must NOT skip
+    //     DEFECT_SEAL_HEAD_ROLLED_BACK even when all other cutovers are v1.
+    let (v1_sealed, signing, _) = legacy_v1_snapshot_db(dir.path(), "v1_sealed_v2_deleted.db");
+    let v1_anchor = anchor::AnchorLoad::Anchored(anchor::TrustAnchor::for_test(
+        dir.path().to_str().expect("utf8 temp anchor dir"),
+        &[(AGENT, signing.verifying_key(), None, None)],
+    ));
+    let seal_path = seal::path_for(&v1_anchor, seal::db_of(&v1_sealed).as_deref())
+        .expect("seal path for v1_sealed");
+    let forged_seal = marks(100, &[("memory_links", 3)]);
+    seal::replace(&seal_path, &forged_seal).expect("write seal with memory_links head");
+    let rep_sealed = sq::verify_sqlite_with(&v1_sealed, &v1_anchor).expect("verify sealed");
+    assert!(
+        rep_sealed
+            .defects
+            .iter()
+            .any(|d| d.contains("memory_links: no cutover watermark"))
+            && rep_sealed
+                .defects
+                .iter()
+                .any(|d| d.contains("memory_links:") && d.contains("sealed 3")),
+        "sealed v2-only table deletion must surface cutover + seal rollback defects: {:?}",
+        rep_sealed.defects
+    );
+
+    // (d) First-arming a never-armed legacy v1 DB via `sign_cutovers` upgrades
+    //     __store__ to FORMAT_VERSION=2 and signs all 24 tables cleanly.
+    let (never_armed, signing_na, _) = legacy_v1_snapshot_db(dir.path(), "v1_first_arm.db");
+    never_armed
+        .execute_batch("UPDATE row_attestations SET signature = NULL, agent_id = '', key_id = ''")
+        .expect("make pristine unsigned v1");
+    sq::sign_cutovers_for_test(
+        &never_armed,
+        AGENT,
+        &signing_na,
+        &seal::SealState::NotSealed,
+    )
+    .expect("first-arm never-armed v1 DB");
+    let store_fmt_after: i64 = never_armed
+        .query_row(
+            "SELECT format_version FROM row_attestations WHERE table_name = ?1",
+            [STORE_ROW_TABLE],
+            |r| r.get(0),
+        )
+        .expect("read upgraded __store__.format_version");
+    assert_eq!(store_fmt_after, FORMAT_VERSION);
+    let na_anchor = anchored(&[(AGENT, signing_na.verifying_key(), None, None)]);
+    assert!(matches!(
+        sq::check_snapshot_with(&never_armed, &target, &na_anchor)
+            .expect("first-armed upgraded DB must pass check_snapshot_with"),
+        SnapshotVerdict::Verified(_)
+    ));
+    let na_rep = sq::verify_sqlite_with(&never_armed, &na_anchor).expect("verify first-armed");
+    assert_eq!(na_rep.outcome(), Outcome::Clean, "{:?}", na_rep.defects);
+}
