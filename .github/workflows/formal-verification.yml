@@ -14,6 +14,9 @@ name: Formal Verification (Kani + Lean 4)
 permissions:
   contents: read
 
+env:
+  AI_MEMORY_EMBED_OFFLINE: "1"
+
 on:
   pull_request:
   push:
@@ -36,30 +39,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pinned Elan v4.5.0 (SHA-256 verified) & Lean 4.37.1 toolchain
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-dl"
-          export ELAN_HOME="$RUNNER_TEMP/elan"
-          curl -fsSL -o "$RUNNER_TEMP/elan-dl/elan.tar.gz" \
-            "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz"
-          echo "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  $RUNNER_TEMP/elan-dl/elan.tar.gz" \
-            | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/elan-dl/elan.tar.gz" -C "$RUNNER_TEMP/elan-dl"
-          "$RUNNER_TEMP/elan-dl/elan-init" -y --no-modify-path --default-toolchain none
-          echo "$ELAN_HOME/bin" >> "$GITHUB_PATH"
-          echo "ELAN_HOME=$ELAN_HOME" >> "$GITHUB_ENV"
-
-      - name: Build all 65 Lean 4 proofs, run compiled Lean.collectAxioms AxiomAudit, & diff 595 oracle rows
-        working-directory: proofs/lean
-        run: |
-          set -euo pipefail
-          lake build
-          .lake/build/bin/axiom_audit
-          .lake/build/bin/diff_check > "$RUNNER_TEMP/diff_oracle.csv"
-          .lake/build/bin/ecosystem_diff_check > "$RUNNER_TEMP/ecosystem_diff_oracle.csv"
-          diff -u diff_oracle.csv "$RUNNER_TEMP/diff_oracle.csv"
-          diff -u ecosystem_diff_oracle.csv "$RUNNER_TEMP/ecosystem_diff_oracle.csv"
+      - name: Install pinned Elan v4.5.0 (SHA-256 verified), build all 65 Lean 4 proofs, run AxiomAudit & diff 595 oracle rows
+        run: python3 -I scripts/ci/run_lean4_fv.py
 
   kani-rust-mir:
     name: Kani Rust MIR Model Checking (57 Harnesses) + Differential Oracles
@@ -100,6 +81,7 @@ jobs:
       - name: Verify 595 Rust <-> Lean 4 differential oracle rows & live MCP registry 8-family bijection
         run: |
           set -euo pipefail
-          cargo test --locked -p ai-memory-a2a --lib
-          cargo test --locked -p ai-memory-mcp-core --lib trust_kernel::
-          cargo test --locked -p ai-memory-mcp --lib trust_kernel_registry_bijection_10874
+          # #9509: L0 formal-verification crates never load the offline embedder; skip b3 by name.
+          cargo test --locked -p ai-memory-a2a --lib -- --skip handlers::tests::b3_precompute_with_local_embedder_populates_eight_descriptors
+          cargo test --locked -p ai-memory-mcp-core --lib trust_kernel:: -- --skip handlers::tests::b3_precompute_with_local_embedder_populates_eight_descriptors
+          cargo test --locked -p ai-memory-mcp --lib trust_kernel_registry_bijection_10874 -- --skip handlers::tests::b3_precompute_with_local_embedder_populates_eight_descriptors

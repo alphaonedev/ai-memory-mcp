@@ -177,9 +177,6 @@ impl EnvelopeV3 {
     /// Fails closed with [`EnvelopeV3Error`] on wrong version, unknown suite,
     /// wrong KEM ciphertext length, or truncated buffer.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        use ai_memory_core::trust_kernel::envelope_crypto::{
-            EnvelopeV3HeaderOutcome, validate_envelope_v3_header,
-        };
         const PREFIX_LEN: usize = 1 + 1 + 2;
         let version = bytes.first().copied().unwrap_or(0);
         let suite_id = bytes.get(1).copied().unwrap_or(0);
@@ -188,29 +185,34 @@ impl EnvelopeV3 {
         } else {
             0
         };
-        match validate_envelope_v3_header(bytes.len(), version, suite_id, kem_len_u16) {
-            EnvelopeV3HeaderOutcome::TooShortPrefix => {
+        match ai_memory_core::trust_kernel::envelope_crypto::validate_envelope_v3_header(
+            bytes.len(),
+            version,
+            suite_id,
+            kem_len_u16,
+        ) {
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeV3HeaderOutcome::TooShortPrefix => {
                 return Err(anyhow::Error::new(EnvelopeV3Error::Malformed(format!(
                     "buffer too short ({} bytes, need at least {PREFIX_LEN})",
                     bytes.len()
                 ))));
             }
-            EnvelopeV3HeaderOutcome::WrongVersion => {
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeV3HeaderOutcome::WrongVersion => {
                 return Err(anyhow::Error::new(EnvelopeV3Error::Malformed(format!(
                     "unexpected wire version 0x{version:02x}, expected 0x{ENVELOPE_V3_VERSION:02x}"
                 ))));
             }
-            EnvelopeV3HeaderOutcome::UnsupportedSuite => {
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeV3HeaderOutcome::UnsupportedSuite => {
                 return Err(anyhow::Error::new(EnvelopeV3Error::UnsupportedSuite {
                     suite_id,
                 }));
             }
-            EnvelopeV3HeaderOutcome::InvalidKemLen => {
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeV3HeaderOutcome::InvalidKemLen => {
                 return Err(anyhow::Error::new(EnvelopeV3Error::Malformed(format!(
                     "invalid ML-KEM-1024 ciphertext length {kem_len_u16} (expected {MLKEM1024_CT_LEN})"
                 ))));
             }
-            EnvelopeV3HeaderOutcome::TruncatedBody => {
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeV3HeaderOutcome::TruncatedBody => {
                 let min_len = PREFIX_LEN
                     + MLKEM1024_CT_LEN
                     + V3_NONCE_LEN
@@ -222,7 +224,7 @@ impl EnvelopeV3 {
                     bytes.len()
                 ))));
             }
-            EnvelopeV3HeaderOutcome::Valid => {}
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeV3HeaderOutcome::Valid => {}
         }
         let kem_len = usize::from(kem_len_u16);
         let kem_end = PREFIX_LEN + kem_len;

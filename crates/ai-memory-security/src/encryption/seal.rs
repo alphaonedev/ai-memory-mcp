@@ -407,30 +407,33 @@ pub fn envelope_is_erased(envelope_bytes: &[u8]) -> bool {
 ///   disk: DISTINCT from an AEAD failure, and nothing is minted — a read
 ///   never creates key material.
 pub fn open_content(envelope_bytes: &[u8], agent_id: &str) -> Result<String> {
-    use ai_memory_core::trust_kernel::envelope_crypto::{
-        EnvelopeVersionDispatch, classify_envelope_version, unbound_open_admitted,
-    };
-    let dispatch = classify_envelope_version(envelope_bytes.first().copied());
-    if !unbound_open_admitted(dispatch) {
+    let dispatch = ai_memory_core::trust_kernel::envelope_crypto::classify_envelope_version(
+        envelope_bytes.first().copied(),
+    );
+    if !ai_memory_core::trust_kernel::envelope_crypto::unbound_open_admitted(dispatch) {
         return match dispatch {
-            EnvelopeVersionDispatch::Erased => Err(anyhow!(
-                "record has been crypto-erased (envelope key destroyed); content is unrecoverable"
-            )),
-            EnvelopeVersionDispatch::PqcV3 => {
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::Erased => {
+                Err(anyhow!(
+                    "record has been crypto-erased (envelope key destroyed); content is unrecoverable"
+                ))
+            }
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::PqcV3 => {
                 Err(anyhow::Error::new(super::EnvelopeV3Error::BindingRequired))
             }
-            EnvelopeVersionDispatch::ReservedPqc => {
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::ReservedPqc => {
                 let version = envelope_bytes.first().copied().unwrap_or(0);
                 Err(anyhow::Error::new(super::ReservedEnvelopeVersionError {
                     version,
                 }))
             }
-            EnvelopeVersionDispatch::ScopeBound => Err(anyhow::Error::new(
-                super::scope::ScopeEnvelopeError::BindingRequired,
-            )),
-            EnvelopeVersionDispatch::Unknown
-            | EnvelopeVersionDispatch::LegacyAgent
-            | EnvelopeVersionDispatch::PerRecord => {
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::ScopeBound => {
+                Err(anyhow::Error::new(
+                    super::scope::ScopeEnvelopeError::BindingRequired,
+                ))
+            }
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::Unknown
+            | ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::LegacyAgent
+            | ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::PerRecord => {
                 // Unknown version / empty slice: Envelope::from_bytes returns
                 // the typed parse error.
                 let _ = Envelope::from_bytes(envelope_bytes)?;
@@ -439,18 +442,22 @@ pub fn open_content(envelope_bytes: &[u8], agent_id: &str) -> Result<String> {
         };
     }
     match dispatch {
-        EnvelopeVersionDispatch::PerRecord => open_content_per_record(envelope_bytes, agent_id),
-        EnvelopeVersionDispatch::LegacyAgent => {
+        ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::PerRecord => {
+            open_content_per_record(envelope_bytes, agent_id)
+        }
+        ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::LegacyAgent => {
             let env = Envelope::from_bytes(envelope_bytes)?;
             // #3718 — a READ never mints: absent key => typed KeyAbsent.
             let kp = load_keypair(agent_id)?.ok_or_else(|| key_absent_error(agent_id))?;
             decrypt(&env, &kp.secret)
         }
-        EnvelopeVersionDispatch::Erased
-        | EnvelopeVersionDispatch::ScopeBound
-        | EnvelopeVersionDispatch::PqcV3
-        | EnvelopeVersionDispatch::ReservedPqc
-        | EnvelopeVersionDispatch::Unknown => Err(anyhow!("envelope version refused")),
+        ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::Erased
+        | ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::ScopeBound
+        | ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::PqcV3
+        | ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::ReservedPqc
+        | ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::Unknown => {
+            Err(anyhow!("envelope version refused"))
+        }
     }
 }
 

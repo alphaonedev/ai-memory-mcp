@@ -1274,6 +1274,11 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "re-runs this test binary as a child process (child env isolation: #10183); integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
+        path: "tests/it_sqlite_a2a_coord/a2a_full_spectrum_10881.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
         path: "tests/it_sqlite_a2a_coord/bench_verified_dispatch_1961.rs",
         count: 1,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",

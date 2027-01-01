@@ -1029,14 +1029,8 @@ mod tests {
                 .is_err()
         );
         assert!(
-            Wrapper::try_parse_from([
-                "test",
-                "card",
-                "--extended",
-                "--pq-pubkey-file",
-                "pk.bin"
-            ])
-            .is_err()
+            Wrapper::try_parse_from(["test", "card", "--extended", "--pq-pubkey-file", "pk.bin"])
+                .is_err()
         );
     }
 

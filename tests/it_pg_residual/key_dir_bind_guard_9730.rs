@@ -898,6 +898,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
+        file: "tests/it_sqlite_a2a_coord/a2a_full_spectrum_10881.rs",
+        site: "mod a2a_full_spectrum_10881::fn set_a2a_key_dir",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
         file: "tests/it_sqlite_a2a_coord/bench_verified_dispatch_1961.rs",
         site: "mod bench_verified_dispatch_1961::fn run_bench",
         op: Op::Child,

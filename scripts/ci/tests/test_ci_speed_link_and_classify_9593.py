@@ -79,6 +79,7 @@ EXPECTED_CARGO_DEBUG: dict = {
     ("coverage.yml", "coverage-shard", "1"): (_S, "0", "0"),
     ("coverage.yml", "coverage-shard", "2"): (_S, "0", "0"),
     ("coverage.yml", "coverage-shard", "3"): (_S, "0", "0"),
+    ("formal-verification.yml", "kani-rust-mir", ""): (_H, "", ""),
     ("fuzz.yml", "fuzz", ""): (_H, "", ""),
     ("mobile-runtime.yml", "ios-simulator", ""): (_H, "", ""),
     ("mobile-runtime.yml", "android-emulator", ""): (_H, "", ""),

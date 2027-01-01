@@ -189,6 +189,12 @@ const ALLOW: &[Allow] = &[
         "HEADER_AGENT_ID re-export from ai_memory_security (#10749 Wave 4a)",
     ),
     allow(
+        "src/cli/commands/a2a.rs",
+        HeaderName,
+        Exactly(3),
+        "outbound CLI HTTP client x-agent-id header in a2a send/watch/card (#10881); never an inbound server extractor",
+    ),
+    allow(
         "src/lib.rs",
         HeaderName,
         Exactly(1),

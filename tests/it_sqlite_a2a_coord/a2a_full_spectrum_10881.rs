@@ -25,6 +25,7 @@ use ai_memory::a2a::{
     HEADER_A2A_ATTESTATION, HEADER_A2A_VERSION, JWS_ALG_EDDSA, JWS_ALG_MLDSA87,
     canonical_attestation_bytes, canonical_attestation_bytes_v2,
 };
+use ai_memory::governance::audit::WITNESS_KEY_DIR_ENV;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
@@ -547,7 +548,13 @@ impl Drop for A2aChildGuard {
     reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
 )]
 fn a2a_bin_command(bin: &str) -> std::process::Command {
-    std::process::Command::new(bin)
+    let mut cmd = std::process::Command::new(bin);
+    crate::common::serve_test_env(&mut cmd);
+    cmd
+}
+
+fn set_a2a_key_dir(cmd: &mut std::process::Command, key_dir: &std::path::Path) {
+    cmd.env("AI_MEMORY_KEY_DIR", key_dir);
 }
 
 #[allow(clippy::too_many_lines)]
@@ -594,12 +601,12 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     ai_memory::identity::mldsa87::save(&sender_pq, &key_dir).expect("save s pq");
 
     // Write minimal config.toml providing `api_key` (daemon refuses boot under
-    // `asi-hard` without configured `api_key`, #1458/#2046).
-    let xdg_dir = dir.path().join("xdg");
-    let cfg_dir = xdg_dir.join("ai-memory");
-    std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
+    // `asi-hard` without configured `api_key`, #1458/#2046). Pass explicitly via
+    // `--config` so macOS (`dirs::config_dir` ignores XDG_CONFIG_HOME) and Linux
+    // resolve the exact same file.
+    let cfg_path = cfg_dir.join("config.toml");
     std::fs::write(
-        cfg_dir.join("config.toml"),
+        &cfg_path,
         "api_key = \"master-10881-key-0123456789abcdef\"\n",
     )
     .expect("write config.toml");
@@ -678,10 +685,13 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     let recovery_pub_b64 = URL_SAFE_NO_PAD.encode(recovery_kp.public.as_bytes());
     // Emit initial off-table witness anchor + lineage genesis (cold-boot
     // ceremony before engaging `asi-hard` open-time rollback-evidence check).
-    let _seed_boot = a2a_bin_command(bin)
+    let mut seed_cmd = a2a_bin_command(bin);
+    seed_cmd
         .args([
             "--db",
             db_path.to_str().expect("db str"),
+            "--config",
+            cfg_path.to_str().expect("cfg str"),
             "--agent-id",
             sender_id,
             "audit",
@@ -691,12 +701,11 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
         ])
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", &xdg_dir)
-        .env("AI_MEMORY_KEY_DIR", &key_dir)
-        .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_dir)
+        .env(WITNESS_KEY_DIR_ENV, &witness_dir)
         .env("AI_MEMORY_WITNESS_PUBKEY", &witness_pub_b64)
-        .env("TMPDIR", dir.path())
-        .output()
-        .expect("run seed audit bootstrap-node");
+        .env("TMPDIR", dir.path());
+    set_a2a_key_dir(&mut seed_cmd, &key_dir);
+    let _seed_boot = seed_cmd.output().expect("run seed audit bootstrap-node");
 
     // Pick a free loopback port.
     let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("free port");
@@ -704,10 +713,13 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     drop(probe);
 
     // Spawn live `ai-memory serve` under `asi-hard` + `cnsa2` (MLKEM1024) + `hybrid-ed25519-mldsa87`.
-    let daemon = a2a_bin_command(bin)
+    let mut daemon_cmd = a2a_bin_command(bin);
+    daemon_cmd
         .args([
             "--db",
             db_path.to_str().expect("db str"),
+            "--config",
+            cfg_path.to_str().expect("cfg str"),
             "serve",
             "--host",
             "127.0.0.1",
@@ -723,17 +735,16 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
         .env("AI_MEMORY_SECURITY_PROFILE", "asi-hard")
         .env("AI_MEMORY_TLS_PROFILE", "cnsa2")
         .env("AI_MEMORY_SIGNATURE_SUITE", "hybrid-ed25519-mldsa87")
-        .env("AI_MEMORY_KEY_DIR", &key_dir)
-        .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_dir)
+        .env(WITNESS_KEY_DIR_ENV, &witness_dir)
         .env("AI_MEMORY_WITNESS_PUBKEY", &witness_pub_b64)
         .env("AI_MEMORY_REQUIRE_API_KEY", "1")
         .env("AI_MEMORY_SWARM_GUARD_ENABLED", "1")
         .env("AI_MEMORY_SWARM_GUARD_MAX_WRITES", "1")
         .env("TMPDIR", dir.path())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn ai-memory serve");
+        .stderr(Stdio::piped());
+    set_a2a_key_dir(&mut daemon_cmd, &key_dir);
+    let daemon = daemon_cmd.spawn().expect("spawn ai-memory serve");
 
     let mut guard = A2aChildGuard(daemon);
 
@@ -1095,8 +1106,9 @@ fn serve_refuses_configured_a2a_grpc_bind_when_feature_omitted_10881() {
     let xdg_dir = dir.path().join("xdg");
     let cfg_dir = xdg_dir.join("ai-memory");
     std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
+    let cfg_path = cfg_dir.join("config.toml");
     std::fs::write(
-        cfg_dir.join("config.toml"),
+        &cfg_path,
         "api_key = \"grpc-refusal-key-0123456789abcdef\"\n",
     )
     .expect("config.toml");
@@ -1113,10 +1125,13 @@ fn serve_refuses_configured_a2a_grpc_bind_when_feature_omitted_10881() {
     std::fs::write(&key, srv_key.serialize_pem()).expect("key");
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("0600");
 
-    let out = a2a_bin_command(bin)
+    let mut grpc_cmd = a2a_bin_command(bin);
+    grpc_cmd
         .args([
             "--db",
             db_path.to_str().expect("db"),
+            "--config",
+            cfg_path.to_str().expect("cfg"),
             "serve",
             "--host",
             "127.0.0.1",
@@ -1130,10 +1145,9 @@ fn serve_refuses_configured_a2a_grpc_bind_when_feature_omitted_10881() {
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", &xdg_dir)
         .env("AI_MEMORY_A2A_GRPC_BIND", "127.0.0.1:0")
-        .env("AI_MEMORY_KEY_DIR", &key_dir)
-        .env("TMPDIR", dir.path())
-        .output()
-        .expect("spawn serve");
+        .env("TMPDIR", dir.path());
+    set_a2a_key_dir(&mut grpc_cmd, &key_dir);
+    let out = grpc_cmd.output().expect("spawn serve");
     assert!(
         !out.status.success(),
         "serve must fail closed when AI_MEMORY_A2A_GRPC_BIND is set without `a2a-grpc` feature"

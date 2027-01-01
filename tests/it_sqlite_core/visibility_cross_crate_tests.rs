@@ -21,17 +21,19 @@ use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Ti
 use ai_memory::visibility::{SqlParamStyle, is_visible_to_scope_agent};
 use serde_json::json;
 
-/// The verbatim pre-#3507 SQLite rendering for `(start = 4, caller = 8,
-/// alias = "m")` — the shape `ai_memory::storage::list_by_source_uri` binds.
+/// The verbatim SQLite rendering for `(start = 4, caller = 8,
+/// alias = "m")` — the shape `ai_memory::storage::list_by_source_uri` binds
+/// (updated in `#10874` to escape literal backslashes before `%` and `_` so
+/// `ESCAPE '\\'` matches the proved Trust Kernel subtree predicate).
 /// Frozen as a literal on purpose: deriving it from the generator would
 /// make the assertion a tautology.
 const FROZEN_SQLITE_4_8_M: &str = "AND (\
         ?4 IS NULL \
         OR m.scope_idx = 'collective' \
         OR (m.scope_idx = 'private' AND ?8 IS NOT NULL AND (m.agent_id_idx = ?8 OR m.target_agent_id_idx = ?8)) \
-        OR (m.scope_idx = 'team' AND ?5 IS NOT NULL AND (m.namespace = ?5 OR m.namespace LIKE replace(replace(?5, '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\')) \
-        OR (m.scope_idx = 'unit' AND ?6 IS NOT NULL AND (m.namespace = ?6 OR m.namespace LIKE replace(replace(?6, '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\')) \
-        OR (m.scope_idx = 'org'  AND ?7  IS NOT NULL AND (m.namespace = ?7  OR m.namespace LIKE replace(replace(?7, '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\'))\
+        OR (m.scope_idx = 'team' AND ?5 IS NOT NULL AND (m.namespace = ?5 OR m.namespace LIKE replace(replace(replace(?5, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\')) \
+        OR (m.scope_idx = 'unit' AND ?6 IS NOT NULL AND (m.namespace = ?6 OR m.namespace LIKE replace(replace(replace(?6, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\')) \
+        OR (m.scope_idx = 'org'  AND ?7  IS NOT NULL AND (m.namespace = ?7  OR m.namespace LIKE replace(replace(replace(?7, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '/%' ESCAPE '\\'))\
     )";
 
 #[test]

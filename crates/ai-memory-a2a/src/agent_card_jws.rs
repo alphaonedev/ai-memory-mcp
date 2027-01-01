@@ -1579,10 +1579,8 @@ mod tests {
             .expect("sigs")
             .push(AgentCardSignature {
                 protected: URL_SAFE_NO_PAD.encode(br#"{"alg":"ML-DSA-87","kid":"k-pq-sib"}"#),
-                signature: URL_SAFE_NO_PAD.encode(vec![
-                    0xABu8;
-                    crate::attestation::A2A_MLDSA87_SIGNATURE_LEN
-                ]),
+                signature: URL_SAFE_NO_PAD
+                    .encode(vec![0xABu8; crate::attestation::A2A_MLDSA87_SIGNATURE_LEN]),
                 header: None,
             });
         let sib_bytes = serde_json::to_vec(&well_formed_sib).expect("to_vec");

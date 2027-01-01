@@ -226,35 +226,38 @@ pub fn open_content_bound(
     agent_id: &str,
     binding: RecordBinding<'_>,
 ) -> anyhow::Result<String> {
-    use ai_memory_core::trust_kernel::envelope_crypto::{
-        EnvelopeVersionDispatch, bound_open_admitted, classify_envelope_version,
-    };
-    let dispatch = classify_envelope_version(envelope_bytes.first().copied());
-    if !bound_open_admitted(dispatch) {
+    let dispatch = ai_memory_core::trust_kernel::envelope_crypto::classify_envelope_version(
+        envelope_bytes.first().copied(),
+    );
+    if !ai_memory_core::trust_kernel::envelope_crypto::bound_open_admitted(dispatch) {
         return match dispatch {
-            EnvelopeVersionDispatch::ReservedPqc => {
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::ReservedPqc => {
                 let version = envelope_bytes.first().copied().unwrap_or(0);
                 Err(anyhow::Error::new(ReservedEnvelopeVersionError { version }))
             }
-            EnvelopeVersionDispatch::Erased | EnvelopeVersionDispatch::Unknown => {
+            ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::Erased
+            | ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::Unknown => {
                 open_content(envelope_bytes, agent_id)
             }
             _ => Err(anyhow::anyhow!("envelope version refused on bound read")),
         };
     }
     match dispatch {
-        EnvelopeVersionDispatch::PqcV3 => {
+        ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::PqcV3 => {
             envelope_v3::open_content_v3_from_disk(envelope_bytes, agent_id, binding.memory_id)
         }
-        EnvelopeVersionDispatch::ScopeBound => {
+        ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::ScopeBound => {
             scope::open_content_scoped(envelope_bytes, agent_id, binding)
         }
-        EnvelopeVersionDispatch::LegacyAgent | EnvelopeVersionDispatch::PerRecord => {
+        ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::LegacyAgent
+        | ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::PerRecord => {
             open_content(envelope_bytes, agent_id)
         }
-        EnvelopeVersionDispatch::Erased
-        | EnvelopeVersionDispatch::ReservedPqc
-        | EnvelopeVersionDispatch::Unknown => open_content(envelope_bytes, agent_id),
+        ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::Erased
+        | ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::ReservedPqc
+        | ai_memory_core::trust_kernel::envelope_crypto::EnvelopeVersionDispatch::Unknown => {
+            open_content(envelope_bytes, agent_id)
+        }
     }
 }
 
