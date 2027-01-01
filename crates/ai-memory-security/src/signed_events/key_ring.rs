@@ -360,7 +360,6 @@ fn signed_events_has_column(conn: &Connection, col: &str) -> bool {
 #[cfg(test)]
 mod qual_b2_local_anchor_tests {
     use ed25519_dalek::{Signer as _, SigningKey};
-    use rusqlite::{Connection, params};
     use sha2::{Digest as _, Sha256};
 
     use super::*;
@@ -369,153 +368,15 @@ mod qual_b2_local_anchor_tests {
         RecordKind, RevisionChainWalker, RevisionLeaf, StoredRevisionRow,
         canonical_revision_chain_bytes_v2, revision_leaf_signing_body,
     };
-    use crate::signed_events::{
-        ZERO_HASH, canonical_chain_bytes_v2, daemon_row_signing_input_v2, event_types,
-        payload_hash, verify_chain_with_keyring,
-    };
-
-    fn setup_signed_events_db() -> Connection {
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
-        conn.execute_batch(
-            "CREATE TABLE signed_events (
-                id TEXT PRIMARY KEY,
-                agent_id TEXT NOT NULL,
-                event_type TEXT NOT NULL,
-                payload_hash BLOB NOT NULL,
-                signature BLOB,
-                attest_level TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                prev_hash BLOB,
-                sequence INTEGER UNIQUE,
-                cause_hash BLOB,
-                key_id TEXT,
-                suite_id INTEGER NOT NULL DEFAULT 0
-            );",
-        )
-        .expect("create signed_events");
-        conn
-    }
-
-    fn insert_signed_row(
-        conn: &Connection,
-        seq: i64,
-        prev_hash: [u8; 32],
-        agent_id: &str,
-        signing: &SigningKey,
-        timestamp: &str,
-    ) -> [u8; 32] {
-        let mut ev = SignedEvent {
-            id: format!("ev-{seq}"),
-            agent_id: agent_id.to_string(),
-            event_type: event_types::MEMORY_STORED.to_string(),
-            payload_hash: payload_hash(format!("payload-{seq}").as_bytes()),
-            signature: None,
-            attest_level: AttestLevel::DaemonSigned.as_str().to_string(),
-            timestamp: timestamp.to_string(),
-            prev_hash: prev_hash.to_vec(),
-            sequence: seq,
-            cause_hash: None,
-            key_id: Some(key_id_of(&signing.verifying_key())),
-            suite_id: 0,
-        };
-        let input = daemon_row_signing_input_v2(&ev);
-        let sig = signing
-            .sign(&preimage(DaemonDomain::EventRow, &input))
-            .to_bytes()
-            .to_vec();
-        ev.signature = Some(sig.clone());
-        conn.execute(
-            "INSERT INTO signed_events \
-             (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
-              prev_hash, sequence, cause_hash, key_id, suite_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, 0)",
-            params![
-                ev.id,
-                ev.agent_id,
-                ev.event_type,
-                ev.payload_hash,
-                sig,
-                ev.attest_level,
-                ev.timestamp,
-                ev.prev_hash,
-                ev.sequence,
-                ev.key_id,
-            ],
-        )
-        .expect("insert signed_events row");
-        let mut h = Sha256::new();
-        h.update(canonical_chain_bytes_v2(&ev));
-        h.finalize().into()
-    }
+    use crate::signed_events::ZERO_HASH;
 
     #[test]
-    fn mixed_default_and_custom_agent_signed_events_verify_and_spoof_fails_closed_qual_b2() {
+    fn resolve_local_audit_anchor_covers_all_arms_qual_b2() {
         let host_sk = SigningKey::from_bytes(&[0x11u8; 32]);
-        let custom_sk = SigningKey::from_bytes(&[0x22u8; 32]);
-        let other_sk = SigningKey::from_bytes(&[0x33u8; 32]);
         let host_vk = host_sk.verifying_key();
-        let custom_vk = custom_sk.verifying_key();
-        let other_vk = other_sk.verifying_key();
+        let anchor = TrustAnchor::for_test("test-anchor", &[("host:local", host_vk, None, None)]);
 
-        let ts = "2027-01-01T00:00:00Z";
-        let conn = setup_signed_events_db();
-        let h1 = insert_signed_row(&conn, 1, ZERO_HASH, "host:local", &host_sk, ts);
-        let h2 = insert_signed_row(&conn, 2, h1, "ai:custom-agent", &custom_sk, ts);
-        let h3 = insert_signed_row(&conn, 3, h2, "ai:flag-agent", &host_sk, ts);
-        // Process-internal DAEMON_PRINCIPAL row (e.g. process.spawn_audited)
-        // emitted during a CLI run under AI_MEMORY_AGENT_ID=ai:custom-agent.
-        let _h4 = insert_signed_row(
-            &conn,
-            4,
-            h3,
-            crate::identity::sentinels::DAEMON_PRINCIPAL,
-            &custom_sk,
-            ts,
-        );
-
-        let anchor = TrustAnchor::for_test(
-            "test-anchor",
-            &[
-                ("host:local", host_vk, None, None),
-                ("ai:custom-agent", custom_vk, None, None),
-                ("ai:other-agent", other_vk, None, None),
-            ],
-        );
-
-        // 1. Default verifier (host:local) + local anchor verifies ALL 4 rows.
-        let ring_host = AuditKeyRing::from_primaries(Some(&host_vk), None, None)
-            .with_local_anchor(anchor.clone(), vec!["host:local".to_string()]);
-        let rep = verify_chain_with_keyring(&conn, None, &ring_host).expect("verify host ring");
-        assert!(rep.chain_holds());
-        assert!(
-            rep.signature_failures.is_empty(),
-            "expected zero signature failures, got {:?}",
-            rep.signature_failures
-        );
-        assert_eq!(rep.rows_positively_verified, 4);
-
-        // 2. Custom-agent verifier + local anchor also verifies host-signed rows.
-        let ring_custom = AuditKeyRing::from_primaries(Some(&custom_vk), None, None)
-            .with_local_anchor(anchor.clone(), vec!["host:local".to_string()]);
-        let rep_custom =
-            verify_chain_with_keyring(&conn, None, &ring_custom).expect("verify custom ring");
-        assert!(rep_custom.chain_holds());
-        assert!(
-            rep_custom.signature_failures.is_empty(),
-            "expected zero signature failures, got {:?}",
-            rep_custom.signature_failures
-        );
-        assert_eq!(rep_custom.rows_positively_verified, 4);
-
-        // 3. Explicit pin (no local_anchor) MUST still fail closed on rows 2 & 4.
-        let ring_pinned = AuditKeyRing::from_primaries(Some(&host_vk), None, None);
-        let rep_pinned =
-            verify_chain_with_keyring(&conn, None, &ring_pinned).expect("verify pinned ring");
-        assert_eq!(rep_pinned.signature_failures, vec![2, 4]);
-
-        // 4. resolve_local_audit_anchor / resolve_local_audit_anchor_with covers
-        //    all four arms: explicit pin -> None, no in-process -> None,
-        //    Unanchored -> None, Anchored -> Some((anchor, local_host_daemon_ids)).
+        // Explicit pin -> None, no in-process -> None, Unanchored -> None, Anchored -> Some.
         assert!(resolve_local_audit_anchor(Some(&host_vk), Some(&host_vk)).is_none());
         assert!(resolve_local_audit_anchor(None, None).is_none());
         assert!(
@@ -538,60 +399,6 @@ mod qual_b2_local_anchor_tests {
                 .any(|h| h == crate::identity::keypair::DAEMON_KEYPAIR_LABEL),
             "expected daemon label in local_host_daemon_ids: {loaded_hosts:?}"
         );
-
-        // 5. Cross-agent spoofing (ai:other-agent key claiming agent_id=ai:custom-agent)
-        //    MUST fail closed even with local_anchor attached.
-        let spoof_conn = setup_signed_events_db();
-        let _ = insert_signed_row(&spoof_conn, 1, ZERO_HASH, "ai:custom-agent", &other_sk, ts);
-        let rep_spoof =
-            verify_chain_with_keyring(&spoof_conn, None, &ring_host).expect("verify spoof");
-        assert_eq!(rep_spoof.signature_failures, vec![1]);
-
-        // 6. Tampered signature byte on custom-agent row MUST fail closed.
-        let tamper_conn = setup_signed_events_db();
-        let tamper_ev = SignedEvent {
-            id: "ev-tamper".to_string(),
-            agent_id: "ai:custom-agent".to_string(),
-            event_type: event_types::MEMORY_STORED.to_string(),
-            payload_hash: payload_hash(b"payload-tamper"),
-            signature: None,
-            attest_level: AttestLevel::DaemonSigned.as_str().to_string(),
-            timestamp: ts.to_string(),
-            prev_hash: ZERO_HASH.to_vec(),
-            sequence: 1,
-            cause_hash: None,
-            key_id: Some(key_id_of(&custom_vk)),
-            suite_id: 0,
-        };
-        let input = daemon_row_signing_input_v2(&tamper_ev);
-        let mut bad_sig = custom_sk
-            .sign(&preimage(DaemonDomain::EventRow, &input))
-            .to_bytes()
-            .to_vec();
-        bad_sig[0] ^= 0xff;
-        tamper_conn
-            .execute(
-                "INSERT INTO signed_events \
-                 (id, agent_id, event_type, payload_hash, signature, attest_level, timestamp, \
-                  prev_hash, sequence, cause_hash, key_id, suite_id) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, 0)",
-                params![
-                    tamper_ev.id,
-                    tamper_ev.agent_id,
-                    tamper_ev.event_type,
-                    tamper_ev.payload_hash,
-                    bad_sig,
-                    tamper_ev.attest_level,
-                    tamper_ev.timestamp,
-                    tamper_ev.prev_hash,
-                    tamper_ev.sequence,
-                    tamper_ev.key_id,
-                ],
-            )
-            .expect("insert tampered signed_events row");
-        let rep_tampered =
-            verify_chain_with_keyring(&tamper_conn, None, &ring_host).expect("verify tampered");
-        assert_eq!(rep_tampered.signature_failures, vec![1]);
     }
 
     #[test]

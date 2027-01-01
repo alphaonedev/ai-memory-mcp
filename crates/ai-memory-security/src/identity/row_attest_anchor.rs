@@ -644,7 +644,8 @@ impl TrustAnchor {
         let at = chrono::DateTime::parse_from_rfc3339(attested_at)
             .map_err(|_| KeyRefusal::BadTime)?
             .timestamp();
-        k.check_window(at, true).map(|()| &k.key)
+        let AnchorKey { key: vk, .. } = k;
+        k.check_window(at, true).map(|()| vk)
     }
 
     /// True iff `self` holds `public` as the current (unretired) key for
@@ -757,7 +758,8 @@ impl TrustAnchor {
             if k.agent_id != agent_id {
                 continue;
             }
-            if k.check_window(at, false).is_ok() && verifies(&k.key) {
+            let AnchorKey { key: vk, .. } = k;
+            if k.check_window(at, false).is_ok() && verifies(vk) {
                 return true;
             }
         }
