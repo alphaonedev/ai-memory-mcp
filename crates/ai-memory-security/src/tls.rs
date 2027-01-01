@@ -145,7 +145,7 @@ pub use profile::{
     tls_signature_verification_algorithms,
 };
 
-use acceptor::{leaf_fingerprint, resolve_bound_peer_id};
+use acceptor::resolve_bound_peer_id;
 use config::warn_if_key_perms_loose;
 use pins::{allowlist_contains_ct, allowlist_pins_contains_ct, server_name_host_key};
 
@@ -173,7 +173,7 @@ pub fn cert_peer_binding_mode() -> CertPeerBindingMode {
 }
 
 /// Forwarding wrapper; implementation lives in [`config::cert_peer_binding_map_from_env`].
-pub fn cert_peer_binding_map_from_env() -> Result<Option<HashMap<[u8; 32], String>>> {
+pub fn cert_peer_binding_map_from_env() -> Result<Option<HashMap<CertPin, String>>> {
     config::cert_peer_binding_map_from_env()
 }
 
@@ -293,21 +293,22 @@ impl CertPeerBindingMode {
 }
 
 /// Parse an operator-authored cert-peer-binding map: one
-/// `<sha256-hex> <peer-id>` per line. `#` comments, blank lines and inline
-/// trailing `# …` comments are tolerated (mirrors the allowlist parser);
-/// the fingerprint field accepts the same grammar as the allowlist
-/// (`sha256:` marker + optional `:` separators). Several fingerprints may
-/// bind the same peer-id (cert rotation); a single fingerprint binding two
-/// DIFFERENT peer-ids is a fail-closed parse error (an ambiguous binding
-/// would silently weaken the check).
-pub fn load_cert_peer_binding_map(path: &Path) -> Result<HashMap<[u8; 32], String>> {
+/// `<sha256-hex|sha384:hex> <peer-id>` per line. `#` comments, blank lines
+/// and inline trailing `# …` comments are tolerated (mirrors the allowlist
+/// parser); the fingerprint field accepts the same pin grammar as
+/// [`load_cert_pin_allowlist`] (`sha384:<96-hex>`, `sha256:<64-hex>`, or bare
+/// 64-hex with optional `:` separators). Several fingerprints may bind the
+/// same peer-id (cert rotation); a single fingerprint binding two DIFFERENT
+/// peer-ids is a fail-closed parse error (an ambiguous binding would silently
+/// weaken the check).
+pub fn load_cert_peer_binding_map(path: &Path) -> Result<HashMap<CertPin, String>> {
     let text = read_pin_file_capped(path).with_context(|| {
         format!(
             "failed to read {CERT_PEER_BINDING_LABEL} from {}",
             path.display()
         )
     })?;
-    let mut map: HashMap<[u8; 32], String> = HashMap::new();
+    let mut map: HashMap<CertPin, String> = HashMap::new();
     for (idx, raw) in text.lines().enumerate() {
         let lineno = idx + 1;
         let line = raw.trim();
@@ -321,10 +322,10 @@ pub fn load_cert_peer_binding_map(path: &Path) -> Result<HashMap<[u8; 32], Strin
         let (fp_token, peer_id) = two_whitespace_fields(
             line,
             CERT_PEER_BINDING_LABEL,
-            "`<sha256-hex> <peer-id>`",
+            "`<sha256-hex|sha384:hex> <peer-id>`",
             lineno,
         )?;
-        let fp = parse_fingerprint_token(fp_token, CERT_PEER_BINDING_LABEL, lineno)?;
+        let pin = parse_cert_pin_token(fp_token, CERT_PEER_BINDING_LABEL, lineno)?;
         // Reuse the wire agent-id shape check so a binding cannot smuggle
         // CRLF / control bytes into the peer-id (same discipline as
         // `extract_peer_id`).
@@ -334,7 +335,7 @@ pub fn load_cert_peer_binding_map(path: &Path) -> Result<HashMap<[u8; 32], Strin
                  (agent-id shape)"
             );
         }
-        if let Some(existing) = map.get(&fp) {
+        if let Some(existing) = map.get(&pin) {
             if existing != peer_id {
                 anyhow::bail!(
                     "{CERT_PEER_BINDING_LABEL} line {lineno}: fingerprint already bound to \
@@ -342,7 +343,7 @@ pub fn load_cert_peer_binding_map(path: &Path) -> Result<HashMap<[u8; 32], Strin
                 );
             }
         } else {
-            map.insert(fp, peer_id.to_string());
+            map.insert(pin, peer_id.to_string());
         }
     }
     Ok(map)
@@ -357,7 +358,7 @@ pub fn load_cert_peer_binding_map(path: &Path) -> Result<HashMap<[u8; 32], Strin
 #[derive(Clone)]
 pub struct PeerBindingAcceptor {
     inner: axum_server::tls_rustls::RustlsAcceptor<axum_server::accept::NoDelayAcceptor>,
-    bindings: Option<Arc<HashMap<[u8; 32], String>>>,
+    bindings: Option<Arc<HashMap<CertPin, String>>>,
     agent_table: Option<Arc<crate::mtls_agent_binding::AgentBindingTable>>,
 }
 
@@ -386,12 +387,13 @@ where
             // fingerprint-pinned. Resolved by inference — no tokio-rustls
             // type is named.
             let peer_certs = tls_stream.get_ref().1.peer_certificates();
+            let leaf_der = peer_certs.and_then(|c| c.first()).map(AsRef::as_ref);
             let bound = bindings
                 .as_ref()
                 .and_then(|map| resolve_bound_peer_id(peer_certs, map));
             let cert_agent = agent_table
                 .as_ref()
-                .map(|table| table.binding_for(leaf_fingerprint(peer_certs).as_ref()));
+                .map(|table| table.binding_for_der(leaf_der));
             let service = CertExtensionService {
                 inner: service,
                 cert_peer_id: ClientCertPeerId(bound),
@@ -410,7 +412,7 @@ where
 #[must_use]
 pub fn serve_rustls_acceptor_with_peer_binding(
     config: &axum_server::tls_rustls::RustlsConfig,
-    bindings: HashMap<[u8; 32], String>,
+    bindings: HashMap<CertPin, String>,
 ) -> PeerBindingAcceptor {
     serve_rustls_acceptor_with_bindings(config, Some(bindings), None)
 }

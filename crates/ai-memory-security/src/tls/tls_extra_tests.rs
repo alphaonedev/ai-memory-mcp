@@ -477,12 +477,12 @@ async fn test_load_mtls_rustls_config_missing_allowlist_errors() {
 
 #[test]
 fn resolve_bound_peer_id_matches_and_degrades() {
-    use sha2::{Digest, Sha256};
     let leaf = rustls::pki_types::CertificateDer::from(vec![1u8, 2, 3, 4]);
-    let fp: [u8; 32] = Sha256::digest([1u8, 2, 3, 4]).into();
-    let mut map: HashMap<[u8; 32], String> = HashMap::new();
-    map.insert(fp, "peer-x".to_string());
-    // Presenting leaf's fingerprint is bound → its operator peer-id.
+    let pin256 = CertPin::sha256_of_der(leaf.as_ref());
+    let pin384 = CertPin::sha384_of_der(leaf.as_ref());
+    let mut map: HashMap<CertPin, String> = HashMap::new();
+    map.insert(pin256, "peer-x".to_string());
+    // Presenting leaf's SHA-256 pin is bound → its operator peer-id.
     assert_eq!(
         resolve_bound_peer_id(Some(std::slice::from_ref(&leaf)), &map).as_deref(),
         Some("peer-x")
@@ -494,6 +494,26 @@ fn resolve_bound_peer_id_matches_and_degrades() {
     let other = rustls::pki_types::CertificateDer::from(vec![9u8, 9, 9]);
     assert_eq!(
         resolve_bound_peer_id(Some(std::slice::from_ref(&other)), &map),
+        None
+    );
+    // CNSA 2.0 SHA-384 pin resolves cleanly.
+    let map384 = HashMap::from([(pin384, "peer-cnsa2".to_string())]);
+    assert_eq!(
+        resolve_bound_peer_id(Some(std::slice::from_ref(&leaf)), &map384).as_deref(),
+        Some("peer-cnsa2")
+    );
+    // Dual pins agreeing on the same peer-id resolve cleanly.
+    let mut map_agree = map.clone();
+    map_agree.insert(pin384, "peer-x".to_string());
+    assert_eq!(
+        resolve_bound_peer_id(Some(std::slice::from_ref(&leaf)), &map_agree).as_deref(),
+        Some("peer-x")
+    );
+    // Conflicting SHA-384 vs SHA-256 bindings for the same cert fail closed (None).
+    let mut map_conflict = map;
+    map_conflict.insert(pin384, "peer-other".to_string());
+    assert_eq!(
+        resolve_bound_peer_id(Some(std::slice::from_ref(&leaf)), &map_conflict),
         None
     );
 }

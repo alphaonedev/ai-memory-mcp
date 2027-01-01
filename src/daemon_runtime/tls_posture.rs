@@ -40,25 +40,58 @@ pub(crate) async fn enforce_admin_header_trust_boot_gate(
 ) -> Result<()> {
     let posture_engaged = crate::security_profile::is_asi_hard()
         || crate::enterprise_federation_posture::resolve_enterprise_federation_posture_required()?;
-    if !(posture_engaged && crate::handlers::admin_role::admin_header_trust_enabled()) {
+    let header_trust_enabled = crate::handlers::admin_role::admin_header_trust_enabled();
+    if !(posture_engaged && header_trust_enabled) {
+        return Ok(());
+    }
+    let profile = crate::tls::resolve_tls_profile()?;
+    enforce_admin_header_trust_boot_gate_with_profile(
+        http_identity_mode,
+        agent_api_key_count,
+        mtls_allowlist,
+        posture_engaged,
+        header_trust_enabled,
+        profile,
+    )
+    .await
+}
+
+/// Pure profile-parameterised body of [`enforce_admin_header_trust_boot_gate`]
+/// so `cnsa2` + `sha384:` allowlist topologies are unit-testable without
+/// mutating process-global environment variables (`#3475`).
+pub(crate) async fn enforce_admin_header_trust_boot_gate_with_profile(
+    http_identity_mode: crate::config::HttpIdentityMode,
+    agent_api_key_count: usize,
+    mtls_allowlist: Option<&std::path::Path>,
+    posture_engaged: bool,
+    header_trust_enabled: bool,
+    profile: crate::tls::TlsProfile,
+) -> Result<()> {
+    if !(posture_engaged && header_trust_enabled) {
         return Ok(());
     }
     let mtls_allowlist_len = match mtls_allowlist {
-        Some(path) => crate::tls::load_fingerprint_allowlist(path)
-            .await
-            .with_context(|| {
-                format!(
-                    "#3065 admin-header-trust boot gate: cannot read the inbound mTLS \
-                     allowlist {}",
-                    path.display()
-                )
-            })?
-            .len(),
+        Some(path) => {
+            let allowlist = crate::tls::load_cert_pin_allowlist(path)
+                .await
+                .with_context(|| {
+                    format!(
+                        "#3065 admin-header-trust boot gate: cannot read the inbound mTLS \
+                         allowlist {}",
+                        path.display()
+                    )
+                })?;
+            if profile.requires_sha384_pins() {
+                allowlist.iter().filter(|pin| pin.is_sha384()).count()
+            } else {
+                allowlist.len()
+            }
+        }
         None => 0,
     };
     let inputs = crate::handlers::admin_role::AdminHeaderTrustBootInputs {
         posture_engaged,
-        header_trust_enabled: true,
+        header_trust_enabled,
         mtls_allowlist_len,
         attested_identity_enforced: http_identity_mode == crate::config::HttpIdentityMode::Enforce,
         agent_api_key_count,

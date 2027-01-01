@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use super::{
-    CertPeerBindingMode, CertPinAllowlistVerifier, FED_CERT_PEER_BINDING_ENV,
+    CertPeerBindingMode, CertPin, CertPinAllowlistVerifier, FED_CERT_PEER_BINDING_ENV,
     FED_CERT_PEER_BINDING_MAP_ENV, FED_PEER_FINGERPRINTS_ENV, FED_REQUIRE_SERVER_VERIFY_ENV,
     TlsProfile, load_cert_peer_binding_map, load_cert_pin_allowlist, resolve_tls_profile,
     rustls_pki_pem_iter_certs, rustls_pki_pem_parse_private_key, tls_crypto_provider_for_profile,
@@ -417,7 +417,7 @@ pub fn cert_peer_binding_mode() -> CertPeerBindingMode {
 /// `AI_MEMORY_FED_CERT_PEER_BINDING_MAP`. `Ok(None)` ⇒ env unset / empty ⇒
 /// no bindings (the byte-identical pre-#2045 path; the peer-binding
 /// acceptor is not installed).
-pub fn cert_peer_binding_map_from_env() -> Result<Option<HashMap<[u8; 32], String>>> {
+pub fn cert_peer_binding_map_from_env() -> Result<Option<HashMap<CertPin, String>>> {
     let Some(raw) = std::env::var_os(FED_CERT_PEER_BINDING_MAP_ENV) else {
         return Ok(None);
     };

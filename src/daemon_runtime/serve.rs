@@ -352,7 +352,7 @@ pub(super) fn init_banner_hooks_and_reload(
 /// ready for `axum_server::from_tcp` (`#3042`).
 pub(super) struct PreparedTlsListener {
     pub(super) tls_config: axum_server::tls_rustls::RustlsConfig,
-    pub(super) cert_peer_bindings: Option<std::collections::HashMap<[u8; 32], String>>,
+    pub(super) cert_peer_bindings: Option<std::collections::HashMap<tls::CertPin, String>>,
     pub(super) agent_table: Option<Arc<crate::mtls_agent_binding::AgentBindingTable>>,
     pub(super) listener: std::net::TcpListener,
 }
