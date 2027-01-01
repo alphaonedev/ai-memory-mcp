@@ -2858,8 +2858,8 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "942a7892743e21134308bc5c2cef0a4d",
         "942a7892743e21134308bc5c2cef0a4d",
         "818d00ad70266975cc1c0eb3c82dbaeb",
-        "726d8b17f695c1664f0be412facfd00a",
-        "90d5eee71ceb6eae10f9e449c7ee3af8",
+        "181dd4c7c4a237de3a5bd85d77ef5faa",
+        "7c017f279dde2d9f5fba16e453acead5",
     ]),
     ("tests/it_sqlite_a2a_coord/bench_verified_dispatch_1961.rs", &[
         "7fe03f7bf9a0408366a07028d71ae896",

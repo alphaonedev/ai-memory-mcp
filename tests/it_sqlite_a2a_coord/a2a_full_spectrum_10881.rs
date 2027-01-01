@@ -702,6 +702,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
             "--recovery-pubkey",
             &recovery_pub_b64,
         ])
+        .env_remove("AI_MEMORY_NO_CONFIG")
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", &xdg_dir)
         .env(WITNESS_KEY_DIR_ENV, &witness_dir)
@@ -731,6 +732,7 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
             "--tls-key",
             srv_key_path.to_str().expect("srv key"),
         ])
+        .env_remove("AI_MEMORY_NO_CONFIG")
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", &xdg_dir)
         .env("AI_MEMORY_SECURITY_PROFILE", "asi-hard")
@@ -1145,6 +1147,7 @@ fn serve_refuses_configured_a2a_grpc_bind_when_feature_omitted_10881() {
             "--tls-key",
             key.to_str().expect("key"),
         ])
+        .env_remove("AI_MEMORY_NO_CONFIG")
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", &xdg_dir)
         .env("AI_MEMORY_A2A_GRPC_BIND", "127.0.0.1:0")
