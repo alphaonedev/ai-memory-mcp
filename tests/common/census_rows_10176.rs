@@ -275,7 +275,7 @@ pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[
     ("tests/it_pg_residual/toon_meta_budget_3802.rs", 6, R_TOK_START),
     ("tests/it_pg_residual/transit_encryption_3705.rs", 10, R_TOK_START),
     ("tests/it_pg_residual/witness_key_dir_isolation_10421.rs", 20, R_TOK_START),
-    ("tests/it_sqlite_a2a_coord/a2a_full_spectrum_10881.rs", 8, R_TOK_START),
+    ("tests/it_sqlite_a2a_coord/a2a_full_spectrum_10881.rs", 6, R_TOK_START),
     ("tests/it_sqlite_a2a_coord/bench_verified_dispatch_1961.rs", 3, R_TOK_START),
     ("tests/it_sqlite_a2a_coord/cli_governance_check_action.rs", 5, R_TOK_START),
     ("tests/it_sqlite_a2a_coord/cli_install_capture_hook_3587.rs", 8, R_TOK_START),

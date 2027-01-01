@@ -1085,7 +1085,6 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
 fn serve_refuses_configured_a2a_grpc_bind_when_feature_omitted_10881() {
     use rcgen::{CertificateParams, DnType, KeyPair};
     use std::os::unix::fs::PermissionsExt as _;
-    use std::process::Command;
 
     let bin = env!("CARGO_BIN_EXE_ai-memory");
     let dir = scratch_dir("a2a-10881-grpc-refusal");
