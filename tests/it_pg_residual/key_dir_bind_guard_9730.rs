@@ -6263,7 +6263,7 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 471;
+const ALLOWED_SITES_COUNT: usize = 472;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 49;
 /// Rows of `NON_RUST`.

@@ -601,15 +601,20 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
     ai_memory::identity::mldsa87::save(&sender_pq, &key_dir).expect("save s pq");
 
     // Write minimal config.toml providing `api_key` (daemon refuses boot under
-    // `asi-hard` without configured `api_key`, #1458/#2046). Pass explicitly via
-    // `--config` so macOS (`dirs::config_dir` ignores XDG_CONFIG_HOME) and Linux
-    // resolve the exact same file.
+    // `asi-hard` without configured `api_key`, #1458/#2046). Write to BOTH
+    // `$XDG_CONFIG_HOME/ai-memory/config.toml` (Linux) AND
+    // `$HOME/Library/Application Support/ai-memory/config.toml` (macOS
+    // `dirs::config_dir()`).
+    let cfg_body = "api_key = \"master-10881-key-0123456789abcdef\"\n";
     let cfg_path = cfg_dir.join("config.toml");
-    std::fs::write(
-        &cfg_path,
-        "api_key = \"master-10881-key-0123456789abcdef\"\n",
-    )
-    .expect("write config.toml");
+    std::fs::write(&cfg_path, cfg_body).expect("write xdg config.toml");
+    let mac_cfg_dir = dir
+        .path()
+        .join("Library")
+        .join("Application Support")
+        .join("ai-memory");
+    std::fs::create_dir_all(&mac_cfg_dir).expect("mac cfg dir");
+    std::fs::write(mac_cfg_dir.join("config.toml"), cfg_body).expect("write mac config.toml");
 
     // Generate CA + server cert (localhost/127.0.0.1) + mTLS client cert.
     let ca_key = KeyPair::generate().expect("ca key");
@@ -690,8 +695,6 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
         .args([
             "--db",
             db_path.to_str().expect("db str"),
-            "--config",
-            cfg_path.to_str().expect("cfg str"),
             "--agent-id",
             sender_id,
             "audit",
@@ -718,8 +721,6 @@ async fn a2a_live_daemon_and_cli_e2e_under_asi_hard_cnsa2_mtls_and_hybrid_pqc_10
         .args([
             "--db",
             db_path.to_str().expect("db str"),
-            "--config",
-            cfg_path.to_str().expect("cfg str"),
             "serve",
             "--host",
             "127.0.0.1",
@@ -1106,12 +1107,16 @@ fn serve_refuses_configured_a2a_grpc_bind_when_feature_omitted_10881() {
     let xdg_dir = dir.path().join("xdg");
     let cfg_dir = xdg_dir.join("ai-memory");
     std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
+    let cfg_body = "api_key = \"grpc-refusal-key-0123456789abcdef\"\n";
     let cfg_path = cfg_dir.join("config.toml");
-    std::fs::write(
-        &cfg_path,
-        "api_key = \"grpc-refusal-key-0123456789abcdef\"\n",
-    )
-    .expect("config.toml");
+    std::fs::write(&cfg_path, cfg_body).expect("config.toml");
+    let mac_cfg_dir = dir
+        .path()
+        .join("Library")
+        .join("Application Support")
+        .join("ai-memory");
+    std::fs::create_dir_all(&mac_cfg_dir).expect("mac cfg dir");
+    std::fs::write(mac_cfg_dir.join("config.toml"), cfg_body).expect("mac config.toml");
 
     let srv_key = KeyPair::generate().expect("key");
     let mut params = CertificateParams::new(vec!["localhost".to_string()]).expect("params");
@@ -1130,8 +1135,6 @@ fn serve_refuses_configured_a2a_grpc_bind_when_feature_omitted_10881() {
         .args([
             "--db",
             db_path.to_str().expect("db"),
-            "--config",
-            cfg_path.to_str().expect("cfg"),
             "serve",
             "--host",
             "127.0.0.1",
