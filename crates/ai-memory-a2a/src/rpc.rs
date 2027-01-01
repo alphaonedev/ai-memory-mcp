@@ -5,7 +5,7 @@
 
 use serde_json::{Map, Value};
 
-use super::error::{A2A_PROTOCOL_VERSION, A2aError, JSONRPC_VERSION, MAX_ID_LEN};
+use super::error::{A2aError, JSONRPC_VERSION, MAX_ID_LEN};
 use super::wire::{JsonRpcId, Message, PartContent, Role, SendMessageRequest, methods};
 
 /// A parsed JSON-RPC request.
@@ -97,9 +97,17 @@ pub fn parse_rpc(body: &[u8]) -> Result<RpcRequest, (JsonRpcId, A2aError)> {
 /// # Errors
 ///
 /// `-32009` for any version other than `1.0`.
+/// Zero-allocation exact version-token matcher (`"1.0"`, verified symbolically
+/// by Kani `#10882`).
+#[must_use]
+pub(crate) const fn is_supported_version_bytes(raw: &[u8]) -> bool {
+    raw.len() == 3 && raw[0] == b'1' && raw[1] == b'.' && raw[2] == b'0'
+}
+
 pub fn check_version(header: Option<&str>) -> Result<(), A2aError> {
     match header.map(str::trim) {
-        None | Some(A2A_PROTOCOL_VERSION) => Ok(()),
+        None => Ok(()),
+        Some(v) if is_supported_version_bytes(v.as_bytes()) => Ok(()),
         Some(_) => Err(A2aError::version_not_supported()),
     }
 }

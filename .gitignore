@@ -107,3 +107,6 @@ coverage/*.profdata
 # release-time artifact generated fresh per tag in CI and attached to the
 # GitHub Release; never committed to the tree.
 /*.cdx.json
+
+# Lean 4 / Lake build cache for formal proofs (#10882)
+proofs/lean/.lake/

@@ -21,8 +21,10 @@ use super::public_url::valid_public_url;
 use super::wire::{AgentCard, AgentCardSignature, AgentSkill};
 use super::{agent_card, to_value};
 
-/// Required JWS `alg` header value (pinned; `none` and all others rejected).
+/// Classical JWS `alg` header value (pinned; `none` and all unlisted algs rejected).
 pub const JWS_ALG_EDDSA: &str = "EdDSA";
+/// Post-quantum FIPS 204 ML-DSA-87 JWS `alg` header value (CNSA 2.0, `#10881`).
+pub const JWS_ALG_MLDSA87: &str = "ML-DSA-87";
 /// Longest accepted JWS `kid` value.
 pub const MAX_JWS_KID_LEN: usize = 128;
 /// Maximum number of detached signatures accepted on a single Agent Card.
@@ -324,6 +326,145 @@ pub fn attach_agent_card_signature(
     Ok(sig)
 }
 
+/// Produce a detached RFC 7515 / RFC 7797 JWS signature over the strict JCS
+/// canonical bytes of `card`, pinned to `alg = "ML-DSA-87"` and `kid` (`#10881`).
+///
+/// `sign_fn` receives the exact JWS signing input (`base64url(protected) || '.' || base64url(jcs(card))`)
+/// and must return a raw 4,627-byte FIPS 204 ML-DSA-87 signature.
+///
+/// # Errors
+///
+/// Returns [`CardJwsError`] if `kid` is invalid, `card` fails strict public
+/// canonicalization, or `sign_fn` fails / returns a non-4,627-byte signature.
+pub fn sign_agent_card_mldsa87<F>(
+    card: &AgentCard,
+    kid: &str,
+    sign_fn: F,
+) -> Result<AgentCardSignature, CardJwsError>
+where
+    F: FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+{
+    validate_kid(kid)?;
+    let payload_jcs = public_agent_card_jcs(card)?;
+    let protected_jcs = to_jcs_bytes(&ProtectedHeader {
+        alg: JWS_ALG_MLDSA87,
+        kid,
+    })?;
+    let protected_b64 = URL_SAFE_NO_PAD.encode(&protected_jcs);
+    let input = signing_input(&protected_b64, &payload_jcs);
+    let sig_bytes = sign_fn(&input).map_err(|_| CardJwsError::InvalidSignature)?;
+    if sig_bytes.len() != super::attestation::MLDSA87_SIGNATURE_LEN {
+        return Err(CardJwsError::InvalidSignature);
+    }
+    Ok(AgentCardSignature {
+        protected: protected_b64,
+        signature: URL_SAFE_NO_PAD.encode(&sig_bytes),
+        header: None,
+    })
+}
+
+/// Sign `card` with FIPS 204 ML-DSA-87 (`alg = "ML-DSA-87"`) and append the
+/// detached [`AgentCardSignature`] to `card.signatures` (`#10881`).
+///
+/// # Errors
+///
+/// Propagates errors from [`sign_agent_card_mldsa87`].
+pub fn attach_agent_card_signature_mldsa87<F>(
+    card: &mut AgentCard,
+    kid: &str,
+    sign_fn: F,
+) -> Result<AgentCardSignature, CardJwsError>
+where
+    F: FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+{
+    let sig = sign_agent_card_mldsa87(card, kid, sign_fn)?;
+    card.signatures
+        .get_or_insert_with(Vec::new)
+        .push(sig.clone());
+    Ok(sig)
+}
+
+/// Pinned JWS algorithms accepted on A2A Agent Cards (`#10882` Kani + Lean 4 Trust Kernel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinnedJwsAlg {
+    /// Classical Ed25519 (`"EdDSA"`).
+    EdDsa,
+    /// Post-quantum FIPS 204 ML-DSA-87 (`"ML-DSA-87"`).
+    MlDsa87,
+}
+
+/// Zero-allocation byte-level JWS `alg` classifier (`#10882` Kani + Lean 4
+/// Trust Kernel — called directly by [`classify_jws_alg`] so Kani can prove
+/// fail-closed rejection symbolically across ALL arbitrary byte slices).
+#[must_use]
+pub const fn classify_jws_alg_bytes(raw: &[u8]) -> Option<PinnedJwsAlg> {
+    if raw.len() == 5
+        && raw[0] == b'E'
+        && raw[1] == b'd'
+        && raw[2] == b'D'
+        && raw[3] == b'S'
+        && raw[4] == b'A'
+    {
+        return Some(PinnedJwsAlg::EdDsa);
+    }
+    if raw.len() == 9
+        && raw[0] == b'M'
+        && raw[1] == b'L'
+        && raw[2] == b'-'
+        && raw[3] == b'D'
+        && raw[4] == b'S'
+        && raw[5] == b'A'
+        && raw[6] == b'-'
+        && raw[7] == b'8'
+        && raw[8] == b'7'
+    {
+        return Some(PinnedJwsAlg::MlDsa87);
+    }
+    None
+}
+
+/// Strictly classify a JWS `alg` header string (`"EdDSA"` or `"ML-DSA-87"` ONLY;
+/// `"none"` and all other values fail closed with `UnsupportedAlgorithm`).
+///
+/// # Errors
+///
+/// Returns [`CardJwsError::UnsupportedAlgorithm`] for any unlisted `alg`.
+pub fn classify_jws_alg(raw: &str) -> Result<PinnedJwsAlg, CardJwsError> {
+    classify_jws_alg_bytes(raw.as_bytes())
+        .ok_or_else(|| CardJwsError::UnsupportedAlgorithm(raw.to_string()))
+}
+
+/// Verify that selective Agent Card verification satisfied every required
+/// algorithm pin (`#10882` Kani + Lean 4 Trust Kernel).
+///
+/// # Errors
+///
+/// Returns [`CardJwsError::MissingSignature`] if a required algorithm did not
+/// verify at least once.
+pub const fn check_selective_card_verified(
+    require_ed25519: bool,
+    require_mldsa87: bool,
+    verified_ed25519: usize,
+    verified_mldsa87: usize,
+) -> Result<(), CardJwsError> {
+    if require_ed25519 && verified_ed25519 == 0 {
+        return Err(CardJwsError::MissingSignature);
+    }
+    if require_mldsa87 && verified_mldsa87 == 0 {
+        return Err(CardJwsError::MissingSignature);
+    }
+    Ok(())
+}
+
+/// Verified detached Agent Card JWS entry naming both `alg` and `kid`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedCardSignature {
+    /// Verified JWS algorithm (`"EdDSA"` or `"ML-DSA-87"`).
+    pub alg: &'static str,
+    /// Verified enrolled key identifier.
+    pub kid: String,
+}
+
 /// Strict JSON value deserializer that rejects duplicate object keys at any
 /// nesting depth and bounds container depth at [`MAX_JCS_DEPTH`].
 impl<'de> serde::de::DeserializeSeed<'de> for NoDupSeed {
@@ -567,6 +708,274 @@ pub fn verify_raw_agent_card_jws(
         .map_err(|e| CardJwsError::AllowlistViolation(format!("invalid AgentCard JSON: {e}")))?;
     let kids = verify_signed_agent_card(&card, resolve_key)?;
     Ok((card, kids))
+}
+
+/// Verify a single detached JWS [`AgentCardSignature`] supporting both
+/// `EdDSA` (Ed25519) and `ML-DSA-87` (FIPS 204 CNSA 2.0) with strict alg-to-key
+/// pinning (`#10881`).
+///
+/// # Errors
+///
+/// Returns [`CardJwsError`] on any header, canonicalization, key-lookup, or
+/// signature verification failure.
+pub fn verify_agent_card_signature_pqc<KE, KP, VP>(
+    card: &AgentCard,
+    sig: &AgentCardSignature,
+    resolve_ed25519: KE,
+    resolve_mldsa87: KP,
+    verify_mldsa87: VP,
+) -> Result<VerifiedCardSignature, CardJwsError>
+where
+    KE: Fn(&str) -> Option<VerifyingKey>,
+    KP: Fn(&str) -> Option<Vec<u8>>,
+    VP: Fn(&[u8], &[u8], &[u8]) -> bool,
+{
+    if let Some(hdr) = &sig.header {
+        let key = hdr
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| FIELD_HEADER.to_string());
+        return Err(CardJwsError::ForbiddenHeaderParameter(key));
+    }
+    let protected_bytes = decode_b64url_strict(&sig.protected, FIELD_PROTECTED)?;
+    let protected_val = parse_json_no_duplicates(&protected_bytes)?;
+    let Some(protected_obj) = protected_val.as_object() else {
+        return Err(CardJwsError::InvalidProtectedHeader(
+            "protected header must be a JSON object".to_string(),
+        ));
+    };
+    for key in protected_obj.keys() {
+        if !JWS_PROTECTED_ALLOWLIST.contains(&key.as_str()) {
+            return Err(CardJwsError::ForbiddenHeaderParameter(key.clone()));
+        }
+    }
+    let canonical_protected = canonical_jcs_bytes(&protected_val)?;
+    if canonical_protected != protected_bytes {
+        return Err(CardJwsError::InvalidProtectedHeader(
+            "protected header must be RFC 8785 JCS canonical".to_string(),
+        ));
+    }
+    let alg = protected_obj
+        .get(FIELD_ALG)
+        .and_then(Value::as_str)
+        .ok_or_else(|| CardJwsError::UnsupportedAlgorithm("<missing>".to_string()))?;
+    let kid = protected_obj
+        .get(FIELD_KID)
+        .and_then(Value::as_str)
+        .ok_or(CardJwsError::InvalidKid)?;
+    validate_kid(kid)?;
+    let sig_bytes = decode_b64url_strict(&sig.signature, FIELD_SIGNATURE)?;
+    let payload_jcs = public_agent_card_jcs(card)?;
+    let input = signing_input(&sig.protected, &payload_jcs);
+
+    match alg {
+        JWS_ALG_EDDSA => {
+            let key =
+                resolve_ed25519(kid).ok_or_else(|| CardJwsError::UnknownKeyId(kid.to_string()))?;
+            let sig_arr: [u8; 64] = sig_bytes
+                .try_into()
+                .map_err(|_| CardJwsError::InvalidSignature)?;
+            let signature = Signature::from_bytes(&sig_arr);
+            key.verify_strict(&input, &signature)
+                .map_err(|_| CardJwsError::InvalidSignature)?;
+            Ok(VerifiedCardSignature {
+                alg: JWS_ALG_EDDSA,
+                kid: kid.to_string(),
+            })
+        }
+        JWS_ALG_MLDSA87 => {
+            let pk =
+                resolve_mldsa87(kid).ok_or_else(|| CardJwsError::UnknownKeyId(kid.to_string()))?;
+            if pk.len() != super::attestation::MLDSA87_PUBLIC_KEY_LEN
+                || sig_bytes.len() != super::attestation::MLDSA87_SIGNATURE_LEN
+            {
+                return Err(CardJwsError::InvalidSignature);
+            }
+            if !verify_mldsa87(&pk, &input, &sig_bytes) {
+                return Err(CardJwsError::InvalidSignature);
+            }
+            Ok(VerifiedCardSignature {
+                alg: JWS_ALG_MLDSA87,
+                kid: kid.to_string(),
+            })
+        }
+        other => Err(CardJwsError::UnsupportedAlgorithm(other.to_string())),
+    }
+}
+
+/// Verify every detached JWS entry in `card.signatures` supporting `EdDSA` and
+/// `ML-DSA-87` (`#10881`). Rejects duplicate `kid`s, unknown `alg`s, and
+/// forged signatures fail-closed.
+///
+/// # Errors
+///
+/// Returns [`CardJwsError`] on the first failed check.
+pub fn verify_signed_agent_card_pqc<KE, KP, VP>(
+    card: &AgentCard,
+    resolve_ed25519: KE,
+    resolve_mldsa87: KP,
+    verify_mldsa87: VP,
+) -> Result<Vec<VerifiedCardSignature>, CardJwsError>
+where
+    KE: Fn(&str) -> Option<VerifyingKey>,
+    KP: Fn(&str) -> Option<Vec<u8>>,
+    VP: Fn(&[u8], &[u8], &[u8]) -> bool,
+{
+    let sigs = card
+        .signatures
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or(CardJwsError::MissingSignature)?;
+    if sigs.len() > MAX_AGENT_CARD_SIGNATURES {
+        return Err(CardJwsError::TooManySignatures(sigs.len()));
+    }
+    let mut seen = HashSet::with_capacity(sigs.len());
+    let mut out = Vec::with_capacity(sigs.len());
+    for sig in sigs {
+        let verified = verify_agent_card_signature_pqc(
+            card,
+            sig,
+            &resolve_ed25519,
+            &resolve_mldsa87,
+            &verify_mldsa87,
+        )?;
+        if !seen.insert(verified.kid.clone()) {
+            return Err(CardJwsError::DuplicateKeyId(verified.kid));
+        }
+        out.push(verified);
+    }
+    Ok(out)
+}
+
+/// Parse raw JSON Agent Card bytes rejecting duplicate keys at any nesting
+/// depth and verifying every detached JWS signature (`EdDSA` and `ML-DSA-87`)
+/// whose algorithm is enabled by the caller (`#10881`).
+///
+/// - When `require_ed25519` is `true`, EVERY `EdDSA` signature MUST verify and
+///   at least one `EdDSA` signature MUST be present.
+/// - When `require_mldsa87` is `true`, EVERY `ML-DSA-87` signature MUST verify
+///   and at least one `ML-DSA-87` signature MUST be present.
+/// - Duplicate JSON keys, duplicate `kid`s, forbidden header parameters,
+///   non-canonical protected headers, and unknown `alg` values (`none`, `HS256`,
+///   etc.) are ALWAYS refused fail-closed on every entry.
+///
+/// # Errors
+///
+/// Returns [`CardJwsError`] on any parse, structural, duplicate-key, algorithm,
+/// missing-required-algorithm, or cryptographic verification failure.
+pub fn verify_raw_agent_card_jws_pqc_selective<KE, KP, VP>(
+    raw: &[u8],
+    require_ed25519: bool,
+    require_mldsa87: bool,
+    resolve_ed25519: KE,
+    resolve_mldsa87: KP,
+    verify_mldsa87: VP,
+) -> Result<(AgentCard, Vec<VerifiedCardSignature>), CardJwsError>
+where
+    KE: Fn(&str) -> Option<VerifyingKey>,
+    KP: Fn(&str) -> Option<Vec<u8>>,
+    VP: Fn(&[u8], &[u8], &[u8]) -> bool,
+{
+    let value = parse_json_no_duplicates(raw)?;
+    let card: AgentCard = serde_json::from_value(value)
+        .map_err(|e| CardJwsError::AllowlistViolation(format!("invalid AgentCard JSON: {e}")))?;
+    let sigs = card
+        .signatures
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or(CardJwsError::MissingSignature)?;
+    if sigs.len() > MAX_AGENT_CARD_SIGNATURES {
+        return Err(CardJwsError::TooManySignatures(sigs.len()));
+    }
+    let mut seen_kids = HashSet::with_capacity(sigs.len());
+    let mut verified = Vec::with_capacity(sigs.len());
+    for sig in sigs {
+        if let Some(hdr) = &sig.header {
+            let key = hdr
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| FIELD_HEADER.to_string());
+            return Err(CardJwsError::ForbiddenHeaderParameter(key));
+        }
+        let protected_bytes = decode_b64url_strict(&sig.protected, FIELD_PROTECTED)?;
+        let protected_val = parse_json_no_duplicates(&protected_bytes)?;
+        let Some(protected_obj) = protected_val.as_object() else {
+            return Err(CardJwsError::InvalidProtectedHeader(
+                "protected header must be a JSON object".to_string(),
+            ));
+        };
+        for key in protected_obj.keys() {
+            if !JWS_PROTECTED_ALLOWLIST.contains(&key.as_str()) {
+                return Err(CardJwsError::ForbiddenHeaderParameter(key.clone()));
+            }
+        }
+        if canonical_jcs_bytes(&protected_val)? != protected_bytes {
+            return Err(CardJwsError::InvalidProtectedHeader(
+                "protected header must be RFC 8785 JCS canonical".to_string(),
+            ));
+        }
+        let alg = protected_obj
+            .get(FIELD_ALG)
+            .and_then(Value::as_str)
+            .ok_or_else(|| CardJwsError::UnsupportedAlgorithm("<missing>".to_string()))?;
+        let kid = protected_obj
+            .get(FIELD_KID)
+            .and_then(Value::as_str)
+            .ok_or(CardJwsError::InvalidKid)?;
+        validate_kid(kid)?;
+        if !seen_kids.insert(kid.to_string()) {
+            return Err(CardJwsError::DuplicateKeyId(kid.to_string()));
+        }
+        match classify_jws_alg(alg)? {
+            PinnedJwsAlg::EdDsa if !require_ed25519 => {
+                // Validated header/kid uniqueness; sibling EdDSA skipped when caller pinned ML-DSA-87 only.
+            }
+            PinnedJwsAlg::MlDsa87 if !require_mldsa87 => {
+                // Validated header/kid uniqueness; sibling ML-DSA-87 skipped when caller pinned EdDSA only.
+            }
+            PinnedJwsAlg::EdDsa | PinnedJwsAlg::MlDsa87 => {
+                let v = verify_agent_card_signature_pqc(
+                    &card,
+                    sig,
+                    &resolve_ed25519,
+                    &resolve_mldsa87,
+                    &verify_mldsa87,
+                )?;
+                verified.push(v);
+            }
+        }
+    }
+    let verified_ed = verified.iter().filter(|v| v.alg == JWS_ALG_EDDSA).count();
+    let verified_pq = verified.iter().filter(|v| v.alg == JWS_ALG_MLDSA87).count();
+    check_selective_card_verified(require_ed25519, require_mldsa87, verified_ed, verified_pq)?;
+    Ok((card, verified))
+}
+
+/// Parse raw JSON Agent Card bytes rejecting duplicate keys and verify every
+/// detached JWS signature (`EdDSA` and `ML-DSA-87`) strictly (`#10881`).
+///
+/// # Errors
+///
+/// Returns [`CardJwsError`] on parse, canonicalization, or verification failure.
+pub fn verify_raw_agent_card_jws_pqc<KE, KP, VP>(
+    raw: &[u8],
+    resolve_ed25519: KE,
+    resolve_mldsa87: KP,
+    verify_mldsa87: VP,
+) -> Result<(AgentCard, Vec<VerifiedCardSignature>), CardJwsError>
+where
+    KE: Fn(&str) -> Option<VerifyingKey>,
+    KP: Fn(&str) -> Option<Vec<u8>>,
+    VP: Fn(&[u8], &[u8], &[u8]) -> bool,
+{
+    let value = parse_json_no_duplicates(raw)?;
+    let card: AgentCard = serde_json::from_value(value)
+        .map_err(|e| CardJwsError::AllowlistViolation(format!("invalid AgentCard JSON: {e}")))?;
+    let verified =
+        verify_signed_agent_card_pqc(&card, resolve_ed25519, resolve_mldsa87, verify_mldsa87)?;
+    Ok((card, verified))
 }
 
 #[cfg(test)]

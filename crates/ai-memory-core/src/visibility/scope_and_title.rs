@@ -282,15 +282,17 @@ pub fn narrowest_scope(rows: &[Memory]) -> crate::models::namespace::MemoryScope
 /// alone.
 #[must_use]
 pub fn is_visible_to_scope_agent(mem: &Memory, as_agent: &str, caller: Option<&str>) -> bool {
-    match classify_scope(&mem.id, &mem.namespace, &mem.metadata) {
-        ScopeArm::OwnerPrivate => {
-            caller.is_some_and(|c| private_visible(&mem.namespace, &mem.metadata, c))
-        }
-        ScopeArm::Broad => true,
-        ScopeArm::Subtree(ancestor_idx) => {
-            scope_subtree_visible(&mem.namespace, as_agent, ancestor_idx)
-        }
-    }
+    use crate::trust_kernel::visibility_iso::{VisScopeArm, evaluate_scope_agent_visibility};
+    let (arm, subtree_ok) = match classify_scope(&mem.id, &mem.namespace, &mem.metadata) {
+        ScopeArm::OwnerPrivate => (VisScopeArm::OwnerPrivate, false),
+        ScopeArm::Broad => (VisScopeArm::Broad, false),
+        ScopeArm::Subtree(ancestor_idx) => (
+            VisScopeArm::Subtree(u8::try_from(ancestor_idx).unwrap_or(0)),
+            scope_subtree_visible(&mem.namespace, as_agent, ancestor_idx),
+        ),
+    };
+    let caller_priv_ok = caller.is_some_and(|c| private_visible(&mem.namespace, &mem.metadata, c));
+    evaluate_scope_agent_visibility(arm, caller.is_some(), caller_priv_ok, subtree_ok)
 }
 
 /// Owner / inbox-target check for a `scope=private` (or default) row.
@@ -304,29 +306,31 @@ pub fn is_visible_to_scope_agent(mem: &Memory, as_agent: &str, caller: Option<&s
 /// NULL and never equals `''`, so this aligns SQLite and the in-process
 /// re-checks with it.
 pub(super) fn private_visible(namespace: &str, metadata: &serde_json::Value, caller: &str) -> bool {
-    if caller.trim().is_empty() {
-        return false;
-    }
     let owner = metadata
         .get(crate::META_KEY_AGENT_ID)
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    if owner == caller {
-        return true;
-    }
     let target = metadata
         .get(crate::META_KEY_TARGET_AGENT_ID)
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    target == caller
-        || (namespace.strip_prefix(crate::LEGACY_INBOX_NAMESPACE_PREFIX) == Some(caller)
-            && !metadata
-                .as_object()
-                .is_some_and(|m| m.contains_key(crate::META_KEY_TARGET_AGENT_ID))
-            && metadata
-                .get(crate::META_KEY_RECIPIENT_AGENT_ID)
-                .and_then(serde_json::Value::as_str)
-                == Some(caller))
+    let legacy_inbox_ns =
+        namespace.strip_prefix(crate::LEGACY_INBOX_NAMESPACE_PREFIX) == Some(caller);
+    let has_target_key = metadata
+        .as_object()
+        .is_some_and(|m| m.contains_key(crate::META_KEY_TARGET_AGENT_ID));
+    let recipient_matches = metadata
+        .get(crate::META_KEY_RECIPIENT_AGENT_ID)
+        .and_then(serde_json::Value::as_str)
+        == Some(caller);
+    crate::trust_kernel::visibility_iso::evaluate_private_visible(
+        caller.trim().is_empty(),
+        owner == caller,
+        target == caller,
+        legacy_inbox_ns,
+        has_target_key,
+        recipient_matches,
+    )
 }
 
 /// #1921 — subtree gate for `team` / `unit` / `org` scope. `ancestor_idx`
@@ -356,7 +360,10 @@ pub(super) fn scope_subtree_visible(namespace: &str, caller: &str, ancestor_idx:
 /// replaces.
 #[must_use]
 pub fn namespace_subtree_contains(prefix: &str, namespace: &str) -> bool {
-    namespace == prefix || namespace.starts_with(&format!("{prefix}/"))
+    crate::trust_kernel::visibility_iso::namespace_subtree_contains_bytes(
+        prefix.as_bytes(),
+        namespace.as_bytes(),
+    )
 }
 
 /// v1.0.0 [#3505](https://github.com/alphaonedev/ai-memory-mcp/issues/3505) —

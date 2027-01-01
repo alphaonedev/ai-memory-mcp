@@ -116,27 +116,36 @@ impl TlsProfile {
         }
     }
 
+    const fn to_kernel_kind(self) -> ai_memory_core::trust_kernel::pqc_suite::TlsProfileKind {
+        use ai_memory_core::trust_kernel::pqc_suite::TlsProfileKind;
+        match self {
+            Self::Interop => TlsProfileKind::Interop,
+            Self::Cnsa2 => TlsProfileKind::Cnsa2,
+            Self::Classical => TlsProfileKind::Classical,
+        }
+    }
+
     /// True iff this profile is [`TlsProfile::Cnsa2`].
     #[must_use]
     pub const fn is_cnsa2(self) -> bool {
-        matches!(self, Self::Cnsa2)
+        ai_memory_core::trust_kernel::pqc_suite::tls_profile_requirements(self.to_kernel_kind())
+            .tls13_only
     }
 
     /// True iff this profile offers post-quantum key exchange (`X25519MLKEM768`
     /// or `MLKEM1024`).
     #[must_use]
     pub const fn pq_kx_enabled(self) -> bool {
-        match self {
-            Self::Interop | Self::Cnsa2 => true,
-            Self::Classical => false,
-        }
+        ai_memory_core::trust_kernel::pqc_suite::tls_profile_requirements(self.to_kernel_kind())
+            .pq_kx_enabled
     }
 
     /// True iff this profile requires SHA-384 certificate pins (rejecting
     /// SHA-256-only pins fail-closed).
     #[must_use]
     pub const fn requires_sha384_pins(self) -> bool {
-        matches!(self, Self::Cnsa2)
+        ai_memory_core::trust_kernel::pqc_suite::tls_profile_requirements(self.to_kernel_kind())
+            .requires_sha384_pins
     }
 
     /// Canonical name of the first-preference TLS key-exchange group for

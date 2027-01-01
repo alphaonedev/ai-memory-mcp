@@ -74,25 +74,43 @@ struct CardSigningState {
     signing_key: ed25519_dalek::SigningKey,
 }
 
+struct CardPqSigningState {
+    kid: String,
+    keypair: std::sync::Arc<crate::identity::mldsa87::MlDsa87Keypair>,
+}
+
+type CardCacheEntry = (String, Option<String>, Option<String>, Value);
+
 static CARD_SIGNING_KEY: OnceLock<RwLock<Option<CardSigningState>>> = OnceLock::new();
-static CARD_CACHE: OnceLock<RwLock<Option<(String, Option<String>, Value)>>> = OnceLock::new();
+static CARD_PQ_SIGNING_KEY: OnceLock<RwLock<Option<CardPqSigningState>>> = OnceLock::new();
+static CARD_CACHE: OnceLock<RwLock<Option<CardCacheEntry>>> = OnceLock::new();
 static CARD_RATE_LIMITER: OnceLock<Mutex<std::collections::HashMap<String, (Instant, u32)>>> =
     OnceLock::new();
 static ATTEST_KEYS: OnceLock<
     RwLock<std::collections::HashMap<(String, String), ed25519_dalek::VerifyingKey>>,
 > = OnceLock::new();
+static ATTEST_PQ_KEYS: OnceLock<RwLock<std::collections::HashMap<(String, String), Vec<u8>>>> =
+    OnceLock::new();
 
 fn card_signing_slot() -> &'static RwLock<Option<CardSigningState>> {
     CARD_SIGNING_KEY.get_or_init(|| RwLock::new(None))
 }
 
-fn card_cache_slot() -> &'static RwLock<Option<(String, Option<String>, Value)>> {
+fn card_pq_signing_slot() -> &'static RwLock<Option<CardPqSigningState>> {
+    CARD_PQ_SIGNING_KEY.get_or_init(|| RwLock::new(None))
+}
+
+fn card_cache_slot() -> &'static RwLock<Option<CardCacheEntry>> {
     CARD_CACHE.get_or_init(|| RwLock::new(None))
 }
 
 fn attest_keys_slot()
 -> &'static RwLock<std::collections::HashMap<(String, String), ed25519_dalek::VerifyingKey>> {
     ATTEST_KEYS.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
+}
+
+fn attest_pq_keys_slot() -> &'static RwLock<std::collections::HashMap<(String, String), Vec<u8>>> {
+    ATTEST_PQ_KEYS.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
 }
 
 /// Toggle public `GET /.well-known/agent-card.json` (`[a2a].public_agent_card`).
@@ -117,6 +135,20 @@ pub fn set_agent_card_signing_key(kid: String, signing_key: ed25519_dalek::Signi
     }
 }
 
+/// Install the enrolled daemon FIPS 204 ML-DSA-87 keypair used to attach a
+/// post-quantum `alg = "ML-DSA-87"` detached JWS signature to the public Agent Card (`#10881`).
+pub fn set_agent_card_pq_signing_key(
+    kid: String,
+    keypair: std::sync::Arc<crate::identity::mldsa87::MlDsa87Keypair>,
+) {
+    if let Ok(mut guard) = card_pq_signing_slot().write() {
+        *guard = Some(CardPqSigningState { kid, keypair });
+    }
+    if let Ok(mut cache) = card_cache_slot().write() {
+        *cache = None;
+    }
+}
+
 /// Enroll a verifying key id bound strictly to `agent_id` for CV-A2 A2A attestation.
 pub fn enroll_attestation_verifying_key(
     agent_id: String,
@@ -128,11 +160,31 @@ pub fn enroll_attestation_verifying_key(
     }
 }
 
-fn lookup_attestation_key(agent_id: &str, kid: &str) -> Option<ed25519_dalek::VerifyingKey> {
+/// Enroll a raw 2,592-byte FIPS 204 ML-DSA-87 verifying key bound strictly to
+/// `agent_id` and `kid` for PQC A2A attestation (`#10881`).
+pub fn enroll_attestation_pq_verifying_key(agent_id: String, kid: String, pk: Vec<u8>) {
+    if pk.len() == a2a::MLDSA87_PUBLIC_KEY_LEN
+        && let Ok(mut guard) = attest_pq_keys_slot().write()
+    {
+        guard.insert((agent_id, kid), pk);
+    }
+}
+
+pub(super) fn lookup_attestation_key(
+    agent_id: &str,
+    kid: &str,
+) -> Option<ed25519_dalek::VerifyingKey> {
     attest_keys_slot()
         .read()
         .ok()
         .and_then(|g| g.get(&(agent_id.to_string(), kid.to_string())).copied())
+}
+
+pub(super) fn lookup_attestation_pq_key(agent_id: &str, kid: &str) -> Option<Vec<u8>> {
+    attest_pq_keys_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.get(&(agent_id.to_string(), kid.to_string())).cloned())
 }
 
 /// Resolve the active CV-A2 attestation policy from `asi-hard` and cross-org flags.
@@ -144,6 +196,60 @@ pub fn resolve_runtime_attestation_policy() -> A2aAttestationPolicy {
     A2aAttestationPolicy::resolve(asi_hard, cross_org)
 }
 
+/// Resolve the active deployment minimum A2A signature suite from
+/// `AI_MEMORY_SIGNATURE_SUITE` (`SuiteId`), giving A2A exact PQC parity with
+/// `ai-memory v1.1.0` (`#10881`).
+#[must_use]
+pub fn resolve_runtime_min_attestation_suite() -> a2a::A2aAttestationSuite {
+    match crate::identity::suite::active_signature_suite() {
+        crate::identity::suite::SuiteId::Ed25519Sha256 => a2a::A2aAttestationSuite::Ed25519,
+        crate::identity::suite::SuiteId::HybridEd25519MlDsa87 => {
+            a2a::A2aAttestationSuite::HybridEd25519MlDsa87
+        }
+        crate::identity::suite::SuiteId::MlDsa87 => a2a::A2aAttestationSuite::MlDsa87,
+        _ => a2a::A2aAttestationSuite::MlDsa87,
+    }
+}
+
+/// Shared fail-closed inbound A2A attestation verifier used by both HTTP
+/// JSON-RPC (`POST /api/v1/a2a`) and Tier 2 gRPC (`SendMessage`) (`#10881`).
+pub(super) async fn verify_inbound_a2a_attestation(
+    app: &AppState,
+    agent: &str,
+    raw_hdr: Option<&str>,
+    payload: &[u8],
+) -> Result<A2aAttestationOutcome, A2aAttestationError> {
+    let env = a2a::parse_attestation_header(raw_hdr)?;
+    let policy = resolve_runtime_attestation_policy();
+    let min_suite = resolve_runtime_min_attestation_suite();
+    let resolved_keys = match env.as_ref() {
+        Some(parsed) => {
+            match store_ops::resolve_a2a_attestation_keys(app, agent, &parsed.kid).await {
+                Ok(keys) => keys,
+                Err(e) => {
+                    tracing::warn!(
+                        target: "a2a",
+                        agent_id = agent,
+                        "a2a attestation key resolution failed closed: {}",
+                        e.message
+                    );
+                    return Err(A2aAttestationError::UnknownKey);
+                }
+            }
+        }
+        None => None,
+    };
+    a2a::verify_request_attestation_pqc(
+        policy,
+        min_suite,
+        agent,
+        env.as_ref(),
+        payload,
+        |_, _| resolved_keys,
+        |pk, msg, sig| crate::identity::mldsa87::verify_mldsa87(pk, msg, sig).is_ok(),
+    )
+}
+
 /// Fail-closed boot check for CV-A2 A2A attestation policy.
 ///
 /// # Errors
@@ -152,7 +258,13 @@ pub fn resolve_runtime_attestation_policy() -> A2aAttestationPolicy {
 /// cross-org sovereign mode when no verifying keys are enrolled.
 pub fn validate_a2a_attestation_startup() -> Result<(), A2aAttestationError> {
     let policy = resolve_runtime_attestation_policy();
-    let has_keys = attest_keys_slot().read().is_ok_and(|g| !g.is_empty());
+    let has_ed = attest_keys_slot().read().is_ok_and(|g| !g.is_empty());
+    let has_pq = attest_pq_keys_slot().read().is_ok_and(|g| !g.is_empty());
+    let has_keys = match resolve_runtime_min_attestation_suite() {
+        a2a::A2aAttestationSuite::Ed25519 => has_ed || has_pq,
+        a2a::A2aAttestationSuite::HybridEd25519MlDsa87 => has_ed && has_pq,
+        a2a::A2aAttestationSuite::MlDsa87 => has_pq,
+    };
     a2a::validate_startup_policy(policy, has_keys)
 }
 
@@ -220,14 +332,19 @@ fn unauthenticated_response() -> Response {
 
 fn build_public_card_json(base_url: &str) -> A2aResult<Value> {
     let sig_guard = card_signing_slot().read().ok();
+    let pq_guard = card_pq_signing_slot().read().ok();
     let current_kid = sig_guard
+        .as_ref()
+        .and_then(|g| g.as_ref().map(|s| s.kid.clone()));
+    let current_pq_kid = pq_guard
         .as_ref()
         .and_then(|g| g.as_ref().map(|s| s.kid.clone()));
 
     if let Ok(cache) = card_cache_slot().read()
-        && let Some((cached_base, cached_kid, cached_val)) = cache.as_ref()
+        && let Some((cached_base, cached_kid, cached_pq_kid, cached_val)) = cache.as_ref()
         && cached_base == base_url
         && cached_kid == &current_kid
+        && cached_pq_kid == &current_pq_kid
     {
         return Ok(cached_val.clone());
     }
@@ -239,13 +356,27 @@ fn build_public_card_json(base_url: &str) -> A2aResult<Value> {
     if let Some(sign_state) = sig_guard.as_deref().and_then(Option::as_ref) {
         a2a::attach_agent_card_signature(&mut card, &sign_state.kid, &sign_state.signing_key)
             .map_err(|e| {
-                tracing::warn!(target: "a2a", "public agent card signing failed: {e}");
+                tracing::warn!(target: "a2a", "public agent card EdDSA signing failed: {e}");
                 A2aError::internal()
             })?;
     }
+    if let Some(pq_state) = pq_guard.as_deref().and_then(Option::as_ref) {
+        a2a::attach_agent_card_signature_mldsa87(&mut card, &pq_state.kid, |input| {
+            pq_state.keypair.sign(input).map_err(|e| e.to_string())
+        })
+        .map_err(|e| {
+            tracing::warn!(target: "a2a", "public agent card ML-DSA-87 signing failed: {e}");
+            A2aError::internal()
+        })?;
+    }
     let val = a2a::to_value(&card)?;
     if let Ok(mut cache) = card_cache_slot().write() {
-        *cache = Some((base_url.to_string(), current_kid, val.clone()));
+        *cache = Some((
+            base_url.to_string(),
+            current_kid,
+            current_pq_kid,
+            val.clone(),
+        ));
     }
     Ok(val)
 }
@@ -339,18 +470,7 @@ pub async fn a2a_rpc(State(app): State<AppState>, headers: HeaderMap, body: Byte
                 Err(_) => return attestation_forbidden_response(&A2aAttestationError::Malformed),
             },
         };
-        let env = match a2a::parse_attestation_header(raw_hdr) {
-            Ok(parsed) => parsed,
-            Err(e) => return attestation_forbidden_response(&e),
-        };
-        let policy = resolve_runtime_attestation_policy();
-        match a2a::verify_request_attestation(
-            policy,
-            &agent,
-            env.as_ref(),
-            &body,
-            lookup_attestation_key,
-        ) {
+        match verify_inbound_a2a_attestation(&app, &agent, raw_hdr, &body).await {
             Ok(outcome) => Some(outcome),
             Err(e) => return attestation_forbidden_response(&e),
         }
@@ -614,6 +734,16 @@ async fn send_message(
         );
         if let Some(kid) = outcome.kid() {
             stamp.insert(a2a::META_A2A_ATTEST_KID.to_string(), json!(kid));
+        }
+        if let Some(suite) = outcome.suite() {
+            stamp.insert(
+                a2a::META_A2A_ATTEST_SUITE.to_string(),
+                json!(suite.as_str()),
+            );
+            stamp.insert(
+                crate::models::field_names::ATTEST_LEVEL.to_string(),
+                json!(crate::identity::verify::AttestLevel::AgentAttested.as_str()),
+            );
         }
     }
     let (memory_id, pending) = match store_message(app, agent, recipient, &input.text, &stamp).await

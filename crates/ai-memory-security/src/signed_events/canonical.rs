@@ -112,18 +112,19 @@ pub fn chain_hash_v2_enabled() -> bool {
             .as_deref()
             .is_some_and(crate::security_profile::is_truthy)
     });
-    if !compat_requested {
-        return true;
-    }
-    if crate::security_profile::is_asi_hard() {
+    let is_asi_hard = crate::security_profile::is_asi_hard();
+    let v2 = ai_memory_core::trust_kernel::audit_chain::chain_hash_v2_enabled_policy(
+        compat_requested,
+        is_asi_hard,
+    );
+    if compat_requested && is_asi_hard {
         tracing::warn!(
             target: SIGNED_EVENTS_TRACE_TARGET,
             env = CHAIN_HASH_V1_COMPAT_ENV,
             "refusing AI_MEMORY_CHAIN_HASH_V1_COMPAT under asi-hard security profile; keeping transitive v2 chain hashes enabled"
         );
-        return true;
     }
-    false
+    v2
 }
 
 /// S3-P0-1 (#10830) — domain-separation prefix for transitive v2
@@ -153,8 +154,7 @@ const FIELD_SEP: u8 = 0x1F;
 /// tuples can never collide to the same canonical bytes. Mirrors
 /// `ReplayCache::fingerprint`'s discipline (`src/identity/replay.rs`).
 fn push_len_prefixed(out: &mut Vec<u8>, field: &[u8]) {
-    out.extend_from_slice(&(field.len() as u64).to_be_bytes());
-    out.extend_from_slice(field);
+    ai_memory_core::trust_kernel::audit_chain::push_lp_u64_be(out, field);
 }
 
 /// Canonical bytes used as the chain-hash input.

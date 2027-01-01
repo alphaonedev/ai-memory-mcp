@@ -275,6 +275,121 @@ pub(crate) async fn record_and_publish_delivery_event(
     }
 }
 
+/// Resolve all enrolled verifying keys (Ed25519 + optional FIPS 204 ML-DSA-87)
+/// strictly bound to `agent_id` and `kid` (`#10881`).
+///
+/// Resolution order (always strictly bound to `agent_id`, never cross-agent):
+/// 1. Static in-process enrollments (`ATTEST_KEYS` / `ATTEST_PQ_KEYS`).
+/// 2. Authoritative DB-bound Ed25519 public key (`app.store.agent_pubkey` on
+///    PostgreSQL, `db::agent_pubkey` on SQLite), accepting `kid == agent_id` or
+///    `kid == "sha256:<ed25519_pk_sha256_hex>"`. Storage failures propagate
+///    fail-closed (never silently downgraded).
+/// 3. `AI_MEMORY_KEY_DIR` (`keypair::default_key_dir()`):
+///    - Ed25519 key via `keypair::load(agent_id, &dir)` when not yet resolved
+///      from static/DB, matching the same `kid` rule.
+///    - FIPS 204 ML-DSA-87 public key via `mldsa87::load_public(agent_id, &dir)`
+///      when `<agent_id>.mldsa87.pub` is present, strictly bound to `agent_id`
+///      (matching `kid == agent_id`, `kid == "<agent_id>#mldsa87"`,
+///      `kid == "sha256:<mldsa87_pk_sha256_hex>"`, or the bound Ed25519 `sha256:`
+///      fingerprint for hybrid envelopes).
+pub(super) async fn resolve_a2a_attestation_keys(
+    app: &AppState,
+    agent_id: &str,
+    kid: &str,
+) -> A2aResult<Option<a2a::A2aAttestationVerifyingKeys>> {
+    use sha2::Digest as _;
+
+    fn sha256_kid(bytes: &[u8]) -> String {
+        let digest = sha2::Sha256::digest(bytes);
+        let mut hex = String::with_capacity(7 + 64);
+        hex.push_str("sha256:");
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        hex
+    }
+
+    let mut ed25519 = super::lookup_attestation_key(agent_id, kid);
+    let mut mldsa87 = super::lookup_attestation_pq_key(agent_id, kid);
+
+    // 2. Authoritative DB-bound Ed25519 public key (PG via SAL / SQLite via read pool).
+    if ed25519.is_none() {
+        let bound_b64: Option<String> = {
+            #[cfg(feature = "sal")]
+            if is_postgres(app) {
+                app.store
+                    .agent_pubkey(agent_id)
+                    .await
+                    .map_err(|e| store_failure(&e))?
+            } else {
+                let agent_owned = agent_id.to_string();
+                super::super::transport::flatten_db_op(
+                    super::super::read_pool::db_read_op(app.db.clone(), move |conn| {
+                        crate::db::agent_pubkey(conn, &agent_owned)
+                    })
+                    .await,
+                )
+                .map_err(|e| sqlite_failure(&e))?
+            }
+            #[cfg(not(feature = "sal"))]
+            {
+                let agent_owned = agent_id.to_string();
+                super::super::transport::flatten_db_op(
+                    super::super::read_pool::db_read_op(app.db.clone(), move |conn| {
+                        crate::db::agent_pubkey(conn, &agent_owned)
+                    })
+                    .await,
+                )
+                .map_err(|e| sqlite_failure(&e))?
+            }
+        };
+        if let Some(b64) = bound_b64
+            && let Ok(vk) = crate::identity::keypair::decode_public_base64(&b64)
+            && (kid == agent_id || kid == sha256_kid(vk.as_bytes()))
+        {
+            ed25519 = Some(vk);
+        }
+    }
+
+    // 3. AI_MEMORY_KEY_DIR fallback (Ed25519 + ML-DSA-87 public key).
+    if let Ok(key_dir) = crate::identity::keypair::default_key_dir() {
+        if ed25519.is_none()
+            && let Ok(kp) = crate::identity::keypair::load(agent_id, &key_dir)
+            && (kid == agent_id || kid == sha256_kid(kp.public.as_bytes()))
+        {
+            ed25519 = Some(kp.public);
+        }
+        if mldsa87.is_none()
+            && crate::identity::mldsa87::agent_mldsa87_pub_path(&key_dir, agent_id).exists()
+        {
+            let pq_pk = crate::identity::mldsa87::load_public(agent_id, &key_dir).map_err(|e| {
+                tracing::warn!(
+                    target: "a2a",
+                    agent_id,
+                    "failed loading enrolled ML-DSA-87 public key (fail-closed): {e}"
+                );
+                A2aError::internal()
+            })?;
+            let pq_kid_match = kid == agent_id
+                || kid == format!("{agent_id}#mldsa87")
+                || kid == sha256_kid(&pq_pk)
+                || ed25519.is_some();
+            if pq_kid_match {
+                mldsa87 = Some(pq_pk);
+            }
+        }
+    }
+    if mldsa87.is_none() && ed25519.is_some() {
+        mldsa87 = super::lookup_attestation_pq_key(agent_id, agent_id);
+    }
+
+    if ed25519.is_none() && mldsa87.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(a2a::A2aAttestationVerifyingKeys { ed25519, mldsa87 }))
+}
+
 /// Store the message in `recipient`'s inbox (`_inbox/<recipient>`) through the
 /// native notify path (quota, TTL, wake bus, webhooks, federation fan-out) as
 /// authenticated `sender`, with the system stamp applied at memory formation.
@@ -287,16 +402,41 @@ pub(super) async fn store_message(
     text: &str,
     stamp: &serde_json::Map<String, Value>,
 ) -> A2aResult<(String, bool)> {
-    // #10830 (`S3-P1-1`) — A2A message delivery presents no caller Ed25519
-    // write signature; refuse under `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
-    // `asi-hard`.
-    if crate::identity::attest::global_strict_attestation_enabled() {
+    // #10830 (`S3-P1-1`) + `#10881`: under `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
+    // / `asi-hard`, refuse unattested A2A deliveries fail-closed, while allowing
+    // messages whose `X-A2A-Attestation` signature was cryptographically verified
+    // (`a2a_attestation == "attested"` and `attest_level == "agent_attested"`).
+    let a2a_verified_attested = stamp.get(a2a::META_A2A_ATTESTATION).and_then(Value::as_str)
+        == Some("attested")
+        && stamp.get(field_names::ATTEST_LEVEL).and_then(Value::as_str)
+            == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+    if !a2a_verified_attested && crate::identity::attest::global_strict_attestation_enabled() {
         return Err(A2aError {
             code: crate::a2a::wire::error_code::UNSUPPORTED_OPERATION,
             http_status: axum::http::StatusCode::FORBIDDEN.as_u16(),
             message: crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE.to_string(),
         });
     }
+    // #10881 (Boid Poisoning parity): enforce `swarm_guard` write-velocity /
+    // fan-in circuit breaker on `_inbox/<recipient>` across BOTH HTTP and gRPC
+    // A2A `SendMessage` deliveries (SQLite + PostgreSQL).
+    let inbox_ns = crate::inbox_namespace(recipient);
+    let est_tokens = crate::swarm_guard::estimate_tokens(a2a::A2A_INBOX_SUBJECT.len() + text.len());
+    let mut swarm_probe = match crate::swarm_guard::global_guard().acquire_write_probe(&inbox_ns) {
+        Ok(guard) => guard,
+        Err(snap) => {
+            return Err(A2aError {
+                code: crate::a2a::wire::error_code::UNSUPPORTED_OPERATION,
+                http_status: axum::http::StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                message: format!(
+                    "swarm circuit breaker tripped for namespace '{}' (reason={}, cooldown_until={})",
+                    snap.namespace,
+                    snap.reason.tag(),
+                    snap.cooldown_until_secs
+                ),
+            });
+        }
+    };
     crate::write_events::ensure_store_notify_hooks_installed();
     #[cfg(feature = "sal")]
     if is_postgres(app) {
@@ -315,6 +455,10 @@ pub(super) async fn store_message(
             )
             .await
             .map_err(|e| store_failure(&e))?;
+        swarm_probe.disarm();
+        if let Some(snap) = crate::swarm_guard::global_guard().record_write(&inbox_ns, est_tokens) {
+            super::super::create::sqlite_stages::emit_swarm_guard_trip_audit(app, snap).await;
+        }
         crate::handlers::subscriptions::postgres::dispatch_agent_notified_postgres(
             app,
             &crate::write_events::AgentNotified {
@@ -382,6 +526,10 @@ pub(super) async fn store_message(
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(A2aError::internal)?;
+    swarm_probe.disarm();
+    if let Some(snap) = crate::swarm_guard::global_guard().record_write(&inbox_ns, est_tokens) {
+        super::super::create::sqlite_stages::emit_swarm_guard_trip_audit(app, snap).await;
+    }
     let pending = match fanout_mem {
         Some((_, Ok(Some(mem)))) => fan_out(app, &mem).await,
         Some((read_id, Ok(None))) => {

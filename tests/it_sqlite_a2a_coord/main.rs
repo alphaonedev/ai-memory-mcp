@@ -43,6 +43,7 @@ pub(crate) use wake_source_3578 as wake_source;
 #[path = "../wake_hub_harness/mod.rs"]
 mod wake_hub_harness;
 
+mod a2a_full_spectrum_10881;
 mod a2a_standard_8444;
 mod a2a_standard_8444_conformance;
 #[allow(clippy::missing_panics_doc, clippy::await_holding_lock)]

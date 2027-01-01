@@ -659,3 +659,218 @@ async fn grpc_send_message_routes_to_target_recipient_inbox_and_delivery_bus() {
     let _ = shutdown_tx.send(());
     let _ = tokio::time::timeout(Duration::from_secs(5), server_task).await;
 }
+
+#[tokio::test]
+async fn grpc_list_tasks_cancel_task_and_pqc_hybrid_attestation_over_cnsa2_mtls() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ed25519_dalek::Signer as _;
+
+    let mat = build_test_mtls_material();
+    let db = crate::test_harness::test_state();
+    let mut app = crate::test_harness::test_app_state(db);
+    let alice_id = "alice-pqc-grpc";
+    let bob_id = "bob-pqc-grpc";
+    let alice_key = "grpc-alice-pqc-secret-key".to_string();
+    let bob_key = "grpc-bob-pqc-secret-key".to_string();
+    let mut keys = std::collections::HashMap::new();
+    keys.insert(
+        super::super::super::identity_binding::api_key_sha256_hex(&alice_key),
+        alice_id.to_string(),
+    );
+    keys.insert(
+        super::super::super::identity_binding::api_key_sha256_hex(&bob_key),
+        bob_id.to_string(),
+    );
+    app.enrolled_agent_keys =
+        Arc::new(super::super::super::identity_binding::EnrolledAgentKeys::from_map(keys));
+
+    // Bind Alice's Ed25519 key in SQLite (NOT static ATTEST_KEYS!) + enroll ML-DSA-87 PQ key.
+    let alice_ed = crate::identity::keypair::generate(alice_id).expect("ed key");
+    let alice_pq = crate::identity::mldsa87::MlDsa87Keypair::generate(alice_id).expect("pq key");
+    {
+        let lock = app.db.lock().await;
+        crate::db::register_agent(&lock.0, alice_id, "nhi", &[]).expect("register alice");
+        crate::db::bind_agent_pubkey_with_keypair(&lock.0, alice_id, &alice_ed)
+            .expect("bind alice ed25519 pubkey in DB");
+    }
+    super::super::enroll_attestation_pq_verifying_key(
+        alice_id.to_string(),
+        alice_id.to_string(),
+        alice_pq.public_bytes().to_vec(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (tx_stop, rx_stop) = tokio::sync::oneshot::channel::<()>();
+    let svc = A2aGrpcServer::new(app.clone(), true, format!("https://{addr}"));
+    let server_task = tokio::spawn(async move {
+        serve_grpc_mtls(listener, mat.server_cfg, svc, async {
+            let _ = rx_stop.await;
+        })
+        .await
+    });
+
+    let server_name = ServerName::try_from("localhost").expect("sni");
+    let mut alice = A2aGrpcClient::connect_mtls(
+        format!("https://{addr}"),
+        alice_key,
+        Arc::clone(&mat.client_cfg),
+        server_name.clone(),
+    )
+    .await
+    .expect("alice mtls");
+    let mut bob = A2aGrpcClient::connect_mtls(
+        format!("https://{addr}"),
+        bob_key,
+        mat.client_cfg,
+        server_name,
+    )
+    .await
+    .expect("bob mtls");
+
+    // 1. Valid hybrid Ed25519 + ML-DSA-87 attested SendMessage succeeds over mTLS
+    //    even though Alice's Ed25519 key lives ONLY in SQLite DB (not ATTEST_KEYS!).
+    let req = text_req("m-grpc-pqc-1", "pqc hybrid grpc payload");
+    let att_payload = canonical_grpc_attest_payload(
+        "m-grpc-pqc-1",
+        "ctx-grpc",
+        "",
+        "ROLE_USER",
+        "pqc hybrid grpc payload",
+    );
+    let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let preimage = a2a::canonical_attestation_bytes_v2(
+        alice_id,
+        alice_id,
+        &ts,
+        a2a::A2aAttestationSuite::HybridEd25519MlDsa87,
+        &att_payload,
+    );
+    let ed_sig = alice_ed.private.as_ref().expect("sk").sign(&preimage);
+    let pq_sig = alice_pq.sign(&preimage).expect("pq sign");
+    let env = a2a::A2aAttestationEnvelope {
+        agent_id: alice_id.to_string(),
+        kid: alice_id.to_string(),
+        timestamp: ts.clone(),
+        signature_b64: URL_SAFE_NO_PAD.encode(ed_sig.to_bytes()),
+        suite: Some("hybrid-ed25519-mldsa87".to_string()),
+        pq_signature_b64: Some(URL_SAFE_NO_PAD.encode(&pq_sig)),
+    };
+    let env_json = serde_json::to_string(&env).expect("env json");
+
+    let send_resp = alice
+        .send_message(req, Some(&env_json))
+        .await
+        .expect("hybrid PQC attested gRPC SendMessage must succeed");
+    let task_id = match send_resp.payload {
+        Some(send_message_response::Payload::Task(t)) => t.id,
+        other => panic!("expected Task, got {other:?}"),
+    };
+
+    // 2. Downgrade attempt (classical Ed25519-only by PQC-enrolled Alice) MUST fail with PermissionDenied!
+    let ed_preimage = a2a::canonical_attestation_bytes(alice_id, alice_id, &ts, &att_payload);
+    let downgrade_env = a2a::A2aAttestationEnvelope {
+        agent_id: alice_id.to_string(),
+        kid: alice_id.to_string(),
+        timestamp: ts,
+        signature_b64: URL_SAFE_NO_PAD.encode(
+            alice_ed
+                .private
+                .as_ref()
+                .expect("sk")
+                .sign(&ed_preimage)
+                .to_bytes(),
+        ),
+        suite: None,
+        pq_signature_b64: None,
+    };
+    let err_down = alice
+        .send_message(
+            text_req("m-grpc-pqc-1", "pqc hybrid grpc payload"),
+            Some(&serde_json::to_string(&downgrade_env).expect("down json")),
+        )
+        .await
+        .expect_err("Ed25519 downgrade by PQC-enrolled agent must fail closed");
+    assert_eq!(err_down.code(), tonic::Code::PermissionDenied);
+
+    // 3. ListTasks returns Alice's task and isolates Bob.
+    let alice_list = alice
+        .list_tasks(ListTasksRequest {
+            tenant: String::new(),
+            context_id: "ctx-grpc".to_string(),
+            status: 0,
+            page_size: Some(10),
+            page_token: String::new(),
+            history_length: None,
+            status_timestamp_after: None,
+            include_artifacts: None,
+        })
+        .await
+        .expect("alice list_tasks");
+    assert_eq!(alice_list.total_size, 1);
+    assert_eq!(alice_list.tasks[0].id, task_id);
+
+    let bob_list = bob
+        .list_tasks(ListTasksRequest {
+            tenant: String::new(),
+            context_id: String::new(),
+            status: 0,
+            page_size: Some(10),
+            page_token: String::new(),
+            history_length: None,
+            status_timestamp_after: None,
+            include_artifacts: None,
+        })
+        .await
+        .expect("bob list_tasks");
+    assert_eq!(bob_list.total_size, 0);
+
+    // 4. CancelTask on terminal task fails with FailedPrecondition; on non-terminal succeeds.
+    let cancel_terminal = alice
+        .cancel_task(task_id)
+        .await
+        .expect_err("completed task is not cancelable");
+    assert_eq!(cancel_terminal.code(), tonic::Code::FailedPrecondition);
+
+    let open_id = "grpc-open-cancel-1".to_string();
+    let now = a2a::now_timestamp();
+    store_ops::store_insert(
+        &app,
+        &A2aTaskRow {
+            id: open_id.clone(),
+            context_id: "ctx-cancel".to_string(),
+            agent_id: alice_id.to_string(),
+            state: state::SUBMITTED.to_string(),
+            status_timestamp: now.clone(),
+            history: json!([]),
+            artifacts: json!([]),
+            metadata: json!({}),
+            created_at: now.clone(),
+            updated_at: now,
+        },
+    )
+    .await
+    .expect("seed open task");
+    let canceled = alice
+        .cancel_task(open_id.clone())
+        .await
+        .expect("cancel open task");
+    assert_eq!(
+        canceled.status.as_ref().map(|s| s.state),
+        Some(TaskState::Canceled as i32)
+    );
+    // Bob cannot cancel Alice's task (NotFound).
+    assert_eq!(
+        bob.cancel_task(open_id)
+            .await
+            .expect_err("cross-agent cancel must be NotFound")
+            .code(),
+        tonic::Code::NotFound
+    );
+
+    drop(alice);
+    drop(bob);
+    let _ = tx_stop.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(5), server_task).await;
+}

@@ -163,10 +163,12 @@ impl Stream for A2aDeliverySseStream {
                     {
                         continue;
                     }
-                    if evt.seq <= self.last_emitted_seq {
+                    let Some(next_seq) =
+                        crate::a2a::advance_sse_cursor(self.last_emitted_seq, evt.seq)
+                    else {
                         continue;
-                    }
-                    self.last_emitted_seq = evt.seq;
+                    };
+                    self.last_emitted_seq = next_seq;
                     return Poll::Ready(Some(Ok(delivery_sse_event(&evt))));
                 }
                 Poll::Ready(Some(Err(BroadcastStreamRecvError::Lagged(_n)))) => {

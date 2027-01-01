@@ -252,6 +252,19 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
                 .expect(SERVER_AUX_TASK_REGISTRY_POISONED)
                 .push(grpc_handle);
         }
+        #[cfg(not(feature = "a2a-grpc"))]
+        if let Some(bind) = app_config
+            .effective_a2a_grpc_bind()
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            anyhow::bail!(
+                "A2A gRPC listener configured ([a2a].grpc_bind / AI_MEMORY_A2A_GRPC_BIND = '{bind}') \
+                 but this binary was compiled without the `a2a-grpc` feature; refusing silent no-op (#10881). \
+                 Rebuild with `--features a2a-grpc` or unset AI_MEMORY_A2A_GRPC_BIND."
+            );
+        }
         let app = crate::build_router_with_timeout(api_key_state, app_state, request_timeout);
         let grace = std::time::Duration::from_secs(args.shutdown_grace_secs);
         let handle = axum_server::Handle::new();

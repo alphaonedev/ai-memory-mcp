@@ -320,18 +320,40 @@ pub fn verify_quorum_with_verifier(
             })?;
         distinct.insert(pk_bytes);
     }
-    if distinct.len() < threshold {
-        return Err(QuorumError::ThresholdNotMet {
-            distinct: distinct.len(),
-            threshold,
-        });
-    }
-    let signer_pubkeys_b64 = distinct.iter().map(|b| pk_bytes_b64(b)).collect();
-    Ok(QuorumMet {
+    use ai_memory_core::trust_kernel::quorum_and_cap::{
+        MofNQuorumOutcome, evaluate_m_of_n_threshold,
+    };
+    match evaluate_m_of_n_threshold(
+        enrolled_pubkeys.len(),
+        presented.len(),
+        distinct.len(),
         threshold,
-        distinct_signers: distinct.len(),
-        signer_pubkeys_b64,
-    })
+    ) {
+        MofNQuorumOutcome::Met {
+            distinct_signers,
+            threshold,
+        } => {
+            let signer_pubkeys_b64 = distinct.iter().map(|b| pk_bytes_b64(b)).collect();
+            Ok(QuorumMet {
+                threshold,
+                distinct_signers,
+                signer_pubkeys_b64,
+            })
+        }
+        MofNQuorumOutcome::NoEnrolledApprovers => Err(QuorumError::NoEnrolledApprovers),
+        MofNQuorumOutcome::NoSignatures => Err(QuorumError::NoSignatures),
+        MofNQuorumOutcome::InvalidThreshold => Err(QuorumError::ThresholdNotMet {
+            distinct: distinct.len(),
+            threshold: 1,
+        }),
+        MofNQuorumOutcome::ThresholdNotMet {
+            distinct,
+            threshold,
+        } => Err(QuorumError::ThresholdNotMet {
+            distinct,
+            threshold,
+        }),
+    }
 }
 
 pub fn verify_quorum(

@@ -135,64 +135,6 @@ pub fn is_intra_org(origin: &str, target: &str) -> bool {
     !o.is_empty() && !t.is_empty() && has_org_prefix && o.eq_ignore_ascii_case(t)
 }
 
-fn evaluate_strict(
-    row_class: &ClassificationTuple,
-    target: &ExportTarget<'_>,
-    agreement: Option<&CrossOrgAgreementGrant<'_>>,
-    now_epoch_secs: u64,
-) -> Result<bool, ExportRefusal> {
-    if !target.target_clearance.dominates(row_class.data_class) {
-        return Err(ExportRefusal::InsufficientClearance);
-    }
-
-    let intra_org = is_intra_org(target.origin_domain, target.target_domain);
-    if row_class.is_local_only() {
-        // Legacy LOCAL-ONLY intra-org migration clearance is scoped strictly
-        // to E1Sync — never permitted on E2/E3/E4 or any cross-org export.
-        if intra_org && target.channel == ExportChannel::E1Sync {
-            return Ok(true);
-        }
-        return Err(ExportRefusal::LocalOnlyBlocked);
-    }
-
-    // W1-S2/C2: a tagged row's jurisdiction MUST match target.origin_domain
-    // on BOTH intra-org and cross-org D11 paths (fail closed).
-    if !row_class
-        .jurisdiction
-        .trim()
-        .eq_ignore_ascii_case(target.origin_domain.trim())
-    {
-        return Err(ExportRefusal::JurisdictionOriginMismatch);
-    }
-
-    if intra_org {
-        return Ok(true);
-    }
-
-    let grant = agreement.ok_or(ExportRefusal::CrossOrgAgreementRequired)?;
-    if !grant.dual_operator_verified {
-        return Err(ExportRefusal::CrossOrgAgreementUnverified);
-    }
-    if now_epoch_secs >= grant.expires_at_epoch_secs {
-        return Err(ExportRefusal::CrossOrgAgreementExpired);
-    }
-    if !grant
-        .origin_domain
-        .trim()
-        .eq_ignore_ascii_case(target.origin_domain.trim())
-        || !grant
-            .recipient_domain
-            .trim()
-            .eq_ignore_ascii_case(target.target_domain.trim())
-    {
-        return Err(ExportRefusal::CrossOrgAgreementDomainMismatch);
-    }
-    if !grant.max_data_class.dominates(row_class.data_class) {
-        return Err(ExportRefusal::CrossOrgAgreementClassExceeded);
-    }
-    Ok(false)
-}
-
 /// Evaluate whether exporting a row classified as `row_class` to `target` is
 /// allowed (`CV-B5`, `E1..E4` single shared chokepoint).
 ///
@@ -207,23 +149,81 @@ pub fn sovereign_export_allowed(
     agreement: Option<&CrossOrgAgreementGrant<'_>>,
     now_epoch_secs: u64,
 ) -> Result<ExportPermit, ExportRefusal> {
-    match evaluate_strict(row_class, target, agreement, now_epoch_secs) {
-        Ok(intra_org) => Ok(ExportPermit {
+    use ai_memory_core::trust_kernel::sovereign_export::{
+        ExportChannelKind, ExportGateInput, ExportRefusalKind, evaluate_sovereign_export,
+    };
+    let channel_kind = match target.channel {
+        ExportChannel::E1Sync => ExportChannelKind::E1Sync,
+        ExportChannel::E2LatentA2a => ExportChannelKind::E2LatentA2a,
+        ExportChannel::E3ArrowFlight => ExportChannelKind::E3ArrowFlight,
+        ExportChannel::E4ColdTier => ExportChannelKind::E4ColdTier,
+    };
+    let intra_org = is_intra_org(target.origin_domain, target.target_domain);
+    let jurisdiction_matches_origin = row_class
+        .jurisdiction
+        .trim()
+        .eq_ignore_ascii_case(target.origin_domain.trim());
+    let (
+        has_grant,
+        grant_dual_operator_verified,
+        grant_unexpired,
+        grant_domains_match,
+        grant_max_data_class,
+    ) = match agreement {
+        Some(g) => (
+            true,
+            g.dual_operator_verified,
+            now_epoch_secs < g.expires_at_epoch_secs,
+            g.origin_domain
+                .trim()
+                .eq_ignore_ascii_case(target.origin_domain.trim())
+                && g.recipient_domain
+                    .trim()
+                    .eq_ignore_ascii_case(target.target_domain.trim()),
+            g.max_data_class,
+        ),
+        None => (false, false, false, false, ClassificationLevel::Public),
+    };
+    let input = ExportGateInput {
+        channel: channel_kind,
+        row_class: row_class.data_class,
+        target_clearance: target.target_clearance,
+        is_local_only: row_class.is_local_only(),
+        intra_org,
+        jurisdiction_matches_origin,
+        shadow_mode: target.shadow_mode,
+        has_grant,
+        grant_dual_operator_verified,
+        grant_unexpired,
+        grant_domains_match,
+        grant_max_data_class,
+    };
+    match evaluate_sovereign_export(input) {
+        Ok(permit) => Ok(ExportPermit {
             channel: target.channel,
-            intra_org,
-            shadow_would_deny: false,
+            intra_org: permit.intra_org,
+            shadow_would_deny: permit.shadow_would_deny,
         }),
-        Err(refusal) => {
-            if target.channel == ExportChannel::E1Sync && target.shadow_mode {
-                Ok(ExportPermit {
-                    channel: target.channel,
-                    intra_org: is_intra_org(target.origin_domain, target.target_domain),
-                    shadow_would_deny: true,
-                })
-            } else {
-                Err(refusal)
+        Err(refusal) => Err(match refusal {
+            ExportRefusalKind::LocalOnlyBlocked => ExportRefusal::LocalOnlyBlocked,
+            ExportRefusalKind::JurisdictionOriginMismatch => {
+                ExportRefusal::JurisdictionOriginMismatch
             }
-        }
+            ExportRefusalKind::InsufficientClearance => ExportRefusal::InsufficientClearance,
+            ExportRefusalKind::CrossOrgAgreementRequired => {
+                ExportRefusal::CrossOrgAgreementRequired
+            }
+            ExportRefusalKind::CrossOrgAgreementUnverified => {
+                ExportRefusal::CrossOrgAgreementUnverified
+            }
+            ExportRefusalKind::CrossOrgAgreementExpired => ExportRefusal::CrossOrgAgreementExpired,
+            ExportRefusalKind::CrossOrgAgreementDomainMismatch => {
+                ExportRefusal::CrossOrgAgreementDomainMismatch
+            }
+            ExportRefusalKind::CrossOrgAgreementClassExceeded => {
+                ExportRefusal::CrossOrgAgreementClassExceeded
+            }
+        }),
     }
 }
 

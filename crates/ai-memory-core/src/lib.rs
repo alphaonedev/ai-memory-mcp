@@ -83,6 +83,7 @@ pub mod retention;
 pub mod sizes;
 pub mod stop_signal;
 pub mod toon;
+pub mod trust_kernel;
 pub mod url_display;
 pub mod validate;
 pub mod visibility;

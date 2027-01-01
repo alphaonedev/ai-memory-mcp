@@ -29,6 +29,8 @@ pub(super) fn map_a2a_err(err: &a2a::A2aError) -> Status {
         403 => Status::permission_denied(err.message.clone()),
         404 => Status::not_found(err.message.clone()),
         409 => Status::failed_precondition(err.message.clone()),
+        429 => Status::resource_exhausted(err.message.clone()),
+        503 => Status::unavailable(err.message.clone()),
         _ => Status::internal(err.message.clone()),
     }
 }
@@ -112,6 +114,9 @@ fn state_to_pb(raw: &str) -> i32 {
         state::COMPLETED => TaskState::Completed as i32,
         state::FAILED => TaskState::Failed as i32,
         state::CANCELED => TaskState::Canceled as i32,
+        state::INPUT_REQUIRED => TaskState::InputRequired as i32,
+        state::REJECTED => TaskState::Rejected as i32,
+        state::AUTH_REQUIRED => TaskState::AuthRequired as i32,
         _ => TaskState::Unspecified as i32,
     }
 }

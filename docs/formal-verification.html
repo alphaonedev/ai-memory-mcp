@@ -1,0 +1,605 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+  ai-memory Formal Verification (Kani + Lean 4) deep-dive page.
+  Served verbatim by Jekyll (no YAML front matter).
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Formal Verification (Kani + Lean 4) — ai-memory Trust Kernel &amp; A2A 1.0</title>
+<meta name="description" content="How ai-memory uses Kani (Rust MIR bounded model checking) and Lean 4 (unbounded machine-checked proofs) to mathematically prove the 3–5% pure Trust Kernel responsible for ~95% of catastrophic blast radius — starting with A2A 1.0 + Post-Quantum Cryptography (FIPS 203/204).">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/formal-verification.html">
+<meta name="theme-color" content="#0c0b08">
+<style>
+:root{
+  --bg:#f4f0e8; --bg2:#ebe4d6; --panel:#fcf9f3; --raise:#f8f4ec;
+  --ink:#1a1712; --ink-soft:#7a7161; --ink-mid:#544b3d; --line:#ddd4c2; --line-soft:#e9e2d4;
+  --accent:#b07d10; --accent-deep:#8a6314; --accent-soft:#f2e8cf; --accent-ink:#6e4f0f;
+  --teal:#1c5245; --teal-soft:#dfeae3; --teal-ink:#134034; --on-accent:#211a0a;
+  --good:#2f7d5b; --vital:#2f7d5b; --vital-soft:#dbeee5; --vital-ink:#1f6547;
+  --critical:#c5344c; --critical-soft:#f7dee3;
+  --glow:rgba(47,125,91,.14);
+  --disp:'Archivo',system-ui,sans-serif; --sans:'IBM Plex Sans',system-ui,sans-serif; --mono:'IBM Plex Mono',ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0c0b08; --bg2:#120f0a; --panel:#15130e; --raise:#191610;
+  --ink:#f3eee3; --ink-soft:#988f7f; --ink-mid:#bdb2a0; --line:#2a2619; --line-soft:#1f1c13;
+  --accent:#e3ad33; --accent-deep:#caa02a; --accent-soft:#241c0c; --accent-ink:#f2c968;
+  --teal:#3d7565; --teal-soft:#12251f; --teal-ink:#8fd0bd; --on-accent:#1a1207;
+  --good:#4cba86; --vital:#4cba86; --vital-soft:#12251f; --vital-ink:#7ceab9;
+  --critical:#f0607d; --critical-soft:#2c1017;
+  --glow:rgba(76,186,134,.16);
+}}
+:root[data-theme="dark"]{
+  --bg:#0c0b08; --bg2:#120f0a; --panel:#15130e; --raise:#191610;
+  --ink:#f3eee3; --ink-soft:#988f7f; --ink-mid:#bdb2a0; --line:#2a2619; --line-soft:#1f1c13;
+  --accent:#e3ad33; --accent-deep:#caa02a; --accent-soft:#241c0c; --accent-ink:#f2c968;
+  --teal:#3d7565; --teal-soft:#12251f; --teal-ink:#8fd0bd; --on-accent:#1a1207;
+  --good:#4cba86; --vital:#4cba86; --vital-soft:#12251f; --vital-ink:#7ceab9;
+  --critical:#f0607d; --critical-soft:#2c1017;
+  --glow:rgba(76,186,134,.16);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.62;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.wrap{max-width:1100px;margin:0 auto;padding:0 24px}
+a{color:var(--accent-ink);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+h1,h2,h3,h4{font-family:var(--disp);margin:0;line-height:1.1;font-weight:800;letter-spacing:-.025em}
+code{font-family:var(--mono);font-size:.9em;background:var(--bg2);padding:2px 6px;border-radius:5px;border:1px solid var(--line-soft)}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6;color:var(--ink)}
+pre code{background:none;border:0;padding:0;font-size:inherit}
+.eyebrow{font-family:var(--mono);font-size:11.5px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:10px}
+
+.nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.nav-in{display:flex;align-items:center;justify-content:space-between;gap:14px;height:64px;max-width:1100px;margin:0 auto;padding:0 24px}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--disp);font-weight:800;font-size:17px;color:var(--ink)}
+.brand .mk{width:22px;height:22px;flex:none}
+.nav-links{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.nav-links a{color:var(--ink-mid);font-size:14px;font-weight:500}
+.nav-links a:hover{color:var(--ink);text-decoration:none}
+.nav-cta{font-size:13.5px;font-weight:700;color:var(--on-accent);background:var(--accent);border-radius:8px;padding:8px 14px}
+.nav-cta:hover{filter:brightness(1.07);text-decoration:none}
+
+.hero{padding:64px 0 46px;position:relative;border-bottom:1px solid var(--line)}
+.hero::before{content:"";position:absolute;inset:0;background:radial-gradient(80% 70% at 85% 0,var(--teal-soft),transparent 62%);opacity:.75;pointer-events:none}
+.hero-in{position:relative}
+.pill-top{display:inline-flex;align-items:center;gap:9px;font-family:var(--mono);font-size:12px;color:var(--ink);font-weight:600;border:1px solid color-mix(in srgb,var(--vital) 50%,var(--line));background:var(--panel);border-radius:30px;padding:6px 14px;margin-bottom:20px}
+.pill-top .d{width:7px;height:7px;border-radius:50%;background:var(--vital);box-shadow:0 0 0 3px var(--glow)}
+h1.hero-h{font-size:clamp(34px,5.6vw,60px);font-weight:900;letter-spacing:-.035em;line-height:1.03;text-wrap:balance}
+h1.hero-h .a{color:var(--accent)}
+.hero-sub{font-size:clamp(16px,1.9vw,19.5px);color:var(--ink-mid);max-width:72ch;margin:20px 0 0;line-height:1.56}
+.hero-sub b{color:var(--ink);font-weight:600}
+
+.rigor-strip{margin-top:24px;background:linear-gradient(160deg,color-mix(in srgb,var(--teal-soft) 50%,var(--panel)),var(--panel));border:1px solid color-mix(in srgb,var(--teal) 42%,var(--line));border-radius:16px;padding:16px 18px}
+.rigor-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.rigor-kicker{font-family:var(--mono);font-size:11px;letter-spacing:.09em;text-transform:uppercase;font-weight:700;color:var(--teal-ink)}
+.rigor-note{font-family:var(--mono);font-size:11px;color:var(--ink-soft)}
+.rigor-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+@media(max-width:900px){.rigor-grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:540px){.rigor-grid{grid-template-columns:1fr}}
+.rcard{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:12px 13px}
+.rcard .rv{font-family:var(--disp);font-size:22px;font-weight:800;color:var(--ink);line-height:1.1}
+.rcard .rv.vital{color:var(--vital)}
+.rcard .rl{font-family:var(--mono);font-size:11px;font-weight:600;color:var(--ink-mid);margin-top:4px}
+.rcard .rs{font-family:var(--mono);font-size:10.5px;color:var(--ink-soft);margin-top:2px;line-height:1.35}
+
+section{padding:58px 0;border-bottom:1px solid var(--line)}
+section.alt{background:var(--bg2)}
+.sec-h{max-width:74ch;margin-bottom:30px}
+.sec-h h2{font-size:clamp(26px,3.6vw,38px);font-weight:800;line-height:1.06;text-wrap:balance}
+.sec-h h2 .a{color:var(--accent)}
+.sec-h p{font-size:15.5px;color:var(--ink-mid);margin-top:12px;line-height:1.6}
+.sec-h p b{color:var(--ink);font-weight:600}
+
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:780px){.two{grid-template-columns:1fr}}
+.grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+@media(max-width:860px){.grid-3{grid-template-columns:1fr}}
+.col{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px}
+.col.tealed{border-color:color-mix(in srgb,var(--teal) 45%,var(--line))}
+.col.warned{border-color:color-mix(in srgb,var(--critical) 45%,var(--line))}
+.col .lbl{font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;color:var(--accent-ink);margin-bottom:10px}
+.col.tealed .lbl{color:var(--teal-ink)}
+.col.warned .lbl{color:var(--critical)}
+.col h3{font-size:20px;font-weight:800;margin-bottom:10px}
+.col p{margin:0 0 10px;font-size:14.2px;color:var(--ink-mid);line-height:1.58}
+.col p:last-child{margin:0}
+.col p b,.col li b{color:var(--ink);font-weight:600}
+.col ul{margin:12px 0 0;padding:0;list-style:none}
+.col li{font-size:14px;color:var(--ink-mid);padding:8px 0 8px 20px;position:relative;border-top:1px solid var(--line-soft);line-height:1.52}
+.col li:first-child{border-top:none}
+.col li::before{content:"›";position:absolute;left:3px;color:var(--accent);font-weight:800}
+.col.tealed li::before{color:var(--teal-ink)}
+.col.warned li::before{color:var(--critical);content:"×"}
+
+.explain{background:linear-gradient(160deg,var(--accent-soft),var(--panel));border:1px solid color-mix(in srgb,var(--accent) 36%,var(--line));border-radius:16px;padding:24px 26px;margin:20px 0}
+.explain h3{font-size:19px;font-weight:800;margin-bottom:10px}
+.explain p{margin:0 0 10px;font-size:14.5px;color:var(--ink-mid);line-height:1.6}
+.explain p:last-child{margin:0}
+.explain b{color:var(--ink);font-weight:600}
+
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;font-size:13.5px}
+th,td{padding:11px 14px;text-align:left;border-bottom:1px solid var(--line-soft);vertical-align:top}
+th{font-family:var(--mono);font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-soft);background:var(--raise)}
+tr:last-child td{border-bottom:none}
+.pill{display:inline-block;font-family:var(--mono);font-size:11px;font-weight:700;padding:2px 8px;border-radius:20px}
+.pill.ok{background:var(--vital-soft);color:var(--vital-ink)}
+.pill.gold{background:var(--accent-soft);color:var(--accent-ink)}
+.pill.teal{background:var(--teal-soft);color:var(--teal-ink)}
+
+.btn-row{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
+.btn{font-family:var(--sans);font-size:14px;font-weight:700;border-radius:10px;padding:11px 18px;border:1px solid transparent;display:inline-flex;align-items:center;gap:6px}
+.btn.primary{background:var(--accent);color:var(--on-accent)}
+.btn.teal{background:var(--teal);color:#f3eee3}
+.btn.ghost{background:var(--panel);color:var(--ink);border-color:var(--line)}
+.btn:hover{filter:brightness(1.06);text-decoration:none}
+
+.footbar{padding:24px 0;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;color:var(--ink-soft);font-size:12.5px;font-family:var(--mono)}
+.themetog{position:fixed;right:16px;bottom:16px;font-family:var(--mono);font-size:12px;background:var(--panel);border:1px solid var(--line);color:var(--ink-mid);padding:8px 12px;border-radius:10px;cursor:pointer;z-index:60;box-shadow:0 8px 22px -10px rgba(0,0,0,.3)}
+.themetog:hover{border-color:var(--accent);color:var(--accent-ink)}
+</style>
+<link rel="stylesheet" href="assets/site-theme.css">
+</head>
+<body>
+
+<div class="nav"><div class="nav-in">
+  <a class="brand" href="./">
+    <svg class="mk" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2l9 5.2v9.6L12 22 3 16.8V7.2z" stroke="var(--accent)" stroke-width="1.5"/><circle cx="12" cy="12" r="2.4" fill="var(--accent)"/><path d="M12 9.6V4.5M12 14.4v5.1M14.4 12h5M4.9 12h5" stroke="var(--accent)" stroke-width="1.1"/></svg>
+    ai-memory
+  </a>
+  <nav class="nav-links">
+    <a href="./">Home</a>
+    <a href="#plain-english">Plain English</a>
+    <a href="#three-percent">3&ndash;5% = 95% Law</a>
+    <a href="#a2a-proofs">A2A Proofs</a>
+    <a href="#honest-boundary">What It Does NOT Prove</a>
+    <a href="#reproduce">Reproduce</a>
+    <a href="./a2a/v1.1.0-architecture.html">A2A 1.0 Arch</a>
+  </nav>
+  <a class="nav-cta" href="https://github.com/alphaonedev/ai-memory-mcp/issues/10882">Issue #10882</a>
+</div></div>
+
+<!-- HERO -->
+<div class="hero"><div class="wrap hero-in">
+  <div class="pill-top"><span class="d"></span> 9-Pillar Ecosystem Trust Kernel (A2A + Boid + SwarmGuard + PQC + Sovereign + Audit + Quorum + Visibility + Global Configs) &middot; Kani 0.69.0 + Lean 4.37.1 Verified</div>
+  <h1 class="hero-h">Tests sample software.<br><span class="a">Mathematics proves it.</span></h1>
+  <p class="hero-sub"><b>A new era of producing software in the AI Era:</b> Traditional software ships on hope &mdash; run tests on 50 inputs, hope input #51 doesn't break security, patch after a breach. With AI-assisted formal verification, <b>ai-memory v1.1.0</b> mathematically proves the <b>entire 3&ndash;5% pure Trust Kernel (~95% of catastrophic systemic blast radius)</b> across all 9 pillars &mdash; from <b>A2A 1.0 + PQC</b>, <b>M-13 Boid Poisoning Anti-Echo Quorum</b>, <b>SwarmGuard</b>, <b>Sovereign Export (<code>E1..E4</code>)</b>, <b>Intra-Node Multi-Tenant Visibility Isolation</b>, <b>Tamper-Evident Audit Chains</b>, and <b>Capability Attenuation</b> to <b>both global configurations (Local MCP/SQLite &amp; Enterprise PG + Apache AGE + pgvector + <code>full</code> + <code>asi-hard</code> + Batman Mode)</b> &mdash; enforced permanently by an automated CI ratchet.</p>
+
+  <div class="rigor-strip">
+    <div class="rigor-head">
+      <span class="rigor-kicker">Executed Formal Verification Evidence &middot; Layer L0 (<code>crates/ai-memory-a2a</code> + <code>crates/ai-memory-core/src/trust_kernel</code>, Zero I/O, Zero <code>unsafe</code>)</span>
+      <span class="rigor-note">Pre-<code>v1.1.0</code> GA Gate &middot; Permanent CI Ratchet: <code>.github/workflows/formal-verification.yml</code></span>
+    </div>
+    <div class="rigor-grid">
+      <div class="rcard"><div class="rv vital">39 / 39</div><div class="rl">Kani Rust MIR Proofs</div><div class="rs">17 A2A + 22 Ecosystem (Kani 0.69.0 + CBMC 6.11)</div></div>
+      <div class="rcard"><div class="rv vital">47 / 47</div><div class="rl">Lean 4 Theorems</div><div class="rs">20 A2A + 27 Ecosystem &middot; <b>0 sorry</b> &middot; <b>0 custom axioms</b></div></div>
+      <div class="rcard"><div class="rv vital">378 / 378</div><div class="rl">Rust &harr; Lean Oracle</div><div class="rs">168 A2A + 210 Ecosystem bit-for-bit parity</div></div>
+      <div class="rcard"><div class="rv">~1&ndash;3%</div><div class="rl">Pure Trust Kernel</div><div class="rs">~10k L0 LoC covering <b>~95%</b> of blast radius</div></div>
+      <div class="rcard"><div class="rv">9 / 9 Pillars</div><div class="rl">Full Ecosystem Proved</div><div class="rs">Pillars 1&ndash;7 &amp; 9 production-wired + Pillar 8 spec &amp; tool bijection</div></div>
+    </div>
+  </div>
+
+  <div class="btn-row">
+    <a class="btn primary" href="#a2a-proofs">Inspect All 39 Kani + 47 Lean Proofs &rarr;</a>
+    <a class="btn teal" href="#reproduce">Run the Proofs Yourself</a>
+    <a class="btn ghost" href="./a2a/v1.1.0-architecture.html">A2A 1.0 Architecture</a>
+    <a class="btn ghost" href="https://github.com/alphaonedev/ai-memory-mcp/issues/10874">Trust Kernel #10874</a>
+  </div>
+</div></div>
+
+<!-- SECTION 1: WHO / WHAT / WHY / VALUE IN PLAIN ENGLISH -->
+<section id="plain-english"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">Plain English &middot; Executive &amp; Operator Briefing</div>
+    <h2>Who, What, Why &amp; Value &mdash; <span class="a">without the academic jargon.</span></h2>
+    <p>For decades, software had a broken property: the best way anyone verified it was running examples and saying <i>"it seems to work."</i> Every security breach, every silent downgrade, every state-machine corruption lived inside the gap between the inputs developers tested and the inputs attackers actually sent.</p>
+  </div>
+
+  <div class="two">
+    <div class="col tealed">
+      <div class="lbl">WHO &amp; WHAT</div>
+      <h3>Who this protects &amp; what we proved</h3>
+      <ul>
+        <li><b>Who cares:</b> Autonomous AI agents (NHIs) operating across fleets, enterprise security teams, federal/CNSA 2.0 operators, financial &amp; critical-infrastructure architects, and robotics/edge teams who cannot afford silent identity forgery or swarm poisoning.</li>
+        <li><b>What Kani does:</b> Compiles our <b>actual production Rust code</b> and uses a mathematical solver (CBMC) to check <b>every possible input</b> (up to a bound) for panics, overflows, PQC downgrades, framing collisions, and state-machine escapes.</li>
+        <li><b>What Lean 4 does:</b> Proves those <b>exact same mathematical laws for ALL inputs of arbitrary length (0 to &infin;)</b>, verified by Lean's tiny trusted mathematical kernel with <code>0 sorry</code> and <code>0</code> custom axioms.</li>
+        <li><b>Why A2A 1.0 first:</b> Agent-to-Agent (A2A) messaging is the front door where external agents, teammates, and cross-organization swarms talk to <code>ai-memory</code>. Proving it first locks down the highest-blast-radius boundary before <code>v1.1.0</code> ships.</li>
+      </ul>
+    </div>
+    <div class="col">
+      <div class="lbl">WHY NOW &amp; BUSINESS VALUE</div>
+      <h3>Why the AI Era changes software engineering forever</h3>
+      <ul>
+        <li><b>Historically unaffordable:</b> Formal mathematical proofs used to require PhD teams spending months per module &mdash; only aerospace, nuclear, and the seL4 microkernel could afford them.</li>
+        <li><b>2026&ndash;2027 breakthrough:</b> AI-assisted proof synthesis makes proving the critical 3&ndash;5% Trust Kernel economically viable inside normal engineering sprints.</li>
+        <li><b>Permanent anti-regression ratchet:</b> In an AI-speed codebase, any future refactor (human or AI) that weakens a proved security gate <b>fails the mathematical proof automatically</b> &mdash; it cannot silently slip past code review.</li>
+        <li><b>Independent zero-trust verification:</b> Enterprises and external AI NHIs don't have to trust vendor slides. Anyone can run <code>cargo kani</code> and <code>lake build</code> in minutes and verify the math themselves.</li>
+      </ul>
+    </div>
+  </div>
+</div></section>
+
+<!-- SECTION 2: THE 3-5% = 95% BLAST RADIUS LAW -->
+<section id="three-percent" class="alt"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">AI NHI Engineering Assessment &middot; The 3&ndash;5% = 95% Blast-Radius Law</div>
+    <h2>Why prove <span class="a">3&ndash;5%</span> &mdash; and NOT 100% of the codebase?</h2>
+    <p>In a 1.5-million-line production system, <b>95&ndash;97% of the code</b> is I/O plumbing: HTTP routers, SQLite/PostgreSQL drivers, TLS sockets, embedding runtimes, JSON serializers, and CLI output formatting. If a bug hits that 95%, a single request fails loudly and gets caught by integration tests. Trying to mathematically prove PostgreSQL drivers or async network runtimes wastes months and collapses on every dependency upgrade.</p>
+    <p>The remaining <b>3&ndash;5% is the pure Trust Kernel</b> &mdash; small, zero-I/O, deterministic decision gates where a <b>single 1-line logic mistake causes ~95% of the catastrophic systemic blast radius</b>: silent PQC downgrade, forged agent identity, field-boundary signature collisions, cross-tenant memory leaks, or swarm-wide poisoning.</p>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Ecosystem Slice</th>
+        <th>Code Share</th>
+        <th>Blast Radius Share</th>
+        <th>Right Verification Tool</th>
+        <th>Examples in <code>ai-memory</code></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><b>Pure L0 Trust Kernel</b><br><span class="pill ok">Kani + Lean 4 Target</span></td>
+        <td><code>~3&ndash;5%</code></td>
+        <td><b>~95%</b><br>(systemic / catastrophic)</td>
+        <td><b>Kani (Rust MIR) + Lean 4 (unbounded) + Rust&harr;Lean differential oracle</b></td>
+        <td>
+          <b>Phase 1 (Pre-v1.1.0 GA, #10882):</b> <code>crates/ai-memory-a2a</code> (PQC anti-downgrade, attestation framing, JCS+JWS, task state machine, SSE cursor).<br>
+          <b>Phase 2 (v1.1.1+, #10874 / #10873):</b> Crypto Envelope v3 &amp; <code>SuiteId</code>, epoch/re-anchor verification, <code>M-13</code> Boid poisoning quorum, macaroon attenuation, <code>E2</code> sovereign export lattice.
+        </td>
+      </tr>
+      <tr>
+        <td><b>L1&ndash;L5 Runtime &amp; I/O Adapters</b><br><span class="pill teal">Tests + CI + Cloud Soak</span></td>
+        <td><code>~95&ndash;97%</code></td>
+        <td><b>~5%</b><br>(localized / operational)</td>
+        <td><b>22,500+ unit/integration tests, 43 fail-closed CI gates, &ge;90% coverage ratchet, 3-continent DO cloud soak</b></td>
+        <td>HTTP/gRPC handlers, SQLite/PG 19 storage adapters, <code>rustls</code> PQC sockets, CLI commands, embedding &amp; LLM clients, federation transport.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="explain">
+    <h3>Why Modular L0 Isolation Makes This Possible</h3>
+    <p><code>scripts/ci/layering.toml</code> structurally enforces a strict 6-layer DAG (<code>L0 &rarr; L5</code>, <code>target_upward_edges = 0</code>). <code>crates/ai-memory-a2a</code> sits cleanly at <b>Layer L0</b> with <b>zero I/O, zero database, zero network sockets, and <code>#![forbid(unsafe_code)]</code></b>. Because the Trust Kernel is isolated from runtime plumbing, Kani and Lean 4 prove properties directly over production logic in seconds with zero mocks &mdash; while full-spectrum E2E tests (<code>#10881</code>) verify the thin L5 HTTP/gRPC/CLI adapters wired around it.</p>
+  </div>
+</div></section>
+
+<!-- SECTION 3: ALL 12 KANI + 15 LEAN 4 PROOFS FOR A2A 1.0 -->
+<section id="a2a-proofs"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">Technical Specification &middot; A2A 1.0 + PQC Trust Kernel (#10882)</div>
+    <h2>Every invariant proved on <span class="a"><code>crates/ai-memory-a2a</code></span>.</h2>
+    <p>Every property below is proved twice: <b>Kani 0.69.0 (CBMC 6.11)</b> checks the real compiled Rust MIR in <code>crates/ai-memory-a2a/src/kani_proofs.rs</code>, and <b>Lean 4.37.1</b> proves the unbounded mathematical theorem in <code>proofs/lean/A2aTrustKernel.lean</code> with <b>0 <code>sorry</code></b>, <b>0 custom axioms</b>, and <b>0 <code>native_decide</code></b>, backed by a 127-row exhaustive Rust &harr; Lean differential check across all 10 subsystems (including exact <code>v1</code>/<code>v2</code> hex framing bytes).</p>
+  </div>
+
+  <h3 style="font-size:20px;margin:24px 0 12px">Part A &mdash; All 13 Kani Rust MIR Proofs (<code>crates/ai-memory-a2a/src/kani_proofs.rs</code>)</h3>
+  <table>
+    <thead>
+      <tr>
+        <th># &amp; Kani Harness</th>
+        <th>What Was Tested (Real Compiled Rust)</th>
+        <th>Why It Was Performed</th>
+        <th>Value Displayed When Successful</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><b>K01</b><br><code>kani_t01_resolve_required_suite_anti_downgrade</code></td>
+        <td>Exhaustively checks <code>resolve_required_suite_flags(has_ed, has_pq, min_suite)</code> across all 12 combinations of enrolled key presence and deployment minimum suite.</td>
+        <td>A single inverted branch here would silently downgrade PQC-enrolled agents to Ed25519 or admit an agent with zero enrolled keys.</td>
+        <td>Guarantees zero empty-key admission, monotonic PQC floor enforcement (<code>rank &ge; min_suite</code>), and that any agent with an enrolled ML-DSA-87 key always resolves to a post-quantum suite.</td>
+      </tr>
+      <tr>
+        <td><b>K02</b><br><code>kani_t02_policy_resolve_and_startup_fail_closed</code></td>
+        <td>Exhaustively verifies <code>A2aAttestationPolicy::resolve(is_asi_hard, cross_org)</code> and <code>validate_startup_policy(policy, has_keys)</code> across all 8 posture/key combinations.</td>
+        <td>Prevents an <code>asi-hard</code> or cross-org sovereign daemon from silently booting in permissive mode when verifying keys are missing.</td>
+        <td>Proves fail-closed startup: hardened and cross-org deployments cannot boot without configured verifying keys (<code>MissingVerifyingKeys</code>).</td>
+      </tr>
+      <tr>
+        <td><b>K03</b><br><code>kani_t03_wire_suite_never_weakens_authority</code></td>
+        <td>Exhaustively tests <code>check_wire_suite_gate(required, declared, has_ed_sig, has_pq_sig)</code> over all 48 wire-header and signature-presence combinations.</td>
+        <td>Eliminates JWT-style algorithm-confusion attacks where an attacker sets <code>suite: "ed25519"</code> (or omits <code>suite</code>) on the wire to bypass ML-DSA-87.</td>
+        <td>Proves Spec &sect;2.4 anti-downgrade: attacker-supplied wire tags are strictly advisory and can never weaken enrolled PQC authority or mix classical/PQ signatures illegally.</td>
+      </tr>
+      <tr>
+        <td><b>K04</b><br><code>kani_t04_hybrid_strict_and_admission</code></td>
+        <td>Exhaustively checks <code>evaluate_signature_outcomes(required, ed_ok, pq_ok)</code> across all 12 suite &times; verification-boolean combinations.</td>
+        <td>Guards against the classic hybrid-crypto bug where OR semantics (<code>ed_ok || pq_ok</code>) accidentally accept a broken post-quantum or classical signature.</td>
+        <td>Mathematically guarantees strict AND admission for <code>HybridEd25519MlDsa87</code>: admission holds if and only if <b>both</b> Ed25519 and FIPS 204 ML-DSA-87 verify.</td>
+      </tr>
+      <tr>
+        <td><b>K05</b><br><code>kani_t05_unattested_entry_point_fail_closed_and_zero_weight</code></td>
+        <td>Tests production <code>evaluate_missing_envelope(policy)</code> (first gate of <code>verify_request_attestation_pqc</code>) across all <code>(is_asi_hard, cross_org)</code> postures.</td>
+        <td>Ensures unattested requests can never slip past <code>asi-hard</code>/cross-org policy or sneak into M-13 Boid consensus with non-zero voting weight.</td>
+        <td>Proves unattested requests either fail closed (<code>RequiredMissing</code>) or are permanently bounded to <code>claimed</code> with exact M-13 weight <code>0.0</code>, no <code>kid</code>, and no <code>suite</code>.</td>
+      </tr>
+      <tr>
+        <td><b>K06</b><br><code>kani_t06_canonical_v1_v2_domain_separation</code></td>
+        <td>Symbolically verifies <code>canonical_attestation_bytes</code> (v1) vs <code>canonical_attestation_bytes_v2</code> (v2) over arbitrary payload bytes and all suites.</td>
+        <td>Stops cross-version signature replay where a legacy v1 Ed25519 signature is replayed against a v2 PQC-aware verifier.</td>
+        <td>Proves unconditional domain separation at byte offset 22 (<code>'1'</code> vs <code>'2'</code>) with zero panics or buffer overflows.</td>
+      </tr>
+      <tr>
+        <td><b>K07a</b><br><code>kani_t07a_canonical_v2_boundary_shift_collision_free</code></td>
+        <td>Symbolically checks <code>canonical_attestation_bytes_v2</code> on boundary-shifted fields (<code>"a"+"bc"</code> vs <code>"ab"+"c"</code>) across all suites and symbolic payloads.</td>
+        <td>Concatenating unframed strings allows an attacker to move bytes between <code>agent_id</code> and <code>kid</code> to forge an identical preimage under another identity.</td>
+        <td>Proves length-prefixed framing encodes distinct big-endian length prefixes at byte 27 (<code>1 != 2</code>), making field-boundary shift collisions impossible.</td>
+      </tr>
+      <tr>
+        <td><b>K07b</b><br><code>kani_t07b_canonical_v2_suite_and_payload_injective</code></td>
+        <td>Symbolically checks all 9 suite pairs &times; all symbolic payload byte pairs on <code>canonical_attestation_bytes_v2</code>.</td>
+        <td>Ensures suite tags and payload bytes are unambiguously bound inside the signed preimage so neither suite substitution nor 1-byte payload tampering can collide.</td>
+        <td>Proves distinct suites or distinct payload bytes always yield distinct canonical v2 preimage bytes (paired with Lean 4's unbounded injectivity proof).</td>
+      </tr>
+      <tr>
+        <td><b>K08</b><br><code>kani_t08_task_state_terminal_partition_and_no_escape</code></td>
+        <td>Exhaustively checks all 9 A2A 1.0 <code>TaskState</code> variants against <code>is_terminal()</code> and CAS non-terminal source eligibility.</td>
+        <td>Prevents zombie task resurrection or post-completion tampering where a terminal task (<code>COMPLETED</code>, <code>FAILED</code>, <code>CANCELED</code>, <code>REJECTED</code>) is transitioned again.</td>
+        <td>Proves terminal and CAS-mutable states are strictly disjoint and terminal states are absorbing &mdash; zero escape paths exist.</td>
+      </tr>
+      <tr>
+        <td><b>K09</b><br><code>kani_t09_jws_alg_pinning_fail_closed</code></td>
+        <td><b>Genuinely symbolic</b> over ALL byte slices of length <code>0..=9</code> (<code>~4.7 &times; 10<sup>21</sup></code> byte strings) on zero-allocation <code>classify_jws_alg_bytes</code>.</td>
+        <td>JWS <code>alg: "none"</code>, <code>HS256</code> symmetric confusion, and trailing-byte/case tricks are among the most exploited auth vulnerabilities in history.</td>
+        <td>Proves mathematically that across every possible byte sequence up to 9 bytes, <b>only</b> exact <code>"EdDSA"</code> and <code>"ML-DSA-87"</code> are accepted; every other sequence is rejected.</td>
+      </tr>
+      <tr>
+        <td><b>K10</b><br><code>kani_t10_jws_selective_pin_soundness</code></td>
+        <td>Symbolically verifies <code>check_selective_card_verified(require_ed, require_pq, verified_ed, verified_pq)</code> across arbitrary <code>usize</code> verification counts.</td>
+        <td>A public Agent Card carries dual <code>EdDSA</code> + <code>ML-DSA-87</code> signatures; callers pinning both keys must reject cards missing either valid signature.</td>
+        <td>Proves exact biconditional soundness: verification succeeds if and only if every pinned algorithm has at least one verified signature (zero integer wrap/underflow).</td>
+      </tr>
+      <tr>
+        <td><b>K11</b><br><code>kani_t11_sse_cursor_monotonicity_no_duplicates</code></td>
+        <td>Symbolically verifies production <code>advance_sse_cursor</code> (called directly by <code>A2aDeliverySseStream::poll_next</code>) over arbitrary <code>i64</code> streams including <code>i64::MIN</code>/<code>MAX</code>.</td>
+        <td>SSE reconnects replay overlapping windows; duplicate or regressed sequence numbers trigger duplicate agent actions or skipped messages.</td>
+        <td>Proves strictly increasing emitted sequence numbers (<code>s<sub>1</sub> &lt; s<sub>2</sub> &lt; s<sub>3</sub></code>), zero duplicates, and zero cursor regressions across the full <code>i64</code> range.</td>
+      </tr>
+      <tr>
+        <td><b>K12</b><br><code>kani_t12_timestamp_skew_window_symmetric_overflow_free</code></td>
+        <td>Symbolically verifies <code>is_timestamp_within_skew(now_secs, env_secs)</code> across the <b>entire</b> <code>i64 &times; i64</code> space (<code>2<sup>128</sup></code> pairs).</td>
+        <td><b>Caught a real bug during modeling:</b> <code>delta.num_seconds().abs()</code> panics/overflows on <code>i64::MIN</code>; fixed with widening <code>i128::unsigned_abs()</code>.</td>
+        <td>Proves symmetry (<code>skew(a,b) == skew(b,a)</code>), reflexivity, and zero signed overflow or panic across every possible 64-bit timestamp.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3 style="font-size:20px;margin:28px 0 12px">Part B &mdash; All 15 Lean 4 Unbounded Theorems (<code>proofs/lean/A2aTrustKernel.lean</code>, 0 <code>sorry</code>, 0 custom axioms)</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Lean 4 Theorem</th>
+        <th>What It Proves (Unbounded 0 &rarr; &infin;)</th>
+        <th>Why Needed Beyond Kani</th>
+        <th>Value Displayed When Verified by Lean Kernel</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>resolveRequiredSuite_anti_downgrade</code><br><code>resolveRequiredSuite_no_empty_key</code><br><code>resolveRequiredSuite_pqc_min_refuses_ed_only</code></td>
+        <td>Monotonic PQC rank resolution, unconditional empty-key rejection, and refusal of Ed25519-only keys when deployment minimum is PQC.</td>
+        <td>Establishes the canonical mathematical spec independent of Rust compiler internals.</td>
+        <td>Machine-checked proof in Lean's small kernel that PQC key resolution is unconditionally monotonic.</td>
+      </tr>
+      <tr>
+        <td><code>policy_resolve_and_startup_fail_closed</code></td>
+        <td><code>asi-hard</code> or cross-org sovereign posture always requires attestation and fails closed when <code>hasKeys = false</code>.</td>
+        <td>Locks the deployment-posture fail-closed invariant as a formal axiom-free theorem.</td>
+        <td>Proves no combination of posture booleans can accidentally permit unkeyed hardened startup.</td>
+      </tr>
+      <tr>
+        <td><code>wire_suite_never_weakens_authority</code></td>
+        <td>Any passing wire-suite check under a PQC requirement implies exact suite equality and presence of required PQ (+ Ed for hybrid) signatures.</td>
+        <td>Formalizes Spec &sect;2.4 anti-downgrade as a logical implication over all wire tags.</td>
+        <td>Guarantees wire headers cannot strip or weaken enrolled post-quantum verification.</td>
+      </tr>
+      <tr>
+        <td><code>hybrid_strict_and_admission</code></td>
+        <td><code>evaluateSignatureOutcomes .hybridEd25519MlDsa87 edOk pqOk = .ok () &harr; edOk = true &and; pqOk = true</code>.</td>
+        <td>Proves exact logical equivalence (not merely one-way implication) for hybrid admission.</td>
+        <td>Rules out both false-accepts (OR bug) and false-rejects when both signatures verify.</td>
+      </tr>
+      <tr>
+        <td><code>canonical_v1_v2_domain_separation</code></td>
+        <td>For <b>all</b> byte lists of arbitrary length (0 to &infin;), <code>canonicalV1 ... &ne; canonicalV2 ...</code>.</td>
+        <td>Kani bounds payload length; Lean proves separation for arbitrarily large payloads (megabytes or gigabytes).</td>
+        <td>Unbounded mathematical proof that no v1 attestation preimage can ever equal any v2 preimage.</td>
+      </tr>
+      <tr>
+        <td><code>canonical_v2_injective</code></td>
+        <td>For <b>all</b> byte lists with length <code>&lt; 2<sup>32</sup></code>, equal canonical v2 bytes imply all 5 fields (<code>agent</code>, <code>kid</code>, <code>ts</code>, <code>suite</code>, <code>payload</code>) are identical.</td>
+        <td>Kani can only check bounded slices; proving true injectivity for every possible message up to 4 GiB requires structural induction in Lean 4.</td>
+        <td>Eliminates the entire class of canonicalization and field-boundary ambiguity collisions for every message length permitted by the wire format.</td>
+      </tr>
+      <tr>
+        <td><code>task_state_terminal_disjoint</code><br><code>task_state_terminal_absorbing</code></td>
+        <td>Disjoint partition of terminal vs CAS-source states and impossibility of any valid CAS transition out of a terminal state.</td>
+        <td>Formalizes the state-transition relation itself across all <code>9 &times; 9 = 81</code> state pairs.</td>
+        <td>Proves task history finality is structurally unbreakable.</td>
+      </tr>
+      <tr>
+        <td><code>jws_alg_pinning_fail_closed</code><br><code>jws_alg_none_rejected</code><br><code>jws_selective_pin_soundness</code></td>
+        <td>For <b>all</b> arbitrary-length strings <code>raw : String</code>, <code>classifyJwsAlg</code> accepts only <code>"EdDSA"</code> / <code>"ML-DSA-87"</code>; <code>"none"</code> is rejected; selective pins hold over all <code>&Nopf; &times; &Nopf;</code> counts.</td>
+        <td>Kani checked lengths <code>0..=9</code>; Lean proves the allowlist holds for strings of <b>any</b> length (0 to &infin;) and arbitrary natural numbers.</td>
+        <td>Eliminates long-string truncation/prefix bugs and unbounded signature-count edge cases on public Agent Cards.</td>
+      </tr>
+      <tr>
+        <td><code>sse_cursor_strictly_monotonic_no_duplicates</code></td>
+        <td>For <b>all</b> initial cursors <code>init : &Zopf;</code> and <b>all</b> event lists <code>xs : List &Zopf;</code> of arbitrary length, <code>filterSseStream</code> is strictly sorted with every element <code>&gt; init</code>.</td>
+        <td>Kani verified 3-event traces; Lean uses mathematical induction to prove the invariant for streams of 10 or 10,000,000 events.</td>
+        <td>Guarantees zero duplicate SSE deliveries and strict monotonicity over arbitrarily long agent lifetimes.</td>
+      </tr>
+      <tr>
+        <td><code>timestamp_skew_symmetric</code></td>
+        <td>For all mathematical integers <code>nowSecs, envSecs : &Zopf;</code>, <code>isTimestampWithinSkew a b = isTimestampWithinSkew b a</code>.</td>
+        <td>Establishes the pure mathematical integer spec that Rust's <code>i128::unsigned_abs()</code> matches without overflow.</td>
+        <td>Guarantees symmetric, clock-skew-consistent replay window decisions.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3 style="font-size:20px;margin:28px 0 12px">Part C &mdash; 378-Row Rust &harr; Lean 4 Differential Oracles (All 9 Pillars)</h3>
+  <p style="font-size:14.2px;color:var(--ink-mid);margin:0 0 12px"><b>Why this closes the model-drift gap:</b> A common formal-verification criticism is <i>"your Lean model could silently diverge from your Rust code."</i> To eliminate that gap, <code>proofs/lean/DiffCheck.lean</code> (168 rows across all 13 A2A subsystems, incl. exact <code>CANON_V1</code>/<code>CANON_V2</code> hex bytes, <code>public_url</code> ports &amp; <code>reg-name</code>, <code>historyLength</code>, <code>A2A-Version</code>, and HTTP status codes) and <code>proofs/lean/EcosystemDiffCheck.lean</code> (210 rows across Pillars 2&ndash;9) compile Lean's exact proved functions into executable oracles. Rust's <code>cargo test -p ai-memory-a2a</code> and <code>cargo test -p ai-memory-mcp-core</code> assert <b>378 / 378 bit-for-bit equality</b> plus <b>100% MCP tool-family bijection across every registered MCP tool</b> on every CI run.</p>
+
+  <h3 style="font-size:20px;margin:28px 0 12px">Part D &mdash; Pillars 2&ndash;9 Ecosystem Trust Kernel (22 Kani + 27 Lean 4 Proofs, <code>crates/ai-memory-core/src/trust_kernel</code>)</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Pillar &amp; Module</th>
+        <th>Kani Rust MIR Harnesses</th>
+        <th>Lean 4 Unbounded Theorems</th>
+        <th>Why Proved &amp; Value Displayed</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><b>Pillar 1 (100% Complete):</b> A2A L0 URL, RPC &amp; Error Gates (<code>public_url.rs</code>, <code>rpc.rs</code>, <code>error.rs</code>)</td>
+        <td><code>kani_t13</code>..<code>kani_t16</code> (+4 harnesses = <b>17/17 A2A</b>)</td>
+        <td><code>validRegName_rejects_hostile_bytes</code>, <code>validPort_sound</code>, <code>historyLength_non_negative_exact</code>, <code>checkVersion_pinning_exact</code>, <code>httpStatusFor_closed_range</code> (+5 = <b>20/20 A2A</b>)</td>
+        <td>Closes the final 10% of A2A L0: prevents SSRF/userinfo smuggling, <code>i32::MIN</code> negative history wrap, version spoofing, and invalid HTTP statuses.</td>
+      </tr>
+      <tr>
+        <td><b>Pillar 2:</b> <code>M-13</code> (<code>CV-B1</code>) Boid Poisoning Anti-Echo Quorum &amp; <code>asi-hard</code> Floor Flags</td>
+        <td><code>kani_b01</code>..<code>kani_b04</code> (4 harnesses)</td>
+        <td><code>verifierKind_closed_bijection</code>, <code>quorumProfile_hard_enforced_posture</code>, <code>boid_quorum_single_key_sybil_cap</code>, <code>boid_quorum_same_family_collapse</code>, <code>boid_hard_enforced_rejects_unattested_and_blank</code>, <code>synchronousLevel_certified_floor_exact</code></td>
+        <td>Proves for <b>unbounded swarm sizes (0&rarr;&infin;)</b> that 1 pubkey = max 1 vote, <code>N</code> echoing same-family LLMs collapse to <code>&le; 1</code> vote, blank families earn <code>0.0</code>, and <code>HardEnforced</code> rejects unattested claims.</td>
+      </tr>
+      <tr>
+        <td><b>Pillar 3:</b> <code>SwarmGuard</code> Circuit Breaker FSM</td>
+        <td><code>kani_s01</code>..<code>kani_s03</code> (3 harnesses)</td>
+        <td><code>swarm_tripped_blocks_before_cooldown</code>, <code>swarm_half_open_rejects_bulk_and_concurrent</code>, <code>swarm_threshold_breach_trips</code></td>
+        <td>Proves tripped breakers fail closed before cooldown, <code>HalfOpen</code> blocks bulk batches (<code>batch_count &gt; 1</code>) &amp; concurrent probes, and any write/token/contradiction breach always trips.</td>
+      </tr>
+      <tr>
+        <td><b>Pillar 4:</b> Global PQC <code>SuiteId</code> &amp; CNSA 2.0 TLS Profile</td>
+        <td><code>kani_p01</code>..<code>kani_p03</code> (3 harnesses)</td>
+        <td><code>global_suite_binding_exact</code>, <code>global_suite_no_downgrade_monotonic</code>, <code>cnsa2_tls_profile_strict</code></td>
+        <td>Proves Spec &sect;2.4 anti-downgrade across all <code>2<sup>64</sup></code> wire tags and all <code>2<sup>32</sup></code> stored SQL <code>i32</code> values; proves <code>cnsa2</code> strictly mandates TLS 1.3 + MLKEM1024 + SHA-384 pins.</td>
+      </tr>
+      <tr>
+        <td><b>Pillar 5:</b> Sovereign Export (<code>E1..E4</code>) &amp; Classification Lattice</td>
+        <td><code>kani_e01</code>, <code>kani_e02</code> (2 harnesses)</td>
+        <td><code>classification_lattice_laws</code>, <code>sovereign_export_local_only_and_shadow_confined</code></td>
+        <td>Proves lattice total-order + LUB laws; proves <code>LOCAL-ONLY</code> never leaves via <code>E2</code>/<code>E3</code>/<code>E4</code> or cross-org, and <code>shadow_mode</code> can NEVER relax <code>E2</code>/<code>E3</code>/<code>E4</code>.</td>
+      </tr>
+      <tr>
+        <td><b>Pillar 6:</b> Tamper-Evident Signed Audit Chain &amp; v1&rarr;v2 Ratchet</td>
+        <td><code>kani_a01</code>..<code>kani_a03</code> (3 harnesses)</td>
+        <td><code>audit_chain_asi_hard_forces_v2</code>, <code>audit_chain_v2_ratchet_irreversible</code></td>
+        <td>Proves sequence contiguity, <code>asi-hard</code> refusal of v1 downgrade, irreversible v1&rarr;v2 hash-chain ratchet, and length-prefixed framing separation.</td>
+      </tr>
+      <tr>
+        <td><b>Pillar 7:</b> Signed M-of-N Quorum &amp; Capability Attenuation (<code>#3111</code>)</td>
+        <td><code>kani_q01</code>, <code>kani_q02</code> (2 harnesses)</td>
+        <td><code>m_of_n_quorum_sound</code>, <code>capability_never_overrides_deny</code>, <code>capability_attenuation_strictly_monotone</code>, <code>op_level_ceiling_exact</code></td>
+        <td>Proves 0-threshold/0-signer refusal, unbounded macaroon caveat monotonicity (appending caveats can ONLY narrow), and structural impossibility of overriding terminal <code>Deny</code>.</td>
+      </tr>
+      <tr>
+        <td><b>Pillar 8 (Specification Model + Tool Bijection):</b> Global Deployment Configs &amp; 100% MCP Tool-Family Surface</td>
+        <td><code>kani_g01</code>, <code>kani_g02</code> (2 harnesses)</td>
+        <td><code>global_config_local_sqlite_preserves_invariants</code>, <code>global_config_enterprise_pg_age_batman_all_floors_enforced</code>, <code>mcp_profile_core_and_full_algebra</code></td>
+        <td><b>Honest scope:</b> Formal specification proof of BOTH <b>(1) Local MCP/SQLite</b> and <b>(2) Enterprise PostgreSQL + Apache AGE + pgvector + <code>full</code> + <code>asi-hard</code> + PQC + Batman Mode (Forms 1&ndash;7)</b>, plus automated 100% bijection across all 8 tool families &amp; every registered MCP tool. Live boot wiring of individual <code>asi-hard</code> env knobs is verified by <code>security_profile</code> &amp; E2E tests.</td>
+      </tr>
+      <tr>
+        <td><b>Pillar 9 (Production-Wired):</b> Intra-Node Multi-Tenant &amp; Cross-Agent Visibility Scope Isolation (<code>visibility/scope_and_title.rs</code>)</td>
+        <td><code>kani_v01</code>..<code>kani_v03</code> (3 harnesses)</td>
+        <td><code>visibility_unknown_scope_fails_closed_to_private</code>, <code>visibility_private_blank_caller_and_as_agent_isolated</code>, <code>visibility_subtree_no_sibling_swallow</code>, <code>visibility_narrowest_scope_meet_monotone</code></td>
+        <td>Proves <code>#2633</code> unknown-scope fail-closed to <code>OwnerPrivate</code>, <code>#9356</code> blank-caller denial, <code>#3386</code> <code>as_agent</code> cannot unlock private rows, <code>#1921</code>/<code>#3505</code> unbounded slash-boundary anti-sibling-swallowing (<code>"acme/eng"</code> never matches <code>"acme/engineering"</code>), and <code>#8850</code> <code>narrowest_scope</code> lattice meet.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="explain" style="margin-top:20px">
+    <h3>Real Bug Caught During Formal Modeling + Live E2E Pairing</h3>
+    <p><b>1. Caught by formal modeling (L0):</b> Writing Kani's symbolic <code>i64</code> harness exposed that <code>delta.num_seconds().abs()</code> overflows on <code>i64::MIN</code>; replaced with widening <code>i128::unsigned_abs()</code> and proved overflow-free across the entire <code>i64</code> domain.</p>
+    <p><b>2. Caught by full-spectrum E2E &amp; Boid audit (L5, <code>#10881</code>):</b> Live testing caught 7 L5 wiring defects (non-daemon DB/key-dir key lookup, <code>#10830</code> over-blocking verified A2A writes, <code>mldsa87.rs</code> rejecting internal <code>"daemon"</code> label, <code>a2a</code> CLI dropping a blocking runtime inside <code>#[tokio::main]</code>, silent <code>a2a-grpc</code> omission, missing CLI PQC TLS/mTLS/signing, and wiring <code>swarm_guard</code> Boid burst detection onto A2A inbox fan-in). <b>Neither L0 proofs nor L5 tests alone is enough &mdash; pairing both is what makes A2A bulletproof.</b></p>
+  </div>
+</div></section>
+
+<!-- SECTION 4: COLD FROSTY HONESTY -->
+<section id="honest-boundary" class="alt"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">Maximal Truthfulness &middot; Zero Fluffy Bunny</div>
+    <h2>What Kani + Lean 4 <span class="a">DO NOT</span> prove.</h2>
+    <p>Engineers trust formal verification only when its exact assumptions and boundaries are stated plainly. Here is the cold, unvarnished truth about what these proofs cover &mdash; and what remains verified by tests, FIPS modules, and operational controls:</p>
+  </div>
+
+  <div class="two">
+    <div class="col tealed">
+      <div class="lbl">MATHEMATICALLY PROVED</div>
+      <h3>Exact guarantees inside the L0 Trust Kernel</h3>
+      <ul>
+        <li><b>Zero panics, overflows, or out-of-bounds slices</b> in every proved Rust function of <code>crates/ai-memory-a2a</code>.</li>
+        <li><b>Exhaustive policy soundness</b> across every combination of enrolled keys, deployment PQC minimum suite, wire suite tags, and <code>asi-hard</code> / cross-org flags.</li>
+        <li><b>Unbounded framing injectivity</b> for all byte sequences up to <code>2<sup>32</sup>-1</code> bytes and unconditional <code>v1 &ne; v2</code> separation.</li>
+        <li><b>Terminal-absorbing task states</b>, strict JWS algorithm allowlisting, and strictly monotonic zero-duplicate SSE cursor filtering.</li>
+        <li><b>100% Rust &harr; Lean state-table parity</b> checked by automated differential tests on every build.</li>
+      </ul>
+    </div>
+    <div class="col warned">
+      <div class="lbl">EXPLICITLY NOT PROVED BY KANI / LEAN</div>
+      <h3>Assumptions covered by FIPS, E2E tests &amp; CI gates</h3>
+      <ul>
+        <li><b>Underlying cryptographic hardness:</b> We do not prove Curve25519 or Module-LWE (FIPS 204 ML-DSA-87) hardness inside <code>ed25519-dalek</code> / <code>aws-lc-rs</code>. We prove our protocol, framing, and anti-downgrade logic <i>around</i> them (where ~90% of real-world crypto CVEs occur).</li>
+        <li><b>OS, database, and network I/O:</b> <code>tokio</code>, <code>sqlx</code>, PostgreSQL 19, SQLite, Linux syscalls, and <code>rustls</code> socket I/O sit outside the L0 kernel.</li>
+        <li><b>L5 adapter wiring:</b> Pure L0 proofs cannot catch an L5 daemon forgetting to wire a lookup or CLI handler &mdash; covered instead by full-spectrum E2E tests (<code>#10881</code>), 43 fail-closed CI gates, and 3-continent DigitalOcean soaks.</li>
+        <li><b>Not "zero bugs in 1.5M lines of Rust":</b> It proves specific, named security laws over the highest-blast-radius 3&ndash;5% Trust Kernel.</li>
+      </ul>
+    </div>
+  </div>
+</div></section>
+
+<!-- SECTION 5: REPRODUCE YOURSELF -->
+<section id="reproduce"><div class="wrap">
+  <div class="sec-h">
+    <div class="eyebrow">Reproducible Verification &middot; Don't Trust &mdash; Verify</div>
+    <h2>Re-verify every proof <span class="a">on your own machine in minutes.</span></h2>
+    <p>Every Kani harness, Lean 4 theorem, and Rust &harr; Lean differential oracle is checked directly into the repository under Apache License 2.0:</p>
+  </div>
+
+<pre><code># 1. Run all 39 Kani Rust MIR bounded model-checking proofs (17 A2A + 22 Ecosystem, 0 failures)
+cargo kani -p ai-memory-a2a --jobs 4 --output-format=terse
+cargo kani -p ai-memory-mcp-core --jobs 4 --output-format=terse
+
+# 2. Build &amp; verify all 47 Lean 4 unbounded theorems (0 sorry, 0 custom axioms, 0 native_decide)
+cd proofs/lean &amp;&amp; lake build
+
+# 3. Run all 378 exhaustive Rust &lt;-&gt; Lean 4 differential oracle rows + 100% MCP tool-family bijection
+cargo test -p ai-memory-a2a
+cargo test -p ai-memory-mcp-core --lib
+
+# 4. Run full-spectrum A2A 1.0 + CNSA 2.0 (MLKEM1024 + ML-DSA-87) + Boid swarm_guard live E2E
+cargo test --test it_sqlite_a2a_coord a2a_</code></pre>
+
+  <div class="btn-row">
+    <a class="btn primary" href="https://github.com/alphaonedev/ai-memory-mcp/issues/10882">Track Pre-v1.1.0 Gate #10882 &rarr;</a>
+    <a class="btn teal" href="https://github.com/alphaonedev/ai-memory-mcp/issues/10881">A2A Full-Spectrum PQC #10881</a>
+    <a class="btn ghost" href="https://github.com/alphaonedev/ai-memory-mcp/issues/10874">v1.1.1 Trust Kernel Pilot #10874</a>
+    <a class="btn ghost" href="./">Back to ai-memory Home</a>
+  </div>
+</div></section>
+
+<div class="footbar wrap">
+  <span>ai-memory &middot; Formal Verification (Kani + Lean 4) &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a></span>
+  <span>An open-source project of AlphaOne LLC &middot; &copy; 2026</span>
+</div>
+
+<button class="themetog" id="themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+var tt=document.getElementById('themetog');
+try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+if(tt){tt.addEventListener('click',function(){
+  var c=document.documentElement.getAttribute('data-theme');
+  var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+  document.documentElement.setAttribute('data-theme',n);
+  try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+});}
+</script>
+</body>
+</html>

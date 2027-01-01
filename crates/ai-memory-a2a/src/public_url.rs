@@ -69,12 +69,29 @@ fn valid_authority(authority: &str) -> bool {
     host_ok && port.is_none_or(valid_port)
 }
 
+/// A port of 1 to 5 digits, 1..=65535, without a leading zero (zero-allocation
+/// byte-level core verified by Kani `#10882`).
+#[must_use]
+pub(crate) fn valid_port_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 5 {
+        return false;
+    }
+    if bytes.len() > 1 && bytes[0] == b'0' {
+        return false;
+    }
+    let mut acc: u32 = 0;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return false;
+        }
+        acc = acc * 10 + u32::from(b - b'0');
+    }
+    (1..=65535).contains(&acc)
+}
+
 /// A port of 1 to 5 digits, 1..=65535, without a leading zero.
 fn valid_port(port: &str) -> bool {
-    (1..=5).contains(&port.len())
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && (port.len() == 1 || !port.starts_with('0'))
-        && port.parse::<u16>().is_ok_and(|n| n >= 1)
+    valid_port_bytes(port.as_bytes())
 }
 
 /// The text between the brackets of an IPv6 host: an address, optionally
@@ -88,12 +105,27 @@ fn valid_ipv6_literal(literal: &str) -> bool {
         && zone.is_none_or(|z| !z.is_empty() && escaped_text(z, is_unreserved))
 }
 
+/// A non-empty host name safe for both RFC 3986 and WHATWG URL parsers
+/// (zero-allocation byte-level core verified by Kani `#10882`).
+#[must_use]
+pub(crate) fn valid_reg_name_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    for &b in bytes {
+        if !(is_unreserved(b) || is_sub_delim(b)) {
+            return false;
+        }
+    }
+    true
+}
+
 /// A non-empty host name safe for both RFC 3986 and WHATWG URL parsers:
 /// unreserved and sub-delims ASCII bytes only. Percent-escapes are rejected
 /// fail-closed (#8681) because WHATWG host parsing refuses forbidden host code
 /// points and control bytes encoded as `%HH`.
 fn valid_reg_name(host: &str) -> bool {
-    !host.is_empty() && host.bytes().all(|b| is_unreserved(b) || is_sub_delim(b))
+    valid_reg_name_bytes(host.as_bytes())
 }
 
 /// RFC 3986 `unreserved`: ALPHA, DIGIT and `-._~`.

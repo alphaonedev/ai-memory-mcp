@@ -1,0 +1,102 @@
+# Copyright 2026 AlphaOne LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Formal Verification CI Ratchet (#10882 / #10874 — Pre-v1.1.0 GA).
+#
+# Automatically runs on every PR/push touching the 9-Pillar Pure Trust Kernel
+# or Lean 4 formal proofs so no future human or AI refactor can silently weaken
+# a mathematically proved security invariant.
+#
+# RUNNER PLACEMENT: runs strictly on `ubuntu-latest` (no PostgreSQL dependency;
+# obeys the ci.yml Linux runner placement rule).
+
+name: Formal Verification (Kani + Lean 4)
+
+on:
+  push:
+    branches: [main, develop, "release/**"]
+    paths:
+      - "crates/ai-memory-a2a/**"
+      - "crates/ai-memory-core/src/trust_kernel/**"
+      - "crates/ai-memory-core/src/visibility/**"
+      - "crates/ai-memory-core/src/models/verifier_kind.rs"
+      - "crates/ai-memory-core/src/models/security_floor_flags.rs"
+      - "crates/ai-memory-core/src/models/sovereign_class.rs"
+      - "crates/ai-memory-core/src/profile.rs"
+      - "crates/ai-memory-core/src/profile/**"
+      - "proofs/lean/**"
+      - ".github/workflows/formal-verification.yml"
+  pull_request:
+    branches: [main, develop, "release/**", "rehearsal/**", "chain/**"]
+    paths:
+      - "crates/ai-memory-a2a/**"
+      - "crates/ai-memory-core/src/trust_kernel/**"
+      - "crates/ai-memory-core/src/visibility/**"
+      - "crates/ai-memory-core/src/models/verifier_kind.rs"
+      - "crates/ai-memory-core/src/models/security_floor_flags.rs"
+      - "crates/ai-memory-core/src/models/sovereign_class.rs"
+      - "crates/ai-memory-core/src/profile.rs"
+      - "crates/ai-memory-core/src/profile/**"
+      - "proofs/lean/**"
+      - ".github/workflows/formal-verification.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-verification-${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref || github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  lean4-proofs:
+    name: Lean 4 Unbounded Proofs + Axiom Audit (47 Theorems)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Elan / Lean 4 toolchain pinned by proofs/lean/lean-toolchain
+        run: |
+          mkdir -p "$RUNNER_TEMP/elan"
+          export ELAN_HOME="$RUNNER_TEMP/elan"
+          curl -fsSL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --no-modify-path --default-toolchain none
+          echo "$ELAN_HOME/bin" >> "$GITHUB_PATH"
+          echo "ELAN_HOME=$ELAN_HOME" >> "$GITHUB_ENV"
+
+      - name: Build all Lean 4 proofs & verify zero sorry / zero custom axioms / zero native_decide
+        working-directory: proofs/lean
+        run: |
+          lake build
+          ! grep -rnE '\b(sorry|axiom|native_decide|bv_decide)\b' A2aTrustKernel.lean EcosystemTrustKernel.lean
+          .lake/build/bin/diff_check > "$RUNNER_TEMP/diff_oracle.csv"
+          .lake/build/bin/ecosystem_diff_check > "$RUNNER_TEMP/ecosystem_diff_oracle.csv"
+          diff -u diff_oracle.csv "$RUNNER_TEMP/diff_oracle.csv"
+          diff -u ecosystem_diff_oracle.csv "$RUNNER_TEMP/ecosystem_diff_oracle.csv"
+
+  kani-rust-mir:
+    name: Kani Rust MIR Model Checking (39 Harnesses) + Differential Oracles
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Kani 0.69.0
+        run: |
+          cargo install --locked kani-verifier --version 0.69.0
+          cargo kani setup
+
+      - name: Run all 17 A2A Trust Kernel Kani proofs
+        run: cargo kani -p ai-memory-a2a --jobs 4 --output-format=terse
+
+      - name: Run all 22 Ecosystem Trust Kernel Kani proofs (Pillars 2-9)
+        run: cargo kani -p ai-memory-mcp-core --jobs 4 --output-format=terse
+
+      - name: Verify Rust <-> Lean 4 differential oracles & 100% MCP tool-family bijection
+        run: |
+          cargo test --locked -p ai-memory-a2a --lib
+          cargo test --locked -p ai-memory-mcp-core --lib trust_kernel::

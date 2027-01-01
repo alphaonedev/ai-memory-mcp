@@ -305,38 +305,44 @@ pub fn fold_independent_corroboration(
     let mut unattested_family_advisory_count: usize = 0;
 
     for claim in claims {
-        if claim.verifier_pubkey.is_empty() {
-            collapsed_echo_count += 1;
-            continue;
-        }
-        if seen_pubkeys.contains(claim.verifier_pubkey) {
-            collapsed_echo_count += 1;
-            continue;
-        }
-        match claim.verifier_kind {
-            VerifierKind::DistinctModelFamily => {
-                let Some(family) = normalize_optional_model_family(claim.model_family) else {
-                    // CV-B1: missing model_family earns weight 0.0 everywhere.
-                    missing_family_zero_weight_count += 1;
-                    continue;
-                };
-                if !claim.family_attested && profile.is_hard_enforced() {
-                    rejected_unattested_count += 1;
-                    continue;
-                }
-                if !seen_families.insert(family) {
-                    collapsed_echo_count += 1;
-                    continue;
+        let family_opt = if matches!(claim.verifier_kind, VerifierKind::DistinctModelFamily) {
+            normalize_optional_model_family(claim.model_family)
+        } else {
+            None
+        };
+        let fam_already_seen = family_opt
+            .as_deref()
+            .is_some_and(|f| seen_families.contains(f));
+        match crate::trust_kernel::boid_quorum::decide_boid_claim(
+            claim.verifier_kind,
+            profile,
+            claim.verifier_pubkey.is_empty(),
+            seen_pubkeys.contains(claim.verifier_pubkey),
+            family_opt.is_some(),
+            fam_already_seen,
+            claim.family_attested,
+        ) {
+            crate::trust_kernel::boid_quorum::BoidClaimDisposition::CollapsedEcho => {
+                collapsed_echo_count += 1;
+            }
+            crate::trust_kernel::boid_quorum::BoidClaimDisposition::MissingFamilyZeroWeight => {
+                missing_family_zero_weight_count += 1;
+            }
+            crate::trust_kernel::boid_quorum::BoidClaimDisposition::RejectedUnattested => {
+                rejected_unattested_count += 1;
+            }
+            crate::trust_kernel::boid_quorum::BoidClaimDisposition::Accepted {
+                records_family,
+                advisory_unattested,
+            } => {
+                if records_family && let Some(family) = family_opt {
+                    seen_families.insert(family);
                 }
                 seen_pubkeys.insert(claim.verifier_pubkey.to_vec());
-                if !claim.family_attested {
+                if advisory_unattested {
                     // W1-M1: count advisory acceptance only after echo dedup.
                     unattested_family_advisory_count += 1;
                 }
-                effective_count += 1;
-            }
-            VerifierKind::DeterministicTool | VerifierKind::Sensor | VerifierKind::Human => {
-                seen_pubkeys.insert(claim.verifier_pubkey.to_vec());
                 effective_count += 1;
             }
         }
