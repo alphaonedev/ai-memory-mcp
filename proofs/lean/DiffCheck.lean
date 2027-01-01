@@ -1,8 +1,9 @@
 -- Copyright 2026 AlphaOne LLC
 -- SPDX-License-Identifier: Apache-2.0
 --
--- Exhaustive differential oracle for #10882 across ALL 8 proved Trust Kernel
--- subsystems so Rust verifies 100% bit-for-bit agreement with the Lean 4 model:
+-- Exhaustive differential oracle for #10882 across ALL 13 proved A2A Trust
+-- Kernel subsystems (177 rows) so Rust verifies 100% bit-for-bit agreement
+-- with the Lean 4 model:
 --   1. RESOLVE (12 exhaustive combinations)
 --   2. WIRE (48 exhaustive combinations)
 --   3. OUTCOME (12 exhaustive combinations)

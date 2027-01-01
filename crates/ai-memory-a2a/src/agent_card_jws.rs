@@ -725,13 +725,18 @@ fn validate_raw_card_json_matches_canonical(
                 "signatures must be an array".to_string(),
             ));
         };
-        const JWS_ENTRY_ALLOWLIST: &[&str] = &[FIELD_PROTECTED, FIELD_SIGNATURE, FIELD_HEADER];
+        const JWS_ENTRY_ALLOWLIST: &[&str] = &[FIELD_PROTECTED, FIELD_SIGNATURE];
         for entry in sigs_arr {
             let Some(eobj) = entry.as_object() else {
                 return Err(CardJwsError::AllowlistViolation(
                     "signatures[] entry must be an object".to_string(),
                 ));
             };
+            if eobj.contains_key(FIELD_HEADER) {
+                return Err(CardJwsError::ForbiddenHeaderParameter(
+                    FIELD_HEADER.to_string(),
+                ));
+            }
             check_allowed_keys(eobj, JWS_ENTRY_ALLOWLIST, "signatures[]")?;
         }
     }
@@ -941,7 +946,7 @@ where
         return Err(CardJwsError::MissingSignature);
     }
     let value = parse_json_no_duplicates(raw)?;
-    let card: AgentCard =
+    let mut card: AgentCard =
         serde_json::from_value(value.clone()).map_err(|e| invalid_card_json(&e))?;
     validate_raw_card_json_matches_canonical(&value, &card)?;
     let sigs = card
@@ -954,6 +959,7 @@ where
     }
     let mut seen_kids = HashSet::with_capacity(sigs.len());
     let mut verified = Vec::with_capacity(sigs.len());
+    let mut verified_sigs = Vec::with_capacity(sigs.len());
     for sig in sigs {
         if let Some(hdr) = &sig.header {
             let key = hdr
@@ -994,10 +1000,22 @@ where
         }
         match classify_jws_alg(alg)? {
             PinnedJwsAlg::EdDsa if !require_ed25519 => {
-                // Validated header/kid uniqueness; sibling EdDSA skipped when caller pinned ML-DSA-87 only.
+                // Validate strict canonical base64url + exact 64-byte Ed25519 length
+                // even on skipped sibling entries; exclude unverified sibling from
+                // the returned `card.signatures` so MITMs cannot smuggle payloads.
+                let raw_sig = decode_b64url_strict(&sig.signature, FIELD_SIGNATURE)?;
+                if raw_sig.len() != 64 {
+                    return Err(CardJwsError::InvalidSignature);
+                }
             }
             PinnedJwsAlg::MlDsa87 if !require_mldsa87 => {
-                // Validated header/kid uniqueness; sibling ML-DSA-87 skipped when caller pinned EdDSA only.
+                // Validate strict canonical base64url + exact FIPS 204 ML-DSA-87
+                // length on skipped sibling entries; exclude unverified sibling from
+                // the returned `card.signatures`.
+                let raw_sig = decode_b64url_strict(&sig.signature, FIELD_SIGNATURE)?;
+                if raw_sig.len() != super::attestation::A2A_MLDSA87_SIGNATURE_LEN {
+                    return Err(CardJwsError::InvalidSignature);
+                }
             }
             PinnedJwsAlg::EdDsa | PinnedJwsAlg::MlDsa87 => {
                 let v = verify_agent_card_signature_pqc(
@@ -1008,12 +1026,14 @@ where
                     &verify_mldsa87,
                 )?;
                 verified.push(v);
+                verified_sigs.push(sig.clone());
             }
         }
     }
     let verified_ed = verified.iter().filter(|v| v.alg == JWS_ALG_EDDSA).count();
     let verified_pq = verified.iter().filter(|v| v.alg == JWS_ALG_MLDSA87).count();
     check_selective_card_verified(require_ed25519, require_mldsa87, verified_ed, verified_pq)?;
+    card.signatures = Some(verified_sigs);
     Ok((card, verified))
 }
 
@@ -1512,5 +1532,70 @@ mod tests {
             ),
             Err(CardJwsError::AllowlistViolation(_))
         ));
+
+        // Round-3 Voter 3C security regressions:
+        // (1) Explicit `"header": null` in raw JSON `signatures[]` fails closed.
+        let mut null_hdr_val = serde_json::to_value(&signed).expect("to_value");
+        null_hdr_val["signatures"][0]
+            .as_object_mut()
+            .expect("sig obj")
+            .insert("header".to_string(), serde_json::Value::Null);
+        let null_hdr_bytes = serde_json::to_vec(&null_hdr_val).expect("to_vec");
+        assert_eq!(
+            verify_raw_agent_card_jws(&null_hdr_bytes, |_| Some(vk)),
+            Err(CardJwsError::ForbiddenHeaderParameter("header".to_string()))
+        );
+
+        // (2) Malformed / wrong-length skipped sibling ML-DSA-87 signature fails closed.
+        let mut bad_sib = signed.clone();
+        bad_sib
+            .signatures
+            .as_mut()
+            .expect("sigs")
+            .push(AgentCardSignature {
+                protected: URL_SAFE_NO_PAD.encode(br#"{"alg":"ML-DSA-87","kid":"k-pq-smuggle"}"#),
+                signature: "not!!valid!!base64".to_string(),
+                header: None,
+            });
+        let bad_sib_bytes = serde_json::to_vec(&bad_sib).expect("to_vec");
+        assert!(matches!(
+            verify_raw_agent_card_jws_pqc_selective(
+                &bad_sib_bytes,
+                true,
+                false,
+                |_| Some(vk),
+                |_| None,
+                |_, _, _| false,
+            ),
+            Err(CardJwsError::InvalidBase64(_))
+        ));
+
+        // (3) Well-formed skipped sibling ML-DSA-87 signature passes length check
+        //     and is stripped from the returned `verified_card.signatures`.
+        let mut well_formed_sib = signed.clone();
+        well_formed_sib
+            .signatures
+            .as_mut()
+            .expect("sigs")
+            .push(AgentCardSignature {
+                protected: URL_SAFE_NO_PAD.encode(br#"{"alg":"ML-DSA-87","kid":"k-pq-sib"}"#),
+                signature: URL_SAFE_NO_PAD.encode(vec![
+                    0xABu8;
+                    crate::attestation::A2A_MLDSA87_SIGNATURE_LEN
+                ]),
+                header: None,
+            });
+        let sib_bytes = serde_json::to_vec(&well_formed_sib).expect("to_vec");
+        let (clean_card, ver) = verify_raw_agent_card_jws_pqc_selective(
+            &sib_bytes,
+            true,
+            false,
+            |_| Some(vk),
+            |_| None,
+            |_, _, _| false,
+        )
+        .expect("selective EdDSA verify with valid-length ML-DSA-87 sibling");
+        assert_eq!(ver.len(), 1);
+        assert_eq!(clean_card.signatures.as_deref().map(<[_]>::len), Some(1));
     }
 }

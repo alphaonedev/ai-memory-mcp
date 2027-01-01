@@ -203,11 +203,15 @@ pub struct A2aCardArgs {
     #[arg(long = "api-key-file", value_name = "PATH")]
     pub api_key_file: Option<PathBuf>,
     /// Optional base64-encoded 32-byte Ed25519 verifying key to verify the card `EdDSA` JWS.
-    #[arg(long = "pubkey-b64", value_name = "B64")]
+    #[arg(long = "pubkey-b64", value_name = "B64", conflicts_with = "extended")]
     pub pubkey_b64: Option<String>,
     /// Optional path to a 2,592-byte raw or base64-encoded FIPS 204 ML-DSA-87 public key
     /// to verify the card `ML-DSA-87` JWS (`#10881`).
-    #[arg(long = "pq-pubkey-file", value_name = "PATH")]
+    #[arg(
+        long = "pq-pubkey-file",
+        value_name = "PATH",
+        conflicts_with = "extended"
+    )]
     pub pq_pubkey_file: Option<PathBuf>,
     /// TLS / mTLS client options (honors `AI_MEMORY_TLS_PROFILE` PQC suites).
     #[command(flatten)]
@@ -915,6 +919,12 @@ fn cmd_card(
     cli_agent_id: Option<&str>,
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
+    if args.extended && (args.pubkey_b64.is_some() || args.pq_pubkey_file.is_some()) {
+        anyhow::bail!(
+            "--extended cannot be combined with --pubkey-b64 or --pq-pubkey-file: \
+             extended Agent Cards are authenticated via x-api-key, not public-card detached JWS"
+        );
+    }
     let base = resolve_base_url(args.url.as_deref())?;
     let client = http_client(
         &args.tls,
@@ -1013,6 +1023,21 @@ mod tests {
         assert!(Wrapper::try_parse_from(["test", "send", "--api-key", "secret"]).is_err());
         assert!(Wrapper::try_parse_from(["test", "send", "--body", "hello"]).is_err());
         assert!(Wrapper::try_parse_from(["test", "watch", "--api-key", "secret"]).is_err());
+        // Round-3 Voter 3C regression: --extended must not silently skip JWS key pins.
+        assert!(
+            Wrapper::try_parse_from(["test", "card", "--extended", "--pubkey-b64", "AAAA"])
+                .is_err()
+        );
+        assert!(
+            Wrapper::try_parse_from([
+                "test",
+                "card",
+                "--extended",
+                "--pq-pubkey-file",
+                "pk.bin"
+            ])
+            .is_err()
+        );
     }
 
     #[test]
