@@ -362,3 +362,6 @@ mod tests {
 #[cfg(test)]
 #[path = "read_gate_parity_1730_tests.rs"]
 mod read_gate_parity_1730;
+
+#[cfg(test)]
+mod trust_kernel_registry_bijection_10874;

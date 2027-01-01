@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Install pinned Elan v4.5.0 (SHA-256 verified), build all 65 Lean 4 proofs, run AxiomAudit & diff 595 oracle rows
-        run: python3 -I scripts/ci/run_lean4_fv.py
+        run: python3 -I proofs/lean/run_lean4_fv.py
 
   kani-rust-mir:
     name: Kani Rust MIR Model Checking (57 Harnesses) + Differential Oracles

@@ -555,6 +555,3 @@ pub(super) fn handle_request(
         ),
     }
 }
-
-#[cfg(test)]
-mod trust_kernel_registry_bijection_10874;

@@ -9,8 +9,7 @@ use std::collections::BTreeSet;
 use ai_memory_core::profile::{ALWAYS_ON_TOOLS, Family, Profile};
 use ai_memory_core::trust_kernel::global_posture_and_tools::PROFILE_MASK_FULL;
 
-use super::super::registry_wire::tool_definitions;
-use super::tool_definitions_for_profile;
+use crate::registry_wire::{tool_definitions, tool_definitions_for_profile};
 
 #[test]
 fn live_mcp_registry_full_profile_bijects_with_trust_kernel_8_families() {
