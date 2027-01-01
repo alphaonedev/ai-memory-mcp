@@ -137,11 +137,16 @@ Enforces **TLS 1.3 ONLY**, **`ML-KEM-1024` ONLY**, **`TLS_AES_256_GCM_SHA384` ON
 
 ### 2. At-Rest Envelope v3 (`0x06`) & `re-seal` Migration
 
+Enable at-rest encryption and Envelope v3 (`0x06`):
+
 ```bash
 export AI_MEMORY_ENCRYPT_AT_REST=1
 export AI_MEMORY_ENVELOPE_VERSION=v3
+```
 
-# Dry-run inventory of legacy 0x02/0x03 rows, then atomic in-place upgrade to 0x06 (ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM)
+Dry-run inventory of legacy `0x02`/`0x03` rows, then atomic in-place upgrade to `0x06` (`ML-KEM-1024 + HKDF-SHA-384 + AES-256-GCM`):
+
+```bash
 ai-memory re-seal --target-version v3 --dry-run --json
 ai-memory re-seal --target-version v3 --json
 ```
@@ -150,12 +155,17 @@ ai-memory re-seal --target-version v3 --json
 
 ### 3. Pure `ML-DSA-87` Signatures, `SHA-384` Floors & Audit Re-Anchor
 
+Set pure `ML-DSA-87` signing and `SHA-384` floors:
+
 ```bash
 export AI_MEMORY_SIGNATURE_SUITE=mldsa87
 export AI_MEMORY_HASH_ALGORITHM=sha384
 export AI_MEMORY_FED_TRUST_BUNDLE_DIR=/etc/ai-memory/trust-bundle
+```
 
-# Countersign the audit chain at ML-DSA-87 (monotonic H-6 anti-downgrade; zero row rewrites)
+Countersign the audit chain at `ML-DSA-87` (monotonic H-6 anti-downgrade; zero row rewrites):
+
+```bash
 AI_MEMORY_WITNESS_KEY_DIR=/etc/ai-memory/witness-keys \
   ai-memory audit re-anchor --suite mldsa87 --json
 ```
@@ -164,12 +174,16 @@ For PostgreSQL 19, add `AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/pg-url` (see Sec
 
 ### 4. CBOM Inventory & Posture Verification
 
+Generate a deterministic CycloneDX 1.6 CBOM anchored to `Cargo.lock` (`v1.1.0` generator script; no standalone `ai-memory cbom` subcommand):
+
 ```bash
-# Deterministic CycloneDX 1.6 CBOM anchored to Cargo.lock (v1.1.0 generator script; no standalone `ai-memory cbom` subcommand)
 python3 -I scripts/ci/generate_cbom.py --verify-required \
   --output .local-runs/ai-memory.cbom.json
+```
 
-# Verify live doctor posture (tls_profile, crypto_signature_suites, crypto_hash_algorithm)
+Verify live doctor posture (`tls_profile`, `crypto_signature_suites`, `crypto_hash_algorithm`):
+
+```bash
 ai-memory doctor --json
 ```
 

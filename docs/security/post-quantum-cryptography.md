@@ -227,11 +227,15 @@ Migrate existing classical `0x02`/`0x03` encrypted rows in place with
 atomically inside `BEGIN IMMEDIATE` on SQLite with H-7 `row_attestations`
 re-sealing, and skips crypto-erased `0x04` rows cleanly):
 
-```bash
-# 1. Dry-run audit (read-only; reports eligible 0x02/0x03 rows)
-ai-memory re-seal --target-version v3 --dry-run --json
+Dry-run audit (read-only; reports eligible `0x02`/`0x03` rows):
 
-# 2. Execute atomic SQLite re-seal to Envelope v3 (0x06)
+```bash
+ai-memory re-seal --target-version v3 --dry-run --json
+```
+
+Execute atomic SQLite re-seal to Envelope v3 (`0x06`):
+
+```bash
 ai-memory re-seal --target-version v3 --json
 ```
 
@@ -263,12 +267,16 @@ Countersign the existing audit trail at checkpoint granularity (zero row
 rewrites; verifies the full chain before signing; monotonic rank prevents any
 future downgrade back to Ed25519):
 
+SQLite store:
+
 ```bash
-# SQLite store
 AI_MEMORY_WITNESS_KEY_DIR=/etc/ai-memory/witness-keys \
   ai-memory audit re-anchor --suite mldsa87 --json
+```
 
-# PostgreSQL 19 store (read DSN from file; never pass credentials on argv)
+PostgreSQL 19 store (read DSN from file; never pass credentials on argv):
+
+```bash
 AI_MEMORY_WITNESS_KEY_DIR=/etc/ai-memory/witness-keys \
   AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/pg-url \
   ai-memory audit re-anchor --suite mldsa87 --json
@@ -290,14 +298,15 @@ python3 -I scripts/ci/generate_cbom.py --verify-required \
   --output .local-runs/ai-memory.cbom.json
 ```
 
-Verify active runtime posture on every node:
+Verify active runtime posture on every node (`ai-memory doctor --json` reports Transit encryption `#3705` `tls_profile` and Key posture `#3717` `crypto_signature_suites` + `crypto_hash_algorithm`):
 
 ```bash
-# Reports Transit encryption (#3705) tls_profile and Key posture (#3717)
-# crypto_signature_suites + crypto_hash_algorithm
 ai-memory doctor --json
+```
 
-# Live TLS 1.3 + PQ key-exchange group probe against a running endpoint
+Run a live TLS 1.3 + PQ key-exchange group probe against a running endpoint:
+
+```bash
 python3 -I scripts/ci/check_tls_posture.py --profile cnsa2 --require-pq-group \
   --host 127.0.0.1 --port 9077
 ```
