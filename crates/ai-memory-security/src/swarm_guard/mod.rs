@@ -432,61 +432,43 @@ impl SwarmGuard {
                 disarmed: true,
             });
         };
-        let acquired_half_open = match win.breaker_state().clone() {
-            BreakerState::Closed => false,
+        use ai_memory_core::trust_kernel::swarm_fsm::{
+            SwarmAdmission, SwarmFsmState, evaluate_swarm_admission,
+        };
+        let fsm_state = match win.breaker_state() {
+            BreakerState::Closed => SwarmFsmState::Closed,
             BreakerState::Tripped {
-                reason,
-                triggered_at_secs,
-                namespace: ns,
-                root_id,
                 cooldown_until_secs,
-            } => {
-                if now >= cooldown_until_secs {
-                    if batch_count > 1 {
-                        return Err(TripSnapshot {
-                            namespace: ns,
-                            reason,
-                            triggered_at_secs,
-                            cooldown_until_secs: now.saturating_add(DEFAULT_PROBE_LEASE_SECS),
-                            root_id,
-                            auto_record_stop,
-                        });
-                    }
-                    win.state = Some(BreakerState::HalfOpen {
-                        prior_reason: reason,
-                        probe_in_flight: true,
-                        probe_started_at_secs: now,
-                    });
-                    true
-                } else {
-                    return Err(TripSnapshot {
-                        namespace: ns,
-                        reason,
-                        triggered_at_secs,
-                        cooldown_until_secs,
-                        root_id,
-                        auto_record_stop,
-                    });
-                }
-            }
+                ..
+            } => SwarmFsmState::Tripped {
+                cooldown_until_secs: *cooldown_until_secs,
+            },
             BreakerState::HalfOpen {
-                prior_reason,
                 probe_in_flight,
                 probe_started_at_secs,
-            } => {
-                let lease_expired =
-                    now.saturating_sub(probe_started_at_secs) >= DEFAULT_PROBE_LEASE_SECS;
-                if (probe_in_flight && !lease_expired) || batch_count > 1 {
-                    return Err(TripSnapshot {
-                        namespace: namespace.to_string(),
-                        reason: prior_reason,
-                        triggered_at_secs: now,
-                        cooldown_until_secs: probe_started_at_secs
-                            .saturating_add(DEFAULT_PROBE_LEASE_SECS),
-                        root_id: None,
-                        auto_record_stop,
-                    });
-                }
+                ..
+            } => SwarmFsmState::HalfOpen {
+                probe_in_flight: *probe_in_flight,
+                probe_started_at_secs: *probe_started_at_secs,
+            },
+        };
+        let acquired_half_open = match (
+            win.breaker_state().clone(),
+            evaluate_swarm_admission(fsm_state, batch_count, now, DEFAULT_PROBE_LEASE_SECS),
+        ) {
+            (_, SwarmAdmission::AllowClosed) => false,
+            (BreakerState::Tripped { reason, .. }, SwarmAdmission::AllowHalfOpenProbe { .. }) => {
+                win.state = Some(BreakerState::HalfOpen {
+                    prior_reason: reason,
+                    probe_in_flight: true,
+                    probe_started_at_secs: now,
+                });
+                true
+            }
+            (
+                BreakerState::HalfOpen { prior_reason, .. },
+                SwarmAdmission::AllowHalfOpenProbe { .. },
+            ) => {
                 win.state = Some(BreakerState::HalfOpen {
                     prior_reason,
                     probe_in_flight: true,
@@ -494,6 +476,44 @@ impl SwarmGuard {
                 });
                 true
             }
+            (
+                BreakerState::Tripped {
+                    reason,
+                    triggered_at_secs,
+                    namespace: ns,
+                    root_id,
+                    cooldown_until_secs,
+                },
+                SwarmAdmission::Deny { .. },
+            ) => {
+                let effective_cooldown = if now >= cooldown_until_secs {
+                    now.saturating_add(DEFAULT_PROBE_LEASE_SECS)
+                } else {
+                    cooldown_until_secs
+                };
+                return Err(TripSnapshot {
+                    namespace: ns,
+                    reason,
+                    triggered_at_secs,
+                    cooldown_until_secs: effective_cooldown,
+                    root_id,
+                    auto_record_stop,
+                });
+            }
+            (
+                BreakerState::HalfOpen { prior_reason, .. },
+                SwarmAdmission::Deny { retry_after_secs },
+            ) => {
+                return Err(TripSnapshot {
+                    namespace: namespace.to_string(),
+                    reason: prior_reason,
+                    triggered_at_secs: now,
+                    cooldown_until_secs: retry_after_secs,
+                    root_id: None,
+                    auto_record_stop,
+                });
+            }
+            (_, SwarmAdmission::AllowHalfOpenProbe { .. } | SwarmAdmission::Deny { .. }) => false,
         };
         if acquired_half_open {
             guard.sync_state_gauge();
@@ -563,8 +583,24 @@ impl SwarmGuard {
             (win.writes.len(), tsum, ho)
         };
 
-        if write_count > max_writes {
-            return Some(guard.trip(
+        use ai_memory_core::trust_kernel::swarm_fsm::{
+            SwarmPostWriteOutcome, SwarmTripTrigger, evaluate_swarm_thresholds,
+        };
+        match evaluate_swarm_thresholds(
+            write_count,
+            max_writes,
+            token_sum,
+            max_tokens,
+            0,
+            usize::MAX,
+            was_half_open,
+            now,
+            guard.cfg.cooldown_secs,
+        ) {
+            SwarmPostWriteOutcome::Trip {
+                trigger: SwarmTripTrigger::WriteBurst,
+                ..
+            } => Some(guard.trip(
                 namespace,
                 TripReason::WriteBurst {
                     count: write_count,
@@ -572,10 +608,11 @@ impl SwarmGuard {
                 },
                 None,
                 now,
-            ));
-        }
-        if token_sum > max_tokens {
-            return Some(guard.trip(
+            )),
+            SwarmPostWriteOutcome::Trip {
+                trigger: SwarmTripTrigger::TokenBurnVelocity,
+                ..
+            } => Some(guard.trip(
                 namespace,
                 TripReason::TokenBurnVelocity {
                     tokens: token_sum,
@@ -583,15 +620,20 @@ impl SwarmGuard {
                 },
                 None,
                 now,
-            ));
-        }
-        if was_half_open {
-            if let Some(win) = guard.namespaces.get_mut(namespace) {
-                win.state = Some(BreakerState::Closed);
+            )),
+            SwarmPostWriteOutcome::Trip {
+                trigger: SwarmTripTrigger::ContradictionStorm,
+                ..
+            } => None,
+            SwarmPostWriteOutcome::CloseFromHalfOpen => {
+                if let Some(win) = guard.namespaces.get_mut(namespace) {
+                    win.state = Some(BreakerState::Closed);
+                }
+                guard.sync_state_gauge();
+                None
             }
-            guard.sync_state_gauge();
+            SwarmPostWriteOutcome::RemainClosed => None,
         }
-        None
     }
 
     /// `#10830` (`PERF-P2-1`) — batched twin of [`Self::record_recall`]:
@@ -647,6 +689,17 @@ impl SwarmGuard {
                 (rec_cnt, reader_cnt, tsum)
             };
 
+            let token_step = ai_memory_core::trust_kernel::swarm_fsm::evaluate_swarm_thresholds(
+                0,
+                1,
+                token_sum,
+                max_tokens,
+                0,
+                1,
+                false,
+                now,
+                guard.cfg.cooldown_secs,
+            );
             if distinct_readers > max_readers {
                 trips.push(guard.trip(
                     namespace,
@@ -669,7 +722,14 @@ impl SwarmGuard {
                     Some(memory_id.to_string()),
                     now,
                 ));
-            } else if token_sum > max_tokens {
+            } else if matches!(
+                token_step,
+                ai_memory_core::trust_kernel::swarm_fsm::SwarmPostWriteOutcome::Trip {
+                    trigger:
+                        ai_memory_core::trust_kernel::swarm_fsm::SwarmTripTrigger::TokenBurnVelocity,
+                    ..
+                }
+            ) {
                 trips.push(guard.trip(
                     namespace,
                     TripReason::TokenBurnVelocity {
@@ -746,6 +806,17 @@ impl SwarmGuard {
                 now,
             ));
         }
+        let step = ai_memory_core::trust_kernel::swarm_fsm::evaluate_swarm_thresholds(
+            0,
+            usize::MAX,
+            token_sum,
+            max_tokens,
+            0,
+            usize::MAX,
+            false,
+            now,
+            guard.cfg.cooldown_secs,
+        );
         if recalls > max_recalls {
             return Some(guard.trip(
                 namespace,
@@ -758,7 +829,14 @@ impl SwarmGuard {
                 now,
             ));
         }
-        if token_sum > max_tokens {
+        if matches!(
+            step,
+            ai_memory_core::trust_kernel::swarm_fsm::SwarmPostWriteOutcome::Trip {
+                trigger:
+                    ai_memory_core::trust_kernel::swarm_fsm::SwarmTripTrigger::TokenBurnVelocity,
+                ..
+            }
+        ) {
             return Some(guard.trip(
                 namespace,
                 TripReason::TokenBurnVelocity {
@@ -815,7 +893,25 @@ impl SwarmGuard {
             win.contradictions.len()
         };
 
-        if count > max_contradictions {
+        let step = ai_memory_core::trust_kernel::swarm_fsm::evaluate_swarm_thresholds(
+            0,
+            usize::MAX,
+            0,
+            u64::MAX,
+            count,
+            max_contradictions,
+            false,
+            now,
+            guard.cfg.cooldown_secs,
+        );
+        if matches!(
+            step,
+            ai_memory_core::trust_kernel::swarm_fsm::SwarmPostWriteOutcome::Trip {
+                trigger:
+                    ai_memory_core::trust_kernel::swarm_fsm::SwarmTripTrigger::ContradictionStorm,
+                ..
+            }
+        ) {
             return Some(guard.trip(
                 namespace,
                 TripReason::ContradictionStorm {

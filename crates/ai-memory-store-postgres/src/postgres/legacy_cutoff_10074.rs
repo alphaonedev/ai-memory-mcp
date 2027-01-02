@@ -312,17 +312,18 @@ impl PostgresStore {
         let mut pages = PrefixPages::below(head.saturating_add(1));
         while let Some(page) = pages.next(&mut tx, "mint_legacy_cutoff.walk").await? {
             for r in &page {
-                let link_ok = if r.prev_hash.len() != 32 {
-                    false
-                } else if r.sequence == 1 {
-                    r.prev_hash.as_slice() == ZERO_HASH.as_slice()
-                } else if r.prev_hash == expected_prev_v2 {
-                    seen_v2_link = true;
-                    true
-                } else {
-                    !seen_v2_link && r.prev_hash == expected_prev_v1
-                };
-                if r.sequence != expected_seq || !link_ok {
+                let step = ai_memory_core::trust_kernel::audit_chain::evaluate_audit_chain_step(
+                    r.sequence,
+                    expected_seq,
+                    0,
+                    r.prev_hash.len(),
+                    r.prev_hash.as_slice() == ZERO_HASH.as_slice(),
+                    r.prev_hash == expected_prev_v2,
+                    r.prev_hash == expected_prev_v1,
+                    seen_v2_link,
+                );
+                seen_v2_link = step.next_seen_v2_link;
+                if !step.seq_ok || !step.link_ok {
                     return Ok(Err(LegacyCutoffMintRefusal::ChainBreak(r.sequence)));
                 }
                 expected_prev_v2 = Sha256::digest(canonical_chain_bytes_v2(r)).to_vec();

@@ -576,29 +576,46 @@ pub fn verify_with_min_mac_alg(
                 }
             }
             Caveat::OpCeiling(l) => {
-                if req_op > *l {
+                let fits = ai_memory_core::trust_kernel::quorum_and_cap::op_level_fits_ceiling(
+                    u8::try_from(req_op.wire_ord()).unwrap_or(u8::MAX),
+                    u8::try_from(l.wire_ord()).unwrap_or(0),
+                    u8::MAX,
+                );
+                if !fits {
                     return Err(CapReject::Caveat("op_ceiling"));
                 }
                 op_ceiling = op_ceiling.min(*l);
             }
             Caveat::Action(a) => {
-                if req.action != *a {
+                if !ai_memory_core::trust_kernel::quorum_and_cap::attenuate_caveat_step(
+                    true,
+                    req.action == *a,
+                ) {
                     return Err(CapReject::Caveat("action"));
                 }
             }
             Caveat::Agent(a) => {
-                if req.agent_id != *a {
+                if !ai_memory_core::trust_kernel::quorum_and_cap::attenuate_caveat_step(
+                    true,
+                    req.agent_id == *a,
+                ) {
                     return Err(CapReject::Caveat("agent"));
                 }
             }
             Caveat::ExpiresAt(t) => {
                 has_expiry = true;
-                if req.now > *t {
+                if !ai_memory_core::trust_kernel::quorum_and_cap::attenuate_caveat_step(
+                    true,
+                    req.now <= *t,
+                ) {
                     return Err(CapReject::Expired);
                 }
             }
             Caveat::NotBefore(t) => {
-                if req.now < *t {
+                if !ai_memory_core::trust_kernel::quorum_and_cap::attenuate_caveat_step(
+                    true,
+                    req.now >= *t,
+                ) {
                     return Err(CapReject::NotYetValid);
                 }
             }
@@ -607,15 +624,18 @@ pub fn verify_with_min_mac_alg(
 
     // #10830 (`SEC-P2-3`) — every verified macaroon MUST carry at least one
     // `Caveat::ExpiresAt` bound (fail closed on unbounded legacy/crafted tokens).
-    if !has_expiry {
+    if !ai_memory_core::trust_kernel::quorum_and_cap::attenuate_caveat_step(true, has_expiry) {
         return Err(CapReject::Caveat(crate::models::field_names::EXPIRES_AT));
     }
 
     // 7. issuer ceiling ∩ clamp. The request op must fit under BOTH the
-    // caveat-accumulated ceiling AND the issuer's configured max — a bare
-    // Write token can never satisfy an Admin (e.g. ns-admin / future
-    // approve-gated) op, so it cannot skip a human court.
-    if req_op > issuer_cfg.max_op {
+    // caveat-accumulated ceiling AND the issuer's configured max — delegated
+    // directly to the Kani/Lean-proved `op_level_fits_ceiling` kernel (#10874).
+    if !ai_memory_core::trust_kernel::quorum_and_cap::op_level_fits_ceiling(
+        u8::try_from(req_op.wire_ord()).unwrap_or(u8::MAX),
+        u8::try_from(op_ceiling.wire_ord()).unwrap_or(0),
+        u8::try_from(issuer_cfg.max_op.wire_ord()).unwrap_or(0),
+    ) {
         return Err(CapReject::Caveat("issuer_ceiling"));
     }
     if let Some(issuer_ns) = issuer_cfg.namespace_prefix.as_ref() {
@@ -631,10 +651,6 @@ pub fn verify_with_min_mac_alg(
     }
 
     let effective_op = op_ceiling.min(issuer_cfg.max_op);
-    // Defensive: never report a grant that does not cover the request.
-    if req_op > effective_op {
-        return Err(CapReject::Caveat("op_ceiling"));
-    }
 
     Ok(VerifiedGrant {
         root_id: token.root_id.clone(),
@@ -645,7 +661,14 @@ pub fn verify_with_min_mac_alg(
 }
 
 /// Whether `namespace` is `prefix` itself or a `/`-delimited descendant.
+///
+/// Delegates directly to the Kani/Lean-proved Trust Kernel predicate
+/// (`namespace_subtree_contains_bytes`), rejecting empty `prefix == ""`
+/// fail-closed with zero heap allocation (#10874 audit).
 #[must_use]
 fn namespace_under(namespace: &str, prefix: &str) -> bool {
-    namespace == prefix || namespace.starts_with(&format!("{prefix}/"))
+    ai_memory_core::trust_kernel::visibility_iso::namespace_subtree_contains_bytes(
+        prefix.as_bytes(),
+        namespace.as_bytes(),
+    )
 }

@@ -125,7 +125,7 @@ pub const ENV_GOVERNANCE_FAIL_OPEN: &str = "AI_MEMORY_GOVERNANCE_FAIL_OPEN_ON_ER
 /// stays fail-closed.
 #[must_use]
 pub fn governance_fail_open_value_enabled(v: &str) -> bool {
-    v == "1" || v.eq_ignore_ascii_case("true")
+    crate::trust_kernel::boid_quorum::governance_fail_open_bytes(v.as_bytes())
 }
 
 /// Env var requiring signed federation requests (`#791`).
@@ -160,11 +160,7 @@ pub const REQUIRE_PEER_ENROLLMENT_ENV: &str = "AI_MEMORY_FED_REQUIRE_PEER_ENROLL
 /// everything else keeps the secure default ON.
 #[must_use]
 pub fn peer_enrollment_value_enabled(v: &str) -> bool {
-    let t = v.trim();
-    !(t.eq_ignore_ascii_case("0")
-        || t.eq_ignore_ascii_case("false")
-        || t.eq_ignore_ascii_case("no")
-        || t.eq_ignore_ascii_case("off"))
+    crate::trust_kernel::boid_quorum::peer_enrollment_trimmed_bytes(v.trim().as_bytes())
 }
 
 /// Env var gating the unenrolled-peer rollout escape hatch (`#1789`).
@@ -175,11 +171,7 @@ pub const ALLOW_UNENROLLED_PEERS_ENV: &str = "AI_MEMORY_FED_ALLOW_UNENROLLED_PEE
 /// keeps it closed.
 #[must_use]
 pub fn allow_unenrolled_peers_value_enabled(v: &str) -> bool {
-    let t = v.trim();
-    t == "1"
-        || t.eq_ignore_ascii_case("true")
-        || t.eq_ignore_ascii_case("yes")
-        || t.eq_ignore_ascii_case("on")
+    crate::trust_kernel::boid_quorum::allow_unenrolled_peers_trimmed_bytes(v.trim().as_bytes())
 }
 
 /// The pre-* mutation / governance events eligible to appear in

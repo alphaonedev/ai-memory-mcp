@@ -475,9 +475,16 @@ impl Permissions {
         rules: &[PermissionRule],
         mode: PermissionsMode,
     ) -> Decision {
-        // Mode short-circuit: Off skips the whole pipeline. K3
-        // already documents Off as the freeze-thaw escape hatch.
-        if mode == PermissionsMode::Off {
+        use ai_memory_core::trust_kernel::governance_rules::{
+            GovCombinedOutcome, combine_governance_decisions,
+        };
+        let mode_off = mode == PermissionsMode::Off;
+        if mode_off
+            && matches!(
+                combine_governance_decisions(true, false, false, false, false, false),
+                GovCombinedOutcome::Allow
+            )
+        {
             return Decision::Allow;
         }
 
@@ -492,89 +499,96 @@ impl Permissions {
         let matched = matched_rules(ctx, rules);
         let rule_outcomes: Vec<&PermissionRule> = matched;
 
-        // Pass 1: deny-first across all sources. Rules first
-        // (declarative intent should win against an over-permissive
-        // hook), then hooks.
-        for r in &rule_outcomes {
-            if matches!(r.decision, RuleDecision::Deny) {
-                return Decision::Deny(r.reason.clone().unwrap_or_else(|| {
-                    format!(
-                        "denied by permission rule (namespace_pattern={}, op={}, agent_pattern={})",
-                        r.namespace_pattern, r.op, r.agent_pattern
-                    )
-                }));
-            }
-        }
-        for h in hook_outcomes {
-            if let Decision::Deny(reason) = h {
-                return Decision::Deny(reason.clone());
-            }
-        }
+        let any_rule_deny = rule_outcomes
+            .iter()
+            .any(|r| matches!(r.decision, RuleDecision::Deny));
+        let any_hook_deny = hook_outcomes.iter().any(|h| matches!(h, Decision::Deny(_)));
 
-        // Pass 2: Modify wins next. Only hooks can produce Modify.
-        // Compose deltas from every Modify in chain order so
-        // multi-hook pipelines accumulate.
+        // Compose Modify deltas from hooks (only hooks can produce Modify).
         let mut composed: Option<MemoryDelta> = None;
         for h in hook_outcomes {
             if let Decision::Modify(delta) = h {
                 composed = Some(merge_delta(composed.take(), delta.clone()));
             }
         }
-        if let Some(delta) = composed {
-            // H8 — if the composed delta rewrites `namespace` to a
-            // value other than the pinned one, RE-EVALUATE the rule
-            // pipeline against the new namespace. A Deny on the new
-            // namespace rejects the modification (the hook cannot
-            // launder a write into a denied namespace).
-            if let Some(new_ns) = delta.namespace.as_deref()
-                && new_ns != pinned_ns
-            {
-                let rebound_ctx = PermissionContext {
-                    op: ctx.op,
-                    namespace: new_ns.to_string(),
-                    agent_id: ctx.agent_id.clone(),
-                    payload: ctx.payload.clone(),
-                };
-                // Re-evaluate against rules ONLY (we already drained
-                // the hooks slice above; re-running them would either
-                // loop indefinitely or re-Modify the same delta).
-                // The hooks pass is empty here so the recursion
-                // terminates after a single rule pass.
-                let rebound = Self::evaluate_outcomes_with(&rebound_ctx, &[], rules, mode);
-                match rebound {
-                    Decision::Deny(reason) => {
-                        return Decision::Deny(format!(
-                            "namespace escalation rejected: hook proposed Modify into \
-                             namespace {new_ns:?} (from pinned {pinned_ns:?}) which is denied: \
-                             {reason}"
-                        ));
+
+        // H8 — if no primary Deny fired and the composed delta rewrites
+        // `namespace` to a value other than the pinned one, re-evaluate rules
+        // against the destination namespace so the Kani/Lean-proved combiner
+        // governs BOTH Pass 1 (deny-first) AND Pass 2 (H8 anti-escalation).
+        let mut ns_changed = false;
+        let mut dest_deny_reason: Option<(String, String)> = None;
+        let mut dest_ask_reason: Option<(String, String)> = None;
+        if !any_rule_deny
+            && !any_hook_deny
+            && let Some(delta) = composed.as_ref()
+            && let Some(new_ns) = delta.namespace.as_deref()
+            && new_ns != pinned_ns
+        {
+            ns_changed = true;
+            let rebound_ctx = PermissionContext {
+                op: ctx.op,
+                namespace: new_ns.to_string(),
+                agent_id: ctx.agent_id.clone(),
+                payload: ctx.payload.clone(),
+            };
+            match Self::evaluate_outcomes_with(&rebound_ctx, &[], rules, mode) {
+                Decision::Deny(reason) => {
+                    dest_deny_reason = Some((new_ns.to_string(), reason));
+                }
+                Decision::Ask(reason) => {
+                    dest_ask_reason = Some((new_ns.to_string(), reason));
+                }
+                Decision::Allow | Decision::Modify(_) => {}
+            }
+        }
+
+        match combine_governance_decisions(
+            mode_off,
+            any_rule_deny,
+            any_hook_deny,
+            composed.is_some(),
+            ns_changed,
+            dest_deny_reason.is_some(),
+        ) {
+            GovCombinedOutcome::Deny => {
+                for r in &rule_outcomes {
+                    if matches!(r.decision, RuleDecision::Deny) {
+                        return Decision::Deny(r.reason.clone().unwrap_or_else(|| {
+                            format!(
+                                "denied by permission rule (namespace_pattern={}, op={}, agent_pattern={})",
+                                r.namespace_pattern, r.op, r.agent_pattern
+                            )
+                        }));
                     }
-                    // P2 (#628 agent-2 follow-up): an `Ask` decision on
-                    // the rebound namespace must NOT silently elevate
-                    // into a Modify. The hook is asking the operator to
-                    // approve a cross-namespace write — surface the Ask
-                    // up the stack so the same approval flow that
-                    // governs an explicit cross-namespace store also
-                    // governs hook-driven rebinds. Without this, a hook
-                    // could launder a write into any namespace that
-                    // lacks an explicit Allow rule (rules-opt-in
-                    // design); the prior code silently accepted that.
-                    Decision::Ask(reason) => {
-                        return Decision::Ask(format!(
-                            "namespace escalation requires approval: hook proposed Modify \
-                             into namespace {new_ns:?} (from pinned {pinned_ns:?}); \
-                             rebound rule prompts: {reason}"
-                        ));
+                }
+                for h in hook_outcomes {
+                    if let Decision::Deny(reason) = h {
+                        return Decision::Deny(reason.clone());
                     }
-                    // Allow / Modify on the rebound namespace are fine —
-                    // the hook's namespace rewrite is explicitly
-                    // permitted by an Allow rule covering the new
-                    // namespace, so the originally-pinned context's
-                    // permission decision was the correct one.
-                    Decision::Allow | Decision::Modify(_) => {}
+                }
+                if let Some((new_ns, reason)) = dest_deny_reason {
+                    return Decision::Deny(format!(
+                        "namespace escalation rejected: hook proposed Modify into \
+                         namespace {new_ns:?} (from pinned {pinned_ns:?}) which is denied: \
+                         {reason}"
+                    ));
+                }
+                return Decision::Deny("denied by governance policy".to_string());
+            }
+            GovCombinedOutcome::Modify => {
+                if let Some((new_ns, reason)) = dest_ask_reason {
+                    return Decision::Ask(format!(
+                        "namespace escalation requires approval: hook proposed Modify \
+                         into namespace {new_ns:?} (from pinned {pinned_ns:?}); \
+                         rebound rule prompts: {reason}"
+                    ));
+                }
+                if let Some(delta) = composed {
+                    return Decision::Modify(delta);
                 }
             }
-            return Decision::Modify(delta);
+            GovCombinedOutcome::Allow => {}
         }
 
         // Pass 3: explicit Allow from any source short-circuits Ask.

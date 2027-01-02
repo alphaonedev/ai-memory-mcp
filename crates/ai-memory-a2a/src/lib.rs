@@ -49,19 +49,52 @@ pub mod agent_card_jws;
 pub mod attestation;
 pub mod delivery;
 pub mod jcs;
+#[cfg(kani)]
+mod kani_proofs;
 pub mod task_dto;
 pub use agent_card_jws::{
-    CardJwsError, ExtendedAgentCardResponse, JWS_ALG_EDDSA, MAX_AGENT_CARD_SIGNATURES,
-    MAX_JWS_KID_LEN, PUBLIC_CARD_ALLOWLIST, attach_agent_card_signature, extended_agent_card,
-    public_agent_card, public_agent_card_jcs, sign_agent_card, verify_agent_card_signature,
-    verify_raw_agent_card_jws, verify_signed_agent_card,
+    CardJwsError, ExtendedAgentCardResponse, JWS_ALG_EDDSA, JWS_ALG_MLDSA87,
+    MAX_AGENT_CARD_SIGNATURES, MAX_JWS_KID_LEN, PUBLIC_CARD_ALLOWLIST, VerifiedCardSignature,
+    attach_agent_card_signature, attach_agent_card_signature_mldsa87, extended_agent_card,
+    public_agent_card, public_agent_card_jcs, sign_agent_card, sign_agent_card_mldsa87,
+    verify_agent_card_signature, verify_agent_card_signature_pqc, verify_raw_agent_card_jws,
+    verify_raw_agent_card_jws_pqc, verify_raw_agent_card_jws_pqc_selective,
+    verify_signed_agent_card, verify_signed_agent_card_pqc,
 };
 pub use attestation::{
-    A2A_ATTEST_DOMAIN, A2aAttestationEnvelope, A2aAttestationError, A2aAttestationOutcome,
-    A2aAttestationPolicy, HEADER_A2A_ATTESTATION, META_A2A_ATTEST_KID, META_A2A_ATTESTATION,
-    META_A2A_M13_WEIGHT, canonical_attestation_bytes, parse_attestation_header,
-    validate_startup_policy, verify_request_attestation,
+    A2A_ATTEST_DOMAIN, A2A_ATTEST_DOMAIN_V2, A2A_MLDSA87_PUBLIC_KEY_LEN, A2A_MLDSA87_SIGNATURE_LEN,
+    A2aAttestationEnvelope, A2aAttestationError, A2aAttestationOutcome, A2aAttestationPolicy,
+    A2aAttestationSuite, A2aAttestationVerifyingKeys, HEADER_A2A_ATTESTATION, META_A2A_ATTEST_KID,
+    META_A2A_ATTEST_SUITE, META_A2A_ATTESTATION, META_A2A_M13_WEIGHT, SUITE_NAME_HYBRID_PQC,
+    advance_sse_cursor, canonical_attestation_bytes, canonical_attestation_bytes_v2,
+    parse_attestation_header, validate_startup_policy, verify_request_attestation,
+    verify_request_attestation_pqc,
 };
+
+/// Parse a persisted wire state string into its [`wire::TaskState`] enum.
+#[must_use]
+pub fn wire_task_state_from_str(raw: &str) -> Option<wire::TaskState> {
+    match raw {
+        state::SUBMITTED => Some(wire::TaskState::Submitted),
+        state::WORKING => Some(wire::TaskState::Working),
+        state::COMPLETED => Some(wire::TaskState::Completed),
+        state::FAILED => Some(wire::TaskState::Failed),
+        state::CANCELED => Some(wire::TaskState::Canceled),
+        state::INPUT_REQUIRED => Some(wire::TaskState::InputRequired),
+        state::REJECTED => Some(wire::TaskState::Rejected),
+        state::AUTH_REQUIRED => Some(wire::TaskState::AuthRequired),
+        _ => None,
+    }
+}
+
+/// Whether a [`wire::TaskState`] may participate as a CAS transition source
+/// (non-terminal working states `Submitted` and `Working` only; terminal
+/// states `Completed`, `Failed`, `Canceled`, `Rejected` and non-active states
+/// are immutable under CAS, `#10882` Kani + Lean 4 Trust Kernel).
+#[must_use]
+pub const fn can_cas_transition_state(state: &wire::TaskState) -> bool {
+    matches!(state, wire::TaskState::Submitted | wire::TaskState::Working)
+}
 pub use delivery::{
     A2A_DELIVERY_DEFAULT_LIMIT, A2A_DELIVERY_DEFAULT_RETENTION, A2A_DELIVERY_MAX_LIMIT,
     A2aDeliveryEvent, A2aDeliveryEventKind, A2aDeliveryPage, NewA2aDeliveryEvent,
@@ -160,6 +193,12 @@ pub mod state {
     pub const FAILED: &str = "TASK_STATE_FAILED";
     /// Canceled by the caller (terminal).
     pub const CANCELED: &str = "TASK_STATE_CANCELED";
+    /// Waiting for additional caller input.
+    pub const INPUT_REQUIRED: &str = "TASK_STATE_INPUT_REQUIRED";
+    /// Rejected by the server (terminal).
+    pub const REJECTED: &str = "TASK_STATE_REJECTED";
+    /// Waiting for authentication.
+    pub const AUTH_REQUIRED: &str = "TASK_STATE_AUTH_REQUIRED";
     /// The states a task can still leave.
     pub const NON_TERMINAL: [&str; 2] = [SUBMITTED, WORKING];
 

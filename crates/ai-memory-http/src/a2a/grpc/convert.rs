@@ -29,6 +29,8 @@ pub(super) fn map_a2a_err(err: &a2a::A2aError) -> Status {
         403 => Status::permission_denied(err.message.clone()),
         404 => Status::not_found(err.message.clone()),
         409 => Status::failed_precondition(err.message.clone()),
+        429 => Status::resource_exhausted(err.message.clone()),
+        503 => Status::unavailable(err.message.clone()),
         _ => Status::internal(err.message.clone()),
     }
 }
@@ -112,11 +114,52 @@ fn state_to_pb(raw: &str) -> i32 {
         state::COMPLETED => TaskState::Completed as i32,
         state::FAILED => TaskState::Failed as i32,
         state::CANCELED => TaskState::Canceled as i32,
+        state::INPUT_REQUIRED => TaskState::InputRequired as i32,
+        state::REJECTED => TaskState::Rejected as i32,
+        state::AUTH_REQUIRED => TaskState::AuthRequired as i32,
         _ => TaskState::Unspecified as i32,
     }
 }
 
+pub(super) fn wire_message_to_pb(msg: &a2a::wire::Message) -> pb::Message {
+    let role = match msg.role {
+        a2a::wire::Role::User => pb::Role::User as i32,
+        a2a::wire::Role::Agent => pb::Role::Agent as i32,
+        _ => pb::Role::Unspecified as i32,
+    };
+    let parts = msg
+        .parts
+        .iter()
+        .filter_map(|p| match &p.content {
+            a2a::wire::PartContent::Text(t) => Some(pb::Part {
+                content: Some(part::Content::Text(t.clone())),
+                metadata: None,
+                filename: String::new(),
+                media_type: String::new(),
+            }),
+            _ => None,
+        })
+        .collect();
+    pb::Message {
+        message_id: msg.message_id.clone(),
+        context_id: msg.context_id.clone().unwrap_or_default(),
+        task_id: msg.task_id.clone().unwrap_or_default(),
+        role,
+        parts,
+        metadata: None,
+        extensions: Vec::new(),
+        reference_task_ids: Vec::new(),
+    }
+}
+
 pub(super) fn row_to_pb_task(row: &A2aTaskRow) -> Task {
+    row_to_pb_task_with_history(row, Vec::new())
+}
+
+pub(super) fn row_to_pb_task_with_history(
+    row: &A2aTaskRow,
+    history: Vec<a2a::wire::Message>,
+) -> Task {
     Task {
         id: row.id.clone(),
         context_id: row.context_id.clone(),
@@ -126,7 +169,7 @@ pub(super) fn row_to_pb_task(row: &A2aTaskRow) -> Task {
             timestamp: parse_pb_timestamp(&row.status_timestamp),
         }),
         artifacts: Vec::new(),
-        history: Vec::new(),
+        history: history.iter().map(wire_message_to_pb).collect(),
         metadata: None,
     }
 }

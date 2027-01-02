@@ -163,10 +163,12 @@ impl Stream for A2aDeliverySseStream {
                     {
                         continue;
                     }
-                    if evt.seq <= self.last_emitted_seq {
+                    let Some(next_seq) =
+                        crate::a2a::advance_sse_cursor(self.last_emitted_seq, evt.seq)
+                    else {
                         continue;
-                    }
-                    self.last_emitted_seq = evt.seq;
+                    };
+                    self.last_emitted_seq = next_seq;
                     return Poll::Ready(Some(Ok(delivery_sse_event(&evt))));
                 }
                 Poll::Ready(Some(Err(BroadcastStreamRecvError::Lagged(_n)))) => {
@@ -244,8 +246,10 @@ pub async fn a2a_stream_sse(
         }
         let fetched = page.events.len();
         for evt in &page.events {
-            cursor = cursor.max(evt.seq);
-            pending.push_back(delivery_sse_event(evt));
+            if let Some(next_seq) = crate::a2a::advance_sse_cursor(cursor, evt.seq) {
+                cursor = next_seq;
+                pending.push_back(delivery_sse_event(evt));
+            }
         }
         if fetched < A2A_DELIVERY_DEFAULT_LIMIT {
             break;

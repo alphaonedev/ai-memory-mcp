@@ -112,23 +112,25 @@ pub fn chain_hash_v2_enabled() -> bool {
             .as_deref()
             .is_some_and(crate::security_profile::is_truthy)
     });
-    if !compat_requested {
-        return true;
-    }
-    if crate::security_profile::is_asi_hard() {
+    let is_asi_hard = crate::security_profile::is_asi_hard();
+    let v2 = ai_memory_core::trust_kernel::audit_chain::chain_hash_v2_enabled_policy(
+        compat_requested,
+        is_asi_hard,
+    );
+    if compat_requested && is_asi_hard {
         tracing::warn!(
             target: SIGNED_EVENTS_TRACE_TARGET,
             env = CHAIN_HASH_V1_COMPAT_ENV,
             "refusing AI_MEMORY_CHAIN_HASH_V1_COMPAT under asi-hard security profile; keeping transitive v2 chain hashes enabled"
         );
-        return true;
     }
-    false
+    v2
 }
 
 /// S3-P0-1 (#10830) — domain-separation prefix for transitive v2
-/// `signed_events` chain-hash bytes ([`canonical_chain_bytes_v2`]).
-const CHAIN_BYTES_V2_DOMAIN: &[u8] = b"ai-memory/signed-events/chain-v2\0";
+/// `signed_events` chain-hash bytes (SSOT in `ai_memory_core::trust_kernel::audit_chain`).
+const CHAIN_BYTES_V2_DOMAIN: &[u8] =
+    ai_memory_core::trust_kernel::audit_chain::AUDIT_CHAIN_V2_DOMAIN;
 
 /// SQL that reads the `signed_events` chain HEAD — the highest surviving
 /// `sequence` in the whole table (`NULL`/empty → 0). Shared SSOT so the
@@ -142,19 +144,12 @@ pub const CHAIN_HEAD_SQL: &str =
 /// ("Unit Separator"). RETAINED as the delimiter of the v73 cause pre-image
 /// ([`compute_cause_hash`] / [`signing_input_bytes`]), where every joined
 /// field is a fixed-width digest or short identifier — NOT for the chain
-/// encoding, which was migrated to length-prefixing by #1930 (see below).
+/// encoding, which delegates to the Kani/Lean-proved length-prefixed framing
+/// in `ai_memory_core::trust_kernel::audit_chain`.
 const FIELD_SEP: u8 = 0x1F;
 
-/// #1930 (CWE-345) — append a length-prefixed field (u64 big-endian length
-/// then the raw bytes) to the chain-hash input. Length-prefixing makes the
-/// encoding INJECTIVE: no data byte inside a `payload_hash`/`signature` BLOB
-/// (which are arbitrary 32-/64-byte values that DO contain 0x1F ~1/256 of the
-/// time) can be confused with a structural delimiter, so two distinct column
-/// tuples can never collide to the same canonical bytes. Mirrors
-/// `ReplayCache::fingerprint`'s discipline (`src/identity/replay.rs`).
 fn push_len_prefixed(out: &mut Vec<u8>, field: &[u8]) {
-    out.extend_from_slice(&(field.len() as u64).to_be_bytes());
-    out.extend_from_slice(field);
+    ai_memory_core::trust_kernel::audit_chain::push_lp_u64_be(out, field);
 }
 
 /// Canonical bytes used as the chain-hash input.
@@ -182,38 +177,17 @@ fn push_len_prefixed(out: &mut Vec<u8>, field: &[u8]) {
 #[must_use]
 #[allow(clippy::cast_possible_truncation)] // field lengths fit u64 on every supported target
 pub fn canonical_chain_bytes(event: &SignedEvent) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(
-        event.id.len()
-            + event.agent_id.len()
-            + event.event_type.len()
-            + event.payload_hash.len()
-            + event.signature.as_ref().map_or(0, Vec::len)
-            + event.attest_level.len()
-            + event.timestamp.len()
-            + 8 // sequence
-            + 8 * 8 // eight u64 length prefixes
-            + 1 // cause presence tag
-            + event.cause_hash.as_ref().map_or(0, |c| 8 + c.len()),
-    );
-    push_len_prefixed(&mut out, event.id.as_bytes());
-    push_len_prefixed(&mut out, event.agent_id.as_bytes());
-    push_len_prefixed(&mut out, event.event_type.as_bytes());
-    push_len_prefixed(&mut out, &event.payload_hash);
-    push_len_prefixed(&mut out, event.signature.as_deref().unwrap_or(&[]));
-    push_len_prefixed(&mut out, event.attest_level.as_bytes());
-    push_len_prefixed(&mut out, event.timestamp.as_bytes());
-    out.extend_from_slice(&event.sequence.to_be_bytes());
-    // v73 (#1822, G5a) — present-only cause fold, now with an explicit
-    // presence tag so `None` (tag 0) and `Some(&[])` (tag 1, len 0) are
-    // distinguishable and no separator ambiguity can arise.
-    match event.cause_hash.as_deref() {
-        Some(cause) => {
-            out.push(1);
-            push_len_prefixed(&mut out, cause);
-        }
-        None => out.push(0),
-    }
-    out
+    ai_memory_core::trust_kernel::audit_chain::canonical_audit_frame_v1(
+        event.id.as_bytes(),
+        event.agent_id.as_bytes(),
+        event.event_type.as_bytes(),
+        &event.payload_hash,
+        event.signature.as_deref().unwrap_or(&[]),
+        event.attest_level.as_bytes(),
+        event.timestamp.as_bytes(),
+        event.sequence,
+        event.cause_hash.as_deref(),
+    )
 }
 
 /// S3-P0-1 (#10830) — transitive v2 canonical chain-hash bytes for a
@@ -221,47 +195,24 @@ pub fn canonical_chain_bytes(event: &SignedEvent) -> Vec<u8> {
 ///
 /// Domain-separated (`ai-memory/signed-events/chain-v2\0`) and fully
 /// length-prefixed over every v1 column PLUS `prev_hash` (32 bytes on every
-/// valid row). Committing `prev_hash` into the row's own hash makes the
-/// `signed_events` chain cryptographically transitive: a single head hash at
-/// sequence `N` transitively commits to every row `1..=N`, so rewriting any
-/// interior row changes the head hash even if row `N`'s own payload columns
-/// are left untouched.
+/// valid row). Delegates directly to the Kani/Lean-proved Trust Kernel
+/// `canonical_audit_frame_v2`.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)] // field lengths fit u64 on every supported target
 pub fn canonical_chain_bytes_v2(event: &SignedEvent) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(
-        CHAIN_BYTES_V2_DOMAIN.len()
-            + event.id.len()
-            + event.agent_id.len()
-            + event.event_type.len()
-            + event.payload_hash.len()
-            + event.signature.as_ref().map_or(0, Vec::len)
-            + event.attest_level.len()
-            + event.timestamp.len()
-            + 8 // sequence
-            + 9 * 8 // nine u64 length prefixes
-            + 1 // cause presence tag
-            + event.cause_hash.as_ref().map_or(0, |c| 8 + c.len())
-            + event.prev_hash.len(),
-    );
-    out.extend_from_slice(CHAIN_BYTES_V2_DOMAIN);
-    push_len_prefixed(&mut out, event.id.as_bytes());
-    push_len_prefixed(&mut out, event.agent_id.as_bytes());
-    push_len_prefixed(&mut out, event.event_type.as_bytes());
-    push_len_prefixed(&mut out, &event.payload_hash);
-    push_len_prefixed(&mut out, event.signature.as_deref().unwrap_or(&[]));
-    push_len_prefixed(&mut out, event.attest_level.as_bytes());
-    push_len_prefixed(&mut out, event.timestamp.as_bytes());
-    out.extend_from_slice(&event.sequence.to_be_bytes());
-    match event.cause_hash.as_deref() {
-        Some(cause) => {
-            out.push(1);
-            push_len_prefixed(&mut out, cause);
-        }
-        None => out.push(0),
-    }
-    push_len_prefixed(&mut out, &event.prev_hash);
-    out
+    let _ = CHAIN_BYTES_V2_DOMAIN;
+    ai_memory_core::trust_kernel::audit_chain::canonical_audit_frame_v2(
+        event.id.as_bytes(),
+        event.agent_id.as_bytes(),
+        event.event_type.as_bytes(),
+        &event.payload_hash,
+        event.signature.as_deref().unwrap_or(&[]),
+        event.attest_level.as_bytes(),
+        event.timestamp.as_bytes(),
+        event.sequence,
+        event.cause_hash.as_deref(),
+        &event.prev_hash,
+    )
 }
 
 /// Domain-separation prefix for the audit cause-binding pre-image

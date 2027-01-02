@@ -24,7 +24,8 @@ pub const APPROVER_PUBKEYS_ENV: &str = "AI_MEMORY_APPROVER_PUBKEYS";
 
 /// The m-of-n approval threshold — the minimum count of DISTINCT valid
 /// enrolled approver signatures required before an escalated / pending
-/// operation proceeds. Defaults to 1; a value below 1 clamps to 1.
+/// operation proceeds. Unset/blank defaults to 1; explicit `0` or invalid
+/// tokens fail closed (`0` -> `InvalidThreshold`).
 pub const APPROVAL_THRESHOLD_ENV: &str = "AI_MEMORY_APPROVAL_THRESHOLD";
 
 /// `#10830` (`STD5-P2-10`) — strict parser for [`APPROVAL_THRESHOLD_ENV`]
@@ -227,14 +228,26 @@ pub fn enrolled_approver_keys() -> Vec<VerifyingKey> {
     keys
 }
 
-/// Resolve the m-of-n threshold from `AI_MEMORY_APPROVAL_THRESHOLD`
-/// (default 1, clamped to at least 1).
+/// Resolve the m-of-n threshold from `AI_MEMORY_APPROVAL_THRESHOLD`.
+///
+/// - When unset or blank: defaults to `1`.
+/// - When explicitly set to `"0"`, a negative value, or any unparseable string:
+///   returns `0` (fail-closed sentinel rejected by `evaluate_m_of_n_threshold`
+///   as `MofNQuorumOutcome::InvalidThreshold`, never silently downgraded to `1`,
+///   #10874 audit).
 #[must_use]
 pub fn approval_threshold() -> usize {
-    std::env::var(APPROVAL_THRESHOLD_ENV)
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .map_or(1, |n| n.max(1))
+    match std::env::var(APPROVAL_THRESHOLD_ENV) {
+        Err(_) => 1,
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                1
+            } else {
+                trimmed.parse::<usize>().unwrap_or(0)
+            }
+        }
+    }
 }
 
 /// Verify an m-of-n signed-approval quorum over `(pending_id, decision)`.
@@ -320,18 +333,40 @@ pub fn verify_quorum_with_verifier(
             })?;
         distinct.insert(pk_bytes);
     }
-    if distinct.len() < threshold {
-        return Err(QuorumError::ThresholdNotMet {
-            distinct: distinct.len(),
-            threshold,
-        });
-    }
-    let signer_pubkeys_b64 = distinct.iter().map(|b| pk_bytes_b64(b)).collect();
-    Ok(QuorumMet {
+    use ai_memory_core::trust_kernel::quorum_and_cap::{
+        MofNQuorumOutcome, evaluate_m_of_n_threshold,
+    };
+    match evaluate_m_of_n_threshold(
+        enrolled_pubkeys.len(),
+        presented.len(),
+        distinct.len(),
         threshold,
-        distinct_signers: distinct.len(),
-        signer_pubkeys_b64,
-    })
+    ) {
+        MofNQuorumOutcome::Met {
+            distinct_signers,
+            threshold,
+        } => {
+            let signer_pubkeys_b64 = distinct.iter().map(|b| pk_bytes_b64(b)).collect();
+            Ok(QuorumMet {
+                threshold,
+                distinct_signers,
+                signer_pubkeys_b64,
+            })
+        }
+        MofNQuorumOutcome::NoEnrolledApprovers => Err(QuorumError::NoEnrolledApprovers),
+        MofNQuorumOutcome::NoSignatures => Err(QuorumError::NoSignatures),
+        MofNQuorumOutcome::InvalidThreshold => Err(QuorumError::ThresholdNotMet {
+            distinct: distinct.len(),
+            threshold: 1,
+        }),
+        MofNQuorumOutcome::ThresholdNotMet {
+            distinct,
+            threshold,
+        } => Err(QuorumError::ThresholdNotMet {
+            distinct,
+            threshold,
+        }),
+    }
 }
 
 pub fn verify_quorum(

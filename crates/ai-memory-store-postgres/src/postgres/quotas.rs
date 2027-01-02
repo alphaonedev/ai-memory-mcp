@@ -478,7 +478,11 @@ impl PostgresStore {
             quota_defaults().max_storage_bytes,
         ));
 
-        if effective_memories.saturating_add(additional_count) > max_memories {
+        if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+            effective_memories,
+            additional_count,
+            max_memories,
+        ) {
             return Err(StoreError::QuotaExceeded {
                 agent_id: agent_id.to_string(),
                 namespace: namespace.to_string(),
@@ -489,7 +493,11 @@ impl PostgresStore {
                 max: max_memories,
             });
         }
-        if current_bytes.saturating_add(additional_bytes) > max_bytes {
+        if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+            current_bytes,
+            additional_bytes,
+            max_bytes,
+        ) {
             return Err(StoreError::QuotaExceeded {
                 agent_id: agent_id.to_string(),
                 namespace: namespace.to_string(),

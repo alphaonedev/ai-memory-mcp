@@ -388,6 +388,7 @@ const START_ROWS: &[(&str, usize)] = &[
         "tests/it_pg_residual/witness_key_dir_isolation_10421.rs",
         18,
     ),
+    ("tests/it_sqlite_a2a_coord/a2a_full_spectrum_10881.rs", 1),
     (
         "tests/it_sqlite_a2a_coord/bench_verified_dispatch_1961.rs",
         1,

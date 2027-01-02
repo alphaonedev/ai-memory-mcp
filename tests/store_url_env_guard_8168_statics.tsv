@@ -107,7 +107,9 @@ crates/ai-memory-federation/src/sync/fanout_control.rs	SCOPED_CONTROL	lock: toki
 crates/ai-memory-federation/src/sync_daemon_push.rs	RESCAN	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 crates/ai-memory-federation/src/sync_daemon_push.rs	TIE_CURSORS	lock: shared state behind a lock; guards boundary tie-group push cursors per peer lane, not the store-url environment
 crates/ai-memory-http/src/a2a.rs	ATTEST_KEYS	lock: value computed once that holds a lock; guards data, not the process environment (CV-A2 enrolled (agent_id, kid) verifying keys for A2A request attestation.)
+crates/ai-memory-http/src/a2a.rs	ATTEST_PQ_KEYS	lock: value computed once that holds a lock; guards data, not the process environment (#10881 enrolled FIPS 204 ML-DSA-87 verifying keys for A2A PQC attestation.)
 crates/ai-memory-http/src/a2a.rs	CARD_CACHE	lock: value computed once that holds a lock; guards data, not the process environment (In-memory cached signed public Agent Card JSON.)
+crates/ai-memory-http/src/a2a.rs	CARD_PQ_SIGNING_KEY	lock: value computed once that holds a lock; guards data, not the process environment (#10881 daemon FIPS 204 ML-DSA-87 signing key for dual-signed Agent Card JWS.)
 crates/ai-memory-http/src/a2a.rs	CARD_RATE_LIMITER	lock: value computed once that holds a lock; guards data, not the process environment (Bounded per-IP rate limiter for GET /.well-known/agent-card.json.)
 crates/ai-memory-http/src/a2a.rs	CARD_SIGNING_KEY	lock: value computed once that holds a lock; guards data, not the process environment (Daemon Ed25519 signing key for public Agent Card JWS.)
 crates/ai-memory-http/src/a2a.rs	PUBLIC_AGENT_CARD_ENABLED	atomic: atomic value; single atomic operations, not a lock over the environment ([a2a].public_agent_card runtime toggle.)

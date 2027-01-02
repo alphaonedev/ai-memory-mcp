@@ -57,11 +57,10 @@ use tonic::{Request, Response, Status};
 
 use super::super::AppState;
 use super::{
-    a2a_complete_message, lookup_attestation_key, resolve_runtime_attestation_policy, store_ops,
-    subscribe_delivery_events,
+    a2a_complete_message, store_ops, subscribe_delivery_events, verify_inbound_a2a_attestation,
 };
-use crate::a2a::{self, state};
-use crate::storage::a2a_tasks::{A2aHistoryEntry, A2aTaskRow, A2aTaskUpdate};
+use crate::a2a::{self, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, state};
+use crate::storage::a2a_tasks::{A2aHistoryEntry, A2aTaskFilter, A2aTaskRow, A2aTaskUpdate};
 
 /// Maximum decoded/encoded gRPC message frame size (4 MiB).
 pub const MAX_GRPC_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -184,8 +183,16 @@ impl A2aService for A2aGrpcServer {
                     .to_string(),
             ),
         };
-        let msg = request
-            .into_inner()
+        let inner = request.into_inner();
+        if let Some(cfg) = inner.configuration.as_ref() {
+            if cfg.task_push_notification_config.is_some() {
+                return Err(Status::unimplemented(
+                    "push notifications are not supported",
+                ));
+            }
+            let _ = a2a::history_length(cfg.history_length).map_err(|e| map_a2a_err(&e))?;
+        }
+        let msg = inner
             .message
             .ok_or_else(|| Status::invalid_argument("message is required"))?;
         if msg.message_id.is_empty() || msg.message_id.len() > a2a::MAX_ID_LEN {
@@ -231,17 +238,10 @@ impl A2aService for A2aGrpcServer {
             role,
             &text,
         );
-        let env = a2a::parse_attestation_header(raw_attest.as_deref())
-            .map_err(|e| Status::permission_denied(e.to_string()))?;
-        let policy = resolve_runtime_attestation_policy();
-        let outcome = a2a::verify_request_attestation(
-            policy,
-            &agent,
-            env.as_ref(),
-            &att_payload,
-            lookup_attestation_key,
-        )
-        .map_err(|e| Status::permission_denied(e.to_string()))?;
+        let outcome =
+            verify_inbound_a2a_attestation(&self.app, &agent, raw_attest.as_deref(), &att_payload)
+                .await
+                .map_err(|e| Status::permission_denied(e.to_string()))?;
 
         let now = a2a::now_timestamp();
         let (task_id, context_id) = if msg.task_id.is_empty() {
@@ -326,6 +326,16 @@ impl A2aService for A2aGrpcServer {
         );
         if let Some(kid) = outcome.kid() {
             stamp.insert(a2a::META_A2A_ATTEST_KID.to_string(), json!(kid));
+        }
+        if let Some(suite) = outcome.suite() {
+            stamp.insert(
+                a2a::META_A2A_ATTEST_SUITE.to_string(),
+                json!(suite.as_str()),
+            );
+            stamp.insert(
+                crate::models::field_names::ATTEST_LEVEL.to_string(),
+                json!(crate::identity::verify::AttestLevel::AgentAttested.as_str()),
+            );
         }
 
         let (memory_id, _pending) = match store_ops::store_message(
@@ -413,25 +423,122 @@ impl A2aService for A2aGrpcServer {
         if req.id.is_empty() || req.id.len() > a2a::MAX_ID_LEN {
             return Err(Status::invalid_argument(ERR_ID_REQUIRED));
         }
+        let history_len = a2a::history_length(req.history_length).map_err(|e| map_a2a_err(&e))?;
         let row = store_ops::store_get(&self.app, &agent, &req.id)
             .await
             .map_err(|e| map_a2a_err(&e))?
             .ok_or_else(|| Status::not_found(ERR_TASK_NOT_FOUND))?;
-        Ok(Response::new(row_to_pb_task(&row)))
+        let history = super::render_history(&self.app, &agent, &row, history_len)
+            .await
+            .map_err(|e| map_a2a_err(&e))?;
+        Ok(Response::new(convert::row_to_pb_task_with_history(
+            &row, history,
+        )))
     }
 
     async fn list_tasks(
         &self,
-        _request: Request<ListTasksRequest>,
+        request: Request<ListTasksRequest>,
     ) -> Result<Response<ListTasksResponse>, Status> {
-        Err(Status::unimplemented("ListTasks is served on JSON-RPC"))
+        let agent = self.auth_caller(&request)?;
+        let req = request.into_inner();
+        let history_len = a2a::history_length(req.history_length).map_err(|e| map_a2a_err(&e))?;
+        let page_size = match req.page_size {
+            None => DEFAULT_PAGE_SIZE,
+            Some(n) => usize::try_from(n)
+                .ok()
+                .filter(|n| *n >= 1)
+                .map(|n| n.min(MAX_PAGE_SIZE))
+                .ok_or_else(|| Status::invalid_argument("page_size must be at least 1"))?,
+        };
+        let offset = if req.page_token.is_empty() {
+            0
+        } else {
+            req.page_token
+                .parse::<usize>()
+                .map_err(|_| Status::invalid_argument("page_token is invalid"))?
+        };
+        let status_filter = match req.status {
+            0 => None,
+            1 => Some(state::SUBMITTED.to_string()),
+            2 => Some(state::WORKING.to_string()),
+            3 => Some(state::COMPLETED.to_string()),
+            4 => Some(state::FAILED.to_string()),
+            5 => Some(state::CANCELED.to_string()),
+            6 => Some(state::INPUT_REQUIRED.to_string()),
+            7 => Some(state::REJECTED.to_string()),
+            8 => Some(state::AUTH_REQUIRED.to_string()),
+            _ => return Err(Status::invalid_argument("unsupported task status filter")),
+        };
+        let filter = A2aTaskFilter {
+            context_id: (!req.context_id.is_empty()).then_some(req.context_id),
+            state: status_filter,
+            status_timestamp_after: None,
+            offset,
+            limit: page_size,
+        };
+        let page = store_ops::store_list(&self.app, &agent, &filter)
+            .await
+            .map_err(|e| map_a2a_err(&e))?;
+        let next = offset.saturating_add(page.rows.len());
+        let next_page_token = if next < page.total && !page.rows.is_empty() {
+            next.to_string()
+        } else {
+            String::new()
+        };
+        let mut tasks = Vec::with_capacity(page.rows.len());
+        for row in &page.rows {
+            let history = super::render_history(&self.app, &agent, row, history_len)
+                .await
+                .map_err(|e| map_a2a_err(&e))?;
+            tasks.push(convert::row_to_pb_task_with_history(row, history));
+        }
+        Ok(Response::new(ListTasksResponse {
+            tasks,
+            next_page_token,
+            page_size: i32::try_from(page_size).unwrap_or(i32::MAX),
+            total_size: i32::try_from(page.total).unwrap_or(i32::MAX),
+        }))
     }
 
     async fn cancel_task(
         &self,
-        _request: Request<CancelTaskRequest>,
+        request: Request<CancelTaskRequest>,
     ) -> Result<Response<Task>, Status> {
-        Err(Status::unimplemented("CancelTask is served on JSON-RPC"))
+        let agent = self.auth_caller(&request)?;
+        let req = request.into_inner();
+        if req.id.is_empty() || req.id.len() > a2a::MAX_ID_LEN {
+            return Err(Status::invalid_argument(ERR_ID_REQUIRED));
+        }
+        let row = store_ops::store_get(&self.app, &agent, &req.id)
+            .await
+            .map_err(|e| map_a2a_err(&e))?
+            .ok_or_else(|| Status::not_found(ERR_TASK_NOT_FOUND))?;
+        if state::is_terminal(&row.state) {
+            return Err(Status::failed_precondition("task is not cancelable"));
+        }
+        let update = A2aTaskUpdate {
+            status_timestamp: a2a::now_timestamp(),
+            ..A2aTaskUpdate::default()
+        };
+        let won = store_ops::store_cas(
+            &self.app,
+            &agent,
+            &req.id,
+            &state::NON_TERMINAL,
+            state::CANCELED,
+            &update,
+        )
+        .await
+        .map_err(|e| map_a2a_err(&e))?;
+        if !won {
+            return Err(Status::failed_precondition("task is not cancelable"));
+        }
+        let updated = store_ops::store_get(&self.app, &agent, &req.id)
+            .await
+            .map_err(|e| map_a2a_err(&e))?
+            .ok_or_else(|| Status::not_found(ERR_TASK_NOT_FOUND))?;
+        Ok(Response::new(row_to_pb_task(&updated)))
     }
 
     type SubscribeToTaskStream = DeliveryGrpcStream;

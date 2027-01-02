@@ -215,13 +215,27 @@ pub fn verify_subkey_cert(
 /// `now > not_after`, or any of the three timestamps is not RFC3339.
 pub fn check_validity(cert: &SubkeyCert<'_>, now_rfc3339: &str) -> Result<(), SubkeyCertError> {
     let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s);
-    match (
+    let (all_parsed, now_us, nb_us, na_us, subsec_ok) = match (
         parse(cert.not_before),
         parse(now_rfc3339),
         parse(cert.not_after),
     ) {
-        (Ok(nb), Ok(now), Ok(na)) if now >= nb && now <= na => Ok(()),
-        _ => Err(SubkeyCertError::OutsideValidity),
+        (Ok(nb), Ok(now), Ok(na)) => (
+            true,
+            now.timestamp_micros(),
+            nb.timestamp_micros(),
+            na.timestamp_micros(),
+            now >= nb && now <= na,
+        ),
+        _ => (false, 0, 0, 0, false),
+    };
+    if ai_memory_core::trust_kernel::crypto_spine_and_floors::evaluate_subkey_validity_window(
+        all_parsed, now_us, nb_us, na_us,
+    ) && subsec_ok
+    {
+        Ok(())
+    } else {
+        Err(SubkeyCertError::OutsideValidity)
     }
 }
 

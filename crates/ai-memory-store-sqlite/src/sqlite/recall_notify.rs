@@ -82,10 +82,24 @@ impl SqliteStore {
                 metadata[k.as_str()] = v.clone();
             }
         }
-        // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
-        // / `asi-hard` on SQLite SAL `notify` and ALWAYS stamp
-        // `metadata.attest_level` on inbox / A2A rows (parity with PG & MCP).
-        if !ctx.bypass_visibility && !crate::identity::session_signer::covers(&ctx.agent_id) {
+        // #10830 (`S3-P1-1`) + `#10881` — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
+        // / `asi-hard` on unsigned SQLite SAL `notify` (allowing server-verified
+        // `X-A2A-Attestation` writes stamped `agent_attested` in `system_metadata`)
+        // and ALWAYS stamp `metadata.attest_level` on inbox / A2A rows.
+        let a2a_verified_attested = system_metadata.is_some_and(|stamp| {
+            stamp
+                .get(crate::models::field_names::A2A_ATTESTATION)
+                .and_then(|v| v.as_str())
+                == Some("attested")
+                && stamp
+                    .get(crate::models::field_names::ATTEST_LEVEL)
+                    .and_then(|v| v.as_str())
+                    == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str())
+        });
+        if a2a_verified_attested {
+            // Server-verified A2A cryptographic attestation already stamped `agent_attested`.
+        } else if !ctx.bypass_visibility && !crate::identity::session_signer::covers(&ctx.agent_id)
+        {
             crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata).map_err(
                 |e| StoreError::PermissionDenied {
                     action: "notify".to_string(),

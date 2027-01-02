@@ -64,6 +64,8 @@ pub const PUBKEY_B64_LEN_HYBRID_ED25519_MLDSA87: usize = 3499;
 /// Environment variable advertising the deployment's active signature suite
 /// (`ed25519`, `mldsa87`, `hybrid-ed25519-mldsa87`).
 pub const ACTIVE_SIGNATURE_SUITE_ENV: &str = "AI_MEMORY_SIGNATURE_SUITE";
+/// Canonical hybrid Ed25519 + ML-DSA-87 wire/CLI suite name.
+const SUITE_STR_HYBRID_PQC: &str = "hybrid-ed25519-mldsa87";
 
 /// The enrolled algorithm suite — the SOLE authority on the acceptable
 /// verify path for a key/epoch (spec §2.4).
@@ -101,7 +103,7 @@ impl SuiteId {
         match self {
             Self::Ed25519Sha256 => "ed25519",
             Self::MlDsa87 => "mldsa87",
-            Self::HybridEd25519MlDsa87 => "hybrid-ed25519-mldsa87",
+            Self::HybridEd25519MlDsa87 => SUITE_STR_HYBRID_PQC,
         }
     }
 
@@ -111,7 +113,7 @@ impl SuiteId {
         match name.trim().to_ascii_lowercase().as_str() {
             "ed25519" | "ed25519-sha256" => Some(Self::Ed25519Sha256),
             "mldsa87" | "ml-dsa-87" | "mldsa87-sha384" => Some(Self::MlDsa87),
-            "hybrid-ed25519-mldsa87" | "ed25519+mldsa87" => Some(Self::HybridEd25519MlDsa87),
+            SUITE_STR_HYBRID_PQC | "ed25519+mldsa87" => Some(Self::HybridEd25519MlDsa87),
             _ => None,
         }
     }
@@ -141,11 +143,11 @@ impl SuiteId {
     /// unknown-suite fail-closed signal.
     #[must_use]
     pub fn from_tag(tag: u64) -> Option<Self> {
-        match tag {
-            SUITE_ED25519_SHA256 => Some(Self::Ed25519Sha256),
-            SUITE_TAG_MLDSA87_SHA384 => Some(Self::MlDsa87),
-            SUITE_TAG_HYBRID_ED25519_MLDSA87_SHA384 => Some(Self::HybridEd25519MlDsa87),
-            _ => None,
+        use ai_memory_core::trust_kernel::pqc_suite::GlobalSuiteKind;
+        match GlobalSuiteKind::from_tag(tag)? {
+            GlobalSuiteKind::Ed25519Sha256 => Some(Self::Ed25519Sha256),
+            GlobalSuiteKind::MlDsa87 => Some(Self::MlDsa87),
+            GlobalSuiteKind::HybridEd25519MlDsa87 => Some(Self::HybridEd25519MlDsa87),
         }
     }
 
@@ -165,10 +167,16 @@ impl SuiteId {
     /// # Errors
     /// [`SuiteError::UnknownTag`] on negative or unrecognised suite tags.
     pub fn from_stored_i32(raw: i32) -> Result<Self, SuiteError> {
-        let Ok(tag) = u64::try_from(raw) else {
-            return Err(SuiteError::UnknownTag { tag: u64::MAX });
-        };
-        Self::from_tag(tag).ok_or(SuiteError::UnknownTag { tag })
+        use ai_memory_core::trust_kernel::pqc_suite::{GlobalSuiteError, GlobalSuiteKind};
+        match GlobalSuiteKind::from_stored_i32(raw) {
+            Ok(GlobalSuiteKind::Ed25519Sha256) => Ok(Self::Ed25519Sha256),
+            Ok(GlobalSuiteKind::HybridEd25519MlDsa87) => Ok(Self::HybridEd25519MlDsa87),
+            Ok(GlobalSuiteKind::MlDsa87) => Ok(Self::MlDsa87),
+            Err(GlobalSuiteError::UnknownTag { tag }) => Err(SuiteError::UnknownTag { tag }),
+            Err(GlobalSuiteError::TagMismatch { enrolled, wire }) => {
+                Err(SuiteError::TagMismatch { enrolled, wire })
+            }
+        }
     }
 
     /// True iff `tag` is one of the reserved `v1.1.0` post-quantum / hybrid
@@ -217,13 +225,20 @@ pub fn active_signature_suite() -> SuiteId {
 /// # Errors
 /// [`SuiteError::TagMismatch`] when `candidate.security_rank() < enrolled_floor.security_rank()`.
 pub fn verify_no_downgrade(enrolled_floor: SuiteId, candidate: SuiteId) -> Result<(), SuiteError> {
-    if candidate.security_rank() < enrolled_floor.security_rank() {
-        return Err(SuiteError::TagMismatch {
-            enrolled: enrolled_floor.tag(),
-            wire: candidate.tag(),
-        });
-    }
-    Ok(())
+    use ai_memory_core::trust_kernel::pqc_suite::{
+        GlobalSuiteError, GlobalSuiteKind, verify_no_downgrade_kernel,
+    };
+    let to_kind = |s: SuiteId| match s {
+        SuiteId::Ed25519Sha256 => GlobalSuiteKind::Ed25519Sha256,
+        SuiteId::HybridEd25519MlDsa87 => GlobalSuiteKind::HybridEd25519MlDsa87,
+        SuiteId::MlDsa87 => GlobalSuiteKind::MlDsa87,
+    };
+    verify_no_downgrade_kernel(to_kind(enrolled_floor), to_kind(candidate)).map_err(|e| match e {
+        GlobalSuiteError::UnknownTag { tag } => SuiteError::UnknownTag { tag },
+        GlobalSuiteError::TagMismatch { enrolled, wire } => {
+            SuiteError::TagMismatch { enrolled, wire }
+        }
+    })
 }
 
 /// Errors from the suite-binding cross-check (spec §2.4).
@@ -296,16 +311,20 @@ impl std::error::Error for SuiteError {}
 /// - [`SuiteError::UnknownTag`] — `wire_tag` is not a known suite.
 /// - [`SuiteError::TagMismatch`] — `wire_tag` is known but ≠ `enrolled`.
 pub fn verify_suite_binding(enrolled: SuiteId, wire_tag: u64) -> Result<(), SuiteError> {
-    // The wire tag is ADVISORY: decode it only to cross-check, and
-    // fail-closed on anything unknown (RQ-10 fail-closed allowlist).
-    let advisory = SuiteId::from_tag(wire_tag).ok_or(SuiteError::UnknownTag { tag: wire_tag })?;
-    if advisory != enrolled {
-        return Err(SuiteError::TagMismatch {
-            enrolled: enrolled.tag(),
-            wire: wire_tag,
-        });
-    }
-    Ok(())
+    use ai_memory_core::trust_kernel::pqc_suite::{
+        GlobalSuiteError, GlobalSuiteKind, verify_suite_binding_kernel,
+    };
+    let kind = match enrolled {
+        SuiteId::Ed25519Sha256 => GlobalSuiteKind::Ed25519Sha256,
+        SuiteId::HybridEd25519MlDsa87 => GlobalSuiteKind::HybridEd25519MlDsa87,
+        SuiteId::MlDsa87 => GlobalSuiteKind::MlDsa87,
+    };
+    verify_suite_binding_kernel(kind, wire_tag).map_err(|e| match e {
+        GlobalSuiteError::UnknownTag { tag } => SuiteError::UnknownTag { tag },
+        GlobalSuiteError::TagMismatch { enrolled, wire } => {
+            SuiteError::TagMismatch { enrolled, wire }
+        }
+    })
 }
 
 /// Typed verification failure returned by [`SuiteVerifier::verify`] (#10521, PQC-P1-3).

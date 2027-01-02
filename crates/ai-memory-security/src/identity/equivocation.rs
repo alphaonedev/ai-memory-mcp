@@ -465,30 +465,55 @@ impl EquivocationProof {
             &self.attestation_b.signature,
         )?;
 
-        // Divergence key = (subject_id, epoch, head_sequence). A pair that
-        // does not share the whole key is NOT equivocation.
-        if self.attestation_a.subject_agent_id != self.attestation_b.subject_agent_id {
-            return Err(EquivocationError::SubjectMismatch);
-        }
-        if self.attestation_a.epoch != self.attestation_b.epoch {
-            return Err(EquivocationError::EpochMismatch);
-        }
-        if self.attestation_a.head_sequence != self.attestation_b.head_sequence {
-            return Err(EquivocationError::SequenceMismatch);
-        }
-        // Same key + SAME hash is agreement, not equivocation.
-        if self.attestation_a.head_hash == self.attestation_b.head_hash {
-            return Err(EquivocationError::SameHash);
-        }
+        // Divergence key = (subject_id, epoch, head_sequence). Delegate the
+        // exact spec §5.2 safety precedence to the proved Pillar 17 kernel so
+        // an unresolvable epoch ALWAYS withholds to `Indeterminate`.
+        let subject_match =
+            self.attestation_a.subject_agent_id == self.attestation_b.subject_agent_id;
+        let epoch_match = self.attestation_a.epoch == self.attestation_b.epoch;
+        let seq_match = self.attestation_a.head_sequence == self.attestation_b.head_sequence;
+        let hash_differs = self.attestation_a.head_hash != self.attestation_b.head_hash;
+        let epoch_confirmed = subject_match
+            && epoch_match
+            && seq_match
+            && hash_differs
+            && matches!(
+                resolver(
+                    &self.attestation_a.subject_agent_id,
+                    self.attestation_a.epoch,
+                ),
+                EpochView::Confirmed
+            );
 
-        // Cryptographically sound + structurally a divergence. The verdict now
-        // rests on whether the verifier's lineage view can confirm the epoch.
-        match resolver(
-            &self.attestation_a.subject_agent_id,
-            self.attestation_a.epoch,
+        match ai_memory_core::trust_kernel::crypto_spine_and_floors::evaluate_equivocation_verdict(
+            true,
+            subject_match,
+            epoch_match,
+            seq_match,
+            hash_differs,
+            epoch_confirmed,
         ) {
-            EpochView::Confirmed => Ok(EquivocationVerdict::Equivocation),
-            EpochView::Unresolvable => Ok(EquivocationVerdict::Indeterminate),
+            ai_memory_core::trust_kernel::crypto_spine_and_floors::EquivocationDecisionKind::Equivocation => {
+                Ok(EquivocationVerdict::Equivocation)
+            }
+            ai_memory_core::trust_kernel::crypto_spine_and_floors::EquivocationDecisionKind::Indeterminate => {
+                Ok(EquivocationVerdict::Indeterminate)
+            }
+            ai_memory_core::trust_kernel::crypto_spine_and_floors::EquivocationDecisionKind::SignatureInvalid => {
+                Err(EquivocationError::SignatureInvalid)
+            }
+            ai_memory_core::trust_kernel::crypto_spine_and_floors::EquivocationDecisionKind::SubjectMismatch => {
+                Err(EquivocationError::SubjectMismatch)
+            }
+            ai_memory_core::trust_kernel::crypto_spine_and_floors::EquivocationDecisionKind::EpochMismatch => {
+                Err(EquivocationError::EpochMismatch)
+            }
+            ai_memory_core::trust_kernel::crypto_spine_and_floors::EquivocationDecisionKind::SequenceMismatch => {
+                Err(EquivocationError::SequenceMismatch)
+            }
+            ai_memory_core::trust_kernel::crypto_spine_and_floors::EquivocationDecisionKind::SameHash => {
+                Err(EquivocationError::SameHash)
+            }
         }
     }
 }

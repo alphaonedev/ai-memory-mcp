@@ -22,8 +22,10 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
 use crate::a2a::{
-    A2A_DELIVERY_DEFAULT_LIMIT, A2A_PROTOCOL_VERSION, A2aDeliveryEventKind, AGENT_CARD_PATH,
-    HEADER_A2A_VERSION, NewA2aDeliveryEvent, now_timestamp, verify_raw_agent_card_jws,
+    A2A_DELIVERY_DEFAULT_LIMIT, A2A_MLDSA87_PUBLIC_KEY_LEN, A2A_PROTOCOL_VERSION,
+    A2aAttestationEnvelope, A2aAttestationSuite, A2aDeliveryEventKind, AGENT_CARD_PATH,
+    HEADER_A2A_ATTESTATION, HEADER_A2A_VERSION, NewA2aDeliveryEvent, canonical_attestation_bytes,
+    canonical_attestation_bytes_v2, now_timestamp, verify_raw_agent_card_jws_pqc_selective,
 };
 use crate::cli::CliOutput;
 
@@ -55,6 +57,23 @@ pub enum A2aAction {
     Card(A2aCardArgs),
 }
 
+/// Shared TLS / mTLS client options for `ai-memory a2a` network subcommands (`#10881`).
+///
+/// Always honors `AI_MEMORY_TLS_PROFILE` (`interop` `X25519MLKEM768`, strict
+/// `cnsa2` TLS 1.3 + `MLKEM1024` + `TLS_AES_256_GCM_SHA384`, or `classical`).
+#[derive(Args, Debug, Clone, Default)]
+pub struct A2aTlsArgs {
+    /// Custom CA certificate PEM file for validating HTTPS daemon endpoints.
+    #[arg(long = "ca-cert", value_name = "PATH")]
+    pub ca_cert: Option<PathBuf>,
+    /// Client certificate PEM file for mTLS authentication (requires `--client-key`).
+    #[arg(long = "client-cert", value_name = "PATH")]
+    pub client_cert: Option<PathBuf>,
+    /// Client private key PEM file for mTLS authentication (requires `--client-cert`).
+    #[arg(long = "client-key", value_name = "PATH")]
+    pub client_key: Option<PathBuf>,
+}
+
 /// Arguments for `ai-memory a2a send`.
 #[derive(Args, Debug, Clone)]
 pub struct A2aSendArgs {
@@ -79,6 +98,21 @@ pub struct A2aSendArgs {
     /// Path to a private file containing the per-agent `x-api-key`.
     #[arg(long = "api-key-file", value_name = "PATH")]
     pub api_key_file: Option<PathBuf>,
+    /// Sign the JSON-RPC body with `X-A2A-Attestation` (Ed25519 / Hybrid / ML-DSA-87).
+    #[arg(long)]
+    pub sign: bool,
+    /// Directory containing agent signing keypairs (defaults to `AI_MEMORY_KEY_DIR`).
+    #[arg(long = "key-dir", value_name = "PATH")]
+    pub key_dir: Option<PathBuf>,
+    /// Override attestation key id (`kid`; defaults to the resolved agent id).
+    #[arg(long, value_name = "KID")]
+    pub kid: Option<String>,
+    /// Signature suite override (`ed25519`, `hybrid-ed25519-mldsa87`, `mldsa87`).
+    #[arg(long, value_name = "SUITE")]
+    pub suite: Option<String>,
+    /// TLS / mTLS client options (honors `AI_MEMORY_TLS_PROFILE` PQC suites).
+    #[command(flatten)]
+    pub tls: A2aTlsArgs,
     /// Emit raw JSON response.
     #[arg(long)]
     pub json: bool,
@@ -131,6 +165,9 @@ pub struct A2aWatchArgs {
     /// Path to a private file containing the per-agent `x-api-key`.
     #[arg(long = "api-key-file", value_name = "PATH")]
     pub api_key_file: Option<PathBuf>,
+    /// TLS / mTLS client options (honors `AI_MEMORY_TLS_PROFILE` PQC suites).
+    #[command(flatten)]
+    pub tls: A2aTlsArgs,
     /// Emit raw JSON lines.
     #[arg(long)]
     pub json: bool,
@@ -165,9 +202,26 @@ pub struct A2aCardArgs {
     /// Path to a private file containing the per-agent `x-api-key` (for `--extended`).
     #[arg(long = "api-key-file", value_name = "PATH")]
     pub api_key_file: Option<PathBuf>,
-    /// Optional base64-encoded 32-byte Ed25519 verifying key to verify the card JWS.
-    #[arg(long = "pubkey-b64", value_name = "B64")]
+    /// Optional base64-encoded 32-byte Ed25519 verifying key to verify the card `EdDSA` JWS.
+    // #3511: URL-safe base64 can begin with `-`, which clap would parse as a flag.
+    #[arg(
+        long = "pubkey-b64",
+        value_name = "B64",
+        conflicts_with = "extended",
+        allow_hyphen_values = true
+    )]
     pub pubkey_b64: Option<String>,
+    /// Optional path to a 2,592-byte raw or base64-encoded FIPS 204 ML-DSA-87 public key
+    /// to verify the card `ML-DSA-87` JWS (`#10881`).
+    #[arg(
+        long = "pq-pubkey-file",
+        value_name = "PATH",
+        conflicts_with = "extended"
+    )]
+    pub pq_pubkey_file: Option<PathBuf>,
+    /// TLS / mTLS client options (honors `AI_MEMORY_TLS_PROFILE` PQC suites).
+    #[command(flatten)]
+    pub tls: A2aTlsArgs,
     /// Emit raw JSON output.
     #[arg(long)]
     pub json: bool,
@@ -304,15 +358,146 @@ fn read_send_body(args: &A2aSendArgs) -> Result<String> {
     Ok(raw)
 }
 
-fn http_client(timeout: Option<Duration>) -> Result<reqwest::blocking::Client> {
+fn http_client(tls: &A2aTlsArgs, timeout: Option<Duration>) -> Result<reqwest::blocking::Client> {
+    if tls.client_cert.is_some() != tls.client_key.is_some() {
+        bail!("--client-cert and --client-key must be provided together (both-or-neither)");
+    }
+    crate::tls::install_default_tls_crypto_provider();
+    let tls_profile = crate::tls::resolve_tls_profile()?;
+    let ca_pem_bytes = if let Some(ca_path) = &tls.ca_cert {
+        let ca_pem = std::fs::read(ca_path)
+            .with_context(|| format!("failed to read --ca-cert {}", ca_path.display()))?;
+        let _ = crate::tls::parse_validated_ca_certificate(&ca_pem)
+            .with_context(|| format!("invalid --ca-cert {}", ca_path.display()))?;
+        Some(ca_pem)
+    } else {
+        None
+    };
+    let client_config = crate::tls::build_rustls_ca_client_config_with_profile(
+        tls_profile,
+        ca_pem_bytes.as_deref(),
+        tls.client_cert.as_deref(),
+        tls.client_key.as_deref(),
+    )?;
     let mut builder = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS));
+        .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
+        .use_preconfigured_tls(client_config);
     if let Some(t) = timeout {
         builder = builder.timeout(t);
     }
     builder.build().context("failed to build HTTP client")
+}
+
+fn build_send_attestation_header(
+    args: &A2aSendArgs,
+    cli_agent_id: Option<&str>,
+    body_bytes: &[u8],
+) -> Result<String> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ed25519_dalek::Signer as _;
+
+    let agent_id = crate::identity::resolve_agent_id(cli_agent_id, None)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let key_dir = match &args.key_dir {
+        Some(dir) => dir.clone(),
+        None => crate::identity::keypair::default_key_dir()?,
+    };
+    let suite = if let Some(raw_suite) = args.suite.as_deref() {
+        A2aAttestationSuite::from_name(raw_suite)
+            .ok_or_else(|| anyhow::anyhow!("unsupported --suite '{raw_suite}'"))?
+    } else {
+        match crate::identity::suite::active_signature_suite() {
+            crate::identity::suite::SuiteId::MlDsa87 => A2aAttestationSuite::MlDsa87,
+            crate::identity::suite::SuiteId::HybridEd25519MlDsa87 => {
+                A2aAttestationSuite::HybridEd25519MlDsa87
+            }
+            crate::identity::suite::SuiteId::Ed25519Sha256 => {
+                if crate::identity::mldsa87::mldsa87_key_material_present(&agent_id, &key_dir) {
+                    A2aAttestationSuite::HybridEd25519MlDsa87
+                } else {
+                    A2aAttestationSuite::Ed25519
+                }
+            }
+            _ => A2aAttestationSuite::MlDsa87,
+        }
+    };
+    let kid = args.kid.clone().unwrap_or_else(|| agent_id.clone());
+    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    let env = match suite {
+        A2aAttestationSuite::Ed25519 => {
+            let kp = crate::identity::keypair::load(&agent_id, &key_dir).with_context(|| {
+                format!(
+                    "Ed25519 keypair for '{agent_id}' not found in {}",
+                    key_dir.display()
+                )
+            })?;
+            let sk = kp.private.as_ref().with_context(|| {
+                format!("Ed25519 private key for '{agent_id}' is missing (public-only)")
+            })?;
+            let msg = canonical_attestation_bytes(&agent_id, &kid, &timestamp, body_bytes);
+            let sig = sk.sign(&msg);
+            A2aAttestationEnvelope {
+                agent_id,
+                kid,
+                timestamp,
+                signature_b64: URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+                suite: None,
+                pq_signature_b64: None,
+            }
+        }
+        A2aAttestationSuite::HybridEd25519MlDsa87 => {
+            let kp = crate::identity::keypair::load(&agent_id, &key_dir).with_context(|| {
+                format!(
+                    "Ed25519 keypair for '{agent_id}' not found in {}",
+                    key_dir.display()
+                )
+            })?;
+            let sk = kp.private.as_ref().with_context(|| {
+                format!("Ed25519 private key for '{agent_id}' is missing (public-only)")
+            })?;
+            let pq_kp = crate::identity::mldsa87::load(&agent_id, &key_dir).with_context(|| {
+                format!(
+                    "ML-DSA-87 keypair for '{agent_id}' not found in {}",
+                    key_dir.display()
+                )
+            })?;
+            let msg =
+                canonical_attestation_bytes_v2(&agent_id, &kid, &timestamp, suite, body_bytes);
+            let ed_sig = sk.sign(&msg);
+            let pq_sig = pq_kp.sign(&msg)?;
+            A2aAttestationEnvelope {
+                agent_id,
+                kid,
+                timestamp,
+                signature_b64: URL_SAFE_NO_PAD.encode(ed_sig.to_bytes()),
+                suite: Some(suite.as_str().to_string()),
+                pq_signature_b64: Some(URL_SAFE_NO_PAD.encode(&pq_sig)),
+            }
+        }
+        A2aAttestationSuite::MlDsa87 => {
+            let pq_kp = crate::identity::mldsa87::load(&agent_id, &key_dir).with_context(|| {
+                format!(
+                    "ML-DSA-87 keypair for '{agent_id}' not found in {}",
+                    key_dir.display()
+                )
+            })?;
+            let msg =
+                canonical_attestation_bytes_v2(&agent_id, &kid, &timestamp, suite, body_bytes);
+            let pq_sig = pq_kp.sign(&msg)?;
+            A2aAttestationEnvelope {
+                agent_id,
+                kid,
+                timestamp,
+                signature_b64: String::new(),
+                suite: Some(suite.as_str().to_string()),
+                pq_signature_b64: Some(URL_SAFE_NO_PAD.encode(&pq_sig)),
+            }
+        }
+    };
+    serde_json::to_string(&env).context("serialize X-A2A-Attestation envelope")
 }
 
 /// Dispatch entry for `ai-memory a2a`.
@@ -327,15 +512,19 @@ pub fn cmd_a2a(
     out: &mut CliOutput<'_>,
 ) -> Result<i32> {
     match &args.action {
-        A2aAction::Send(a) => cmd_send(a, out),
+        A2aAction::Send(a) => cmd_send(a, cli_agent_id, out),
         A2aAction::Inbox(a) => cmd_inbox(db_path, a, cli_agent_id, out),
-        A2aAction::Watch(a) => cmd_watch(a, out),
+        A2aAction::Watch(a) => cmd_watch(a, cli_agent_id, out),
         A2aAction::Ack(a) => cmd_ack(db_path, a, cli_agent_id, out),
-        A2aAction::Card(a) => cmd_card(a, out),
+        A2aAction::Card(a) => cmd_card(a, cli_agent_id, out),
     }
 }
 
-fn cmd_send(args: &A2aSendArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+fn cmd_send(
+    args: &A2aSendArgs,
+    cli_agent_id: Option<&str>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
     let text = read_send_body(args)?;
     let base = resolve_base_url(args.url.as_deref())?;
     let key = load_api_key(args.api_key_file.as_deref())?
@@ -363,12 +552,22 @@ fn cmd_send(args: &A2aSendArgs, out: &mut CliOutput<'_>) -> Result<i32> {
         "method": "SendMessage",
         "params": { "message": message },
     });
-    let client = http_client(Some(Duration::from_secs(HTTP_SEND_TIMEOUT_SECS)))?;
-    let resp = client
+    let body_bytes = serde_json::to_vec(&payload).context("serialize A2A SendMessage payload")?;
+    let client = http_client(&args.tls, Some(Duration::from_secs(HTTP_SEND_TIMEOUT_SECS)))?;
+    let mut req = client
         .post(crate::a2a::rpc_url(&base))
+        .header(reqwest::header::CONTENT_TYPE, crate::MIME_JSON)
         .header(HEADER_A2A_VERSION, A2A_PROTOCOL_VERSION)
-        .header(crate::HEADER_API_KEY, key)
-        .json(&payload)
+        .header(crate::HEADER_API_KEY, key);
+    if let Some(agent_id) = cli_agent_id {
+        req = req.header(crate::HEADER_AGENT_ID, agent_id);
+    }
+    if args.sign {
+        let attest_hdr = build_send_attestation_header(args, cli_agent_id, &body_bytes)?;
+        req = req.header(HEADER_A2A_ATTESTATION, attest_hdr);
+    }
+    let resp = req
+        .body(body_bytes)
         .send()
         .context("A2A SendMessage request failed")?;
     let (status, raw_body) = read_bounded_body(resp, MAX_CARD_BYTES)?;
@@ -529,7 +728,11 @@ fn handle_sse_frame(
     Ok(true)
 }
 
-fn cmd_watch(args: &A2aWatchArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+fn cmd_watch(
+    args: &A2aWatchArgs,
+    cli_agent_id: Option<&str>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
     let base = match resolve_base_url(args.url.as_deref()) {
         Ok(b) => b,
         Err(e) => {
@@ -564,17 +767,19 @@ fn cmd_watch(args: &A2aWatchArgs, out: &mut CliOutput<'_>) -> Result<i32> {
         url.push_str(&format!("?namespace={encoded}"));
     }
     // SSE streams are long-lived: omit total `.timeout()` (connect_timeout only).
-    let client = http_client(None)?;
+    let client = http_client(&args.tls, None)?;
     let mut emitted = false;
     let mut attempt: u32 = 0;
 
     loop {
-        let resp = match client
+        let mut req = client
             .get(&url)
             .header(crate::HEADER_API_KEY, &key)
-            .header("last-event-id", cursor.to_string())
-            .send()
-        {
+            .header("last-event-id", cursor.to_string());
+        if let Some(agent_id) = cli_agent_id {
+            req = req.header(crate::HEADER_AGENT_ID, agent_id);
+        }
+        let resp = match req.send() {
             Ok(r) => r,
             Err(e) => {
                 if attempt >= args.max_reconnects {
@@ -702,9 +907,35 @@ fn cmd_ack(
     Ok(0)
 }
 
-fn cmd_card(args: &A2aCardArgs, out: &mut CliOutput<'_>) -> Result<i32> {
+fn load_pq_pubkey_file(path: &Path) -> Result<Vec<u8>> {
+    let raw = std::fs::read(path)
+        .with_context(|| format!("failed to read --pq-pubkey-file {}", path.display()))?;
+    if raw.len() == A2A_MLDSA87_PUBLIC_KEY_LEN {
+        return Ok(raw);
+    }
+    let text = std::str::from_utf8(&raw)
+        .context("--pq-pubkey-file must be 2,592 raw bytes or UTF-8 base64")?
+        .trim();
+    crate::identity::mldsa87::decode_mldsa87_public_base64(text)
+        .with_context(|| format!("invalid ML-DSA-87 public key in {}", path.display()))
+}
+
+fn cmd_card(
+    args: &A2aCardArgs,
+    cli_agent_id: Option<&str>,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
+    if args.extended && (args.pubkey_b64.is_some() || args.pq_pubkey_file.is_some()) {
+        anyhow::bail!(
+            "--extended cannot be combined with --pubkey-b64 or --pq-pubkey-file: \
+             extended Agent Cards are authenticated via x-api-key, not public-card detached JWS"
+        );
+    }
     let base = resolve_base_url(args.url.as_deref())?;
-    let client = http_client(Some(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS)))?;
+    let client = http_client(
+        &args.tls,
+        Some(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS)),
+    )?;
     let resp = if args.extended {
         let key = load_api_key(args.api_key_file.as_deref())?
             .context("--extended requires an API key via --api-key-file or AI_MEMORY_API_KEY")?;
@@ -714,11 +945,14 @@ fn cmd_card(args: &A2aCardArgs, out: &mut CliOutput<'_>) -> Result<i32> {
             "method": "GetExtendedAgentCard",
             "params": {},
         });
-        client
+        let mut req = client
             .post(crate::a2a::rpc_url(&base))
             .header(HEADER_A2A_VERSION, A2A_PROTOCOL_VERSION)
-            .header(crate::HEADER_API_KEY, key)
-            .json(&payload)
+            .header(crate::HEADER_API_KEY, key);
+        if let Some(agent_id) = cli_agent_id {
+            req = req.header(crate::HEADER_AGENT_ID, agent_id);
+        }
+        req.json(&payload)
             .send()
             .context("GetExtendedAgentCard request failed")?
     } else {
@@ -734,20 +968,46 @@ fn cmd_card(args: &A2aCardArgs, out: &mut CliOutput<'_>) -> Result<i32> {
         writeln!(out.stderr, "{status}: {}", serde_json::to_string(&body)?)?;
         return Ok(1);
     }
-    if !args.extended
-        && let Some(pk_b64) = &args.pubkey_b64
-    {
-        let raw_pk = base64::engine::general_purpose::STANDARD
-            .decode(pk_b64.trim())
-            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(pk_b64.trim()))
-            .context("invalid --pubkey-b64 encoding")?;
-        let pubkey_bytes: [u8; 32] = raw_pk
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("--pubkey-b64 must decode to 32 bytes"))?;
-        let vk = ed25519_dalek::VerifyingKey::from_bytes(&pubkey_bytes)
-            .context("invalid Ed25519 public key")?;
-        verify_raw_agent_card_jws(&raw_body, |_| Some(vk))
-            .map_err(|e| anyhow::anyhow!("Agent Card JWS verification failed: {e}"))?;
+    if !args.extended && (args.pubkey_b64.is_some() || args.pq_pubkey_file.is_some()) {
+        let ed_vk = match &args.pubkey_b64 {
+            Some(pk_b64) => {
+                let raw_pk = base64::engine::general_purpose::STANDARD
+                    .decode(pk_b64.trim())
+                    .or_else(|_| {
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(pk_b64.trim())
+                    })
+                    .context("invalid --pubkey-b64 encoding")?;
+                let pubkey_bytes: [u8; 32] = raw_pk
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("--pubkey-b64 must decode to 32 bytes"))?;
+                Some(
+                    ed25519_dalek::VerifyingKey::from_bytes(&pubkey_bytes)
+                        .context("invalid Ed25519 public key")?,
+                )
+            }
+            None => None,
+        };
+        let pq_pk = match &args.pq_pubkey_file {
+            Some(path) => Some(load_pq_pubkey_file(path)?),
+            None => None,
+        };
+        let require_ed = ed_vk.is_some();
+        let require_pq = pq_pk.is_some();
+        let (verified_card, _) = verify_raw_agent_card_jws_pqc_selective(
+            &raw_body,
+            require_ed,
+            require_pq,
+            |_| ed_vk,
+            |_| pq_pk.clone(),
+            |pk, msg, sig| crate::identity::mldsa87::verify_mldsa87(pk, msg, sig).is_ok(),
+        )
+        .map_err(|e| anyhow::anyhow!("Agent Card JWS verification failed: {e}"))?;
+        writeln!(
+            out.stdout,
+            "{}",
+            serde_json::to_string_pretty(&verified_card)?
+        )?;
+        return Ok(0);
     }
     writeln!(out.stdout, "{}", serde_json::to_string_pretty(&body)?)?;
     Ok(0)
@@ -769,6 +1029,15 @@ mod tests {
         assert!(Wrapper::try_parse_from(["test", "send", "--api-key", "secret"]).is_err());
         assert!(Wrapper::try_parse_from(["test", "send", "--body", "hello"]).is_err());
         assert!(Wrapper::try_parse_from(["test", "watch", "--api-key", "secret"]).is_err());
+        // Round-3 Voter 3C regression: --extended must not silently skip JWS key pins.
+        assert!(
+            Wrapper::try_parse_from(["test", "card", "--extended", "--pubkey-b64", "AAAA"])
+                .is_err()
+        );
+        assert!(
+            Wrapper::try_parse_from(["test", "card", "--extended", "--pq-pubkey-file", "pk.bin"])
+                .is_err()
+        );
     }
 
     #[test]
@@ -783,8 +1052,22 @@ mod tests {
         assert!(resolve_base_url(Some("http://user:pw@127.0.0.1")).is_err());
         assert!(resolve_base_url(Some("http://example.com\r\nX: y")).is_err());
         assert_eq!(percent_encode_query_value("a/b c&d=1"), "a%2Fb%20c%26d%3D1");
-        assert!(http_client(None).is_ok());
-        assert!(http_client(Some(Duration::from_secs(5))).is_ok());
+        let default_tls = A2aTlsArgs::default();
+        assert!(http_client(&default_tls, None).is_ok());
+        assert!(http_client(&default_tls, Some(Duration::from_secs(5))).is_ok());
+        // Partial mTLS (cert without key or key without cert) must fail closed.
+        let partial_cert = A2aTlsArgs {
+            ca_cert: None,
+            client_cert: Some(PathBuf::from("client.crt")),
+            client_key: None,
+        };
+        assert!(http_client(&partial_cert, None).is_err());
+        let partial_key = A2aTlsArgs {
+            ca_cert: None,
+            client_cert: None,
+            client_key: Some(PathBuf::from("client.key")),
+        };
+        assert!(http_client(&partial_key, None).is_err());
     }
 
     #[test]
@@ -1038,5 +1321,21 @@ mod tests {
         .expect("inbox unread");
         let val3: Value = serde_json::from_slice(&stdout3).expect("json");
         assert!(val3["events"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn card_pubkey_b64_accepts_leading_hyphen_base64url_10881() {
+        use clap::Parser as _;
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            args: A2aCardArgs,
+        }
+
+        let leading_hyphen = "-fAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let parsed = Wrapper::try_parse_from(["card", "--pubkey-b64", leading_hyphen])
+            .expect("base64url pubkey starting with '-' must parse (#3511)");
+        assert_eq!(parsed.args.pubkey_b64.as_deref(), Some(leading_hyphen));
     }
 }

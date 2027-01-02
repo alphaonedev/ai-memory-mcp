@@ -292,27 +292,27 @@ pub fn verify_chain_with_keyring(
             suite_id: row.get(11).context("verify_chain: suite_id")?,
         };
 
-        // (1) Sequence contiguity.
-        if event.sequence != expected_seq {
+        // (1) + (2) Sequence contiguity and prev_hash chain (S3-P0-1: transitive
+        // v2 with monotonic backward-verifying v1 support — never allows a
+        // v2->v1 downgrade), evaluated through the Kani/Lean-proved L0 kernel.
+        let step = ai_memory_core::trust_kernel::audit_chain::evaluate_audit_chain_step(
+            event.sequence,
+            expected_seq,
+            lower,
+            event.prev_hash.len(),
+            event.prev_hash.as_slice() == ZERO_HASH.as_slice(),
+            event.prev_hash.as_slice() == prev_canonical_hash_v2.as_slice(),
+            event.prev_hash.as_slice() == prev_canonical_hash_v1.as_slice(),
+            seen_v2_link,
+        );
+        seen_v2_link = step.next_seen_v2_link;
+        if !step.seq_ok {
             if chain_break.is_none() {
                 chain_break = Some(event.sequence);
             }
             expected_seq = event.sequence;
         }
-
-        // (2) prev_hash chain (S3-P0-1: transitive v2 with monotonic
-        // backward-verifying v1 support — never allows a v2->v1 downgrade).
-        let link_ok = if event.prev_hash.len() != 32 {
-            false
-        } else if event.sequence == 1 && lower == 0 {
-            event.prev_hash.as_slice() == ZERO_HASH.as_slice()
-        } else if event.prev_hash.as_slice() == prev_canonical_hash_v2.as_slice() {
-            seen_v2_link = true;
-            true
-        } else {
-            !seen_v2_link && event.prev_hash.as_slice() == prev_canonical_hash_v1.as_slice()
-        };
-        if !link_ok && chain_break.is_none() {
+        if !step.link_ok && chain_break.is_none() {
             chain_break = Some(event.sequence);
         }
 

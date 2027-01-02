@@ -46,18 +46,17 @@ impl NonceCacheState {
     /// Decrement the active caller count for `pair`; when it reaches zero,
     /// promote any still-cached `AlreadyClaimed` entry to `Claimed`.
     pub(super) fn leave(&mut self, pair: &([u8; 32], [u8; 32])) {
-        let remaining = match self.in_flight.get_mut(pair) {
-            Some(count) if *count > 1 => {
-                *count -= 1;
-                *count
+        let cur = self.in_flight.get(pair).copied().unwrap_or(0);
+        let (remaining, promote) =
+            ai_memory_core::trust_kernel::replay_and_backoff::evaluate_nonce_leave(cur);
+        if remaining > 0 {
+            if let Some(count) = self.in_flight.get_mut(pair) {
+                *count = remaining;
             }
-            Some(_) => {
-                self.in_flight.remove(pair);
-                0
-            }
-            None => 0,
-        };
-        if remaining == 0
+        } else {
+            self.in_flight.remove(pair);
+        }
+        if promote
             && let Some(slot) = self.slots.get_mut(&pair.0)
             && let Some(origin) = slot.seen.get_mut(&pair.1)
         {
@@ -71,9 +70,11 @@ impl NonceCacheState {
         pair: &([u8; 32], [u8; 32]),
         caller_counted: bool,
     ) -> bool {
-        self.in_flight
-            .get(pair)
-            .is_some_and(|&count| count > usize::from(caller_counted))
+        let count = self.in_flight.get(pair).copied().unwrap_or(0);
+        ai_memory_core::trust_kernel::replay_and_backoff::evaluate_has_other_in_flight(
+            count,
+            caller_counted,
+        )
     }
 
     /// Insert or upgrade `(key_fp, nonce_fp)`, returning `true` if a cold peer

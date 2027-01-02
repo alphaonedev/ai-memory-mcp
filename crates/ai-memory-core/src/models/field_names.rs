@@ -715,3 +715,5 @@ pub const PINNED_RULES_TRUNCATED: &str = "pinned_rules_truncated";
 pub const PINNED_RULES_WARNING: &str = "pinned_rules_warning";
 pub const SOURCE_REF: &str = "source_ref";
 pub const NEEDS_RECHECK: &str = "needs_recheck";
+/// `a2a_attestation` — server-owned system metadata key for verified A2A attestation (`#10881`).
+pub const A2A_ATTESTATION: &str = "a2a_attestation";

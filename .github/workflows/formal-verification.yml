@@ -1,0 +1,87 @@
+# Formal Verification CI Workflow (#10874 / #10882):
+# Runs unconditionally on every PR and push to main/release (zero path-filter
+# bypasses; ready for #3554 required-context promotion):
+#   1. Lean 4.37.1 unbounded proofs (65 theorems) + compiled kernel AxiomAudit
+#      (`Lean.collectAxioms` + module-wide axiom/opaque scan verifying 0 sorryAx,
+#      0 custom axioms, 0 native_decide) + zero-drift differential oracle
+#      regeneration (595 rows: 177 A2A + 418 Ecosystem).
+#   2. Kani 0.69.0 Rust MIR model checking (57 harnesses: 17 A2A + 40 Core) +
+#      anchored source & executed summary harness-count ratchet + Rust <-> Lean
+#      differential oracle tests + live `ai-memory-mcp` 8-family bijection test.
+
+name: Formal Verification (Kani + Lean 4)
+
+permissions:
+  contents: read
+
+env:
+  AI_MEMORY_EMBED_OFFLINE: "1"
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - 'release/**'
+  workflow_dispatch:
+
+concurrency:
+  group: formal-verification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean4-proofs:
+    name: Lean 4 Unbounded Proofs + Kernel AxiomAudit (65 Theorems)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Elan v4.5.0 (SHA-256 verified), build all 65 Lean 4 proofs, run AxiomAudit & diff 595 oracle rows
+        run: python3 -I proofs/lean/run_lean4_fv.py
+
+  kani-rust-mir:
+    name: Kani Rust MIR Model Checking (57 Harnesses) + Differential Oracles
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Kani 0.69.0
+        run: |
+          set -euo pipefail
+          cargo install --locked kani-verifier --version 0.69.0
+          cargo kani setup
+
+      - name: Enforce anchored Kani harness count ratchet (17 A2A + 40 Core = 57)
+        run: |
+          set -euo pipefail
+          a2a_count=$(grep -cE '^[[:space:]]*#\[kani::proof\]' crates/ai-memory-a2a/src/kani_proofs.rs)
+          core_count=$(grep -cE '^[[:space:]]*#\[kani::proof\]' crates/ai-memory-core/src/trust_kernel/kani_proofs.rs)
+          echo "Kani harness count: a2a=$a2a_count core=$core_count total=$((a2a_count + core_count))"
+          test "$a2a_count" -eq 17
+          test "$core_count" -eq 40
+
+      - name: Run all 17 A2A Trust Kernel Kani proofs (Pillar 1) & verify executed summary
+        run: |
+          set -euo pipefail
+          cargo kani -p ai-memory-a2a | tee "$RUNNER_TEMP/kani-a2a.log"
+          grep -Fq "Complete - 17 successfully verified harnesses, 0 failures, 17 total." "$RUNNER_TEMP/kani-a2a.log"
+
+      - name: Run all 40 Ecosystem Trust Kernel Kani proofs (Pillars 2-17) & verify executed summary
+        run: |
+          set -euo pipefail
+          cargo kani -p ai-memory-mcp-core | tee "$RUNNER_TEMP/kani-core.log"
+          grep -Fq "Complete - 40 successfully verified harnesses, 0 failures, 40 total." "$RUNNER_TEMP/kani-core.log"
+
+      - name: Verify 595 Rust <-> Lean 4 differential oracle rows & live MCP registry 8-family bijection
+        run: |
+          set -euo pipefail
+          # #9509: L0 formal-verification crates never load the offline embedder; skip b3 by name.
+          cargo test --locked -p ai-memory-a2a --lib -- --skip handlers::tests::b3_precompute_with_local_embedder_populates_eight_descriptors
+          cargo test --locked -p ai-memory-mcp-core --lib trust_kernel:: -- --skip handlers::tests::b3_precompute_with_local_embedder_populates_eight_descriptors
+          cargo test --locked -p ai-memory-mcp --lib trust_kernel_registry_bijection_10874 -- --skip handlers::tests::b3_precompute_with_local_embedder_populates_eight_descriptors

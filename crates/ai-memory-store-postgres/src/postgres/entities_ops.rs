@@ -69,10 +69,25 @@ impl PostgresStore {
                 metadata[k.as_str()] = v.clone();
             }
         }
-        // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
-        // / `asi-hard` on PG `notify`/`a2a` and ALWAYS stamp
-        // `metadata.attest_level` on inbox / A2A rows.
-        if !ctx.bypass_visibility
+        // #10830 (`S3-P1-1`) + `#10881` — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
+        // / `asi-hard` on unsigned PG `notify`/`a2a` (allowing server-verified
+        // `X-A2A-Attestation` writes stamped `agent_attested` in `system_metadata`)
+        // and ALWAYS stamp `metadata.attest_level` on inbox / A2A rows.
+        let a2a_verified_attested = system_metadata.is_some_and(|stamp| {
+            stamp
+                .get(ai_memory_core::models::field_names::A2A_ATTESTATION)
+                .and_then(|v| v.as_str())
+                == Some("attested")
+                && stamp
+                    .get(ai_memory_core::models::field_names::ATTEST_LEVEL)
+                    .and_then(|v| v.as_str())
+                    == Some(
+                        ai_memory_core::models::attest_level::AttestLevel::AgentAttested.as_str(),
+                    )
+        });
+        if a2a_verified_attested {
+            // Server-verified A2A cryptographic attestation already stamped `agent_attested`.
+        } else if !ctx.bypass_visibility
             && !ai_memory_security::identity::session_signer::covers(&ctx.agent_id)
         {
             ai_memory_security::identity::attest::gate_unsigned_surface_attestation(&mut metadata)

@@ -101,7 +101,7 @@ impl MlDsa87Keypair {
     /// # Errors
     /// Fails if `agent_id` is invalid or key generation fails.
     pub fn generate(agent_id: &str) -> Result<Self> {
-        validate::validate_agent_id(agent_id)?;
+        validate::validate_agent_id_shape(agent_id)?;
         let kp = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING)
             .map_err(|_| anyhow!("ml-dsa-87 keypair generation failed"))?;
         let public_bytes = kp.public_key().as_ref().to_vec();
@@ -123,7 +123,7 @@ impl MlDsa87Keypair {
     /// # Errors
     /// Fails if `agent_id` is invalid or `aws-lc-rs` rejects the seed.
     pub fn from_seed(agent_id: &str, seed: &[u8; MLDSA87_SEED_LEN]) -> Result<Self> {
-        validate::validate_agent_id(agent_id)?;
+        validate::validate_agent_id_shape(agent_id)?;
         let kp = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, seed)
             .map_err(|_| anyhow!("ml-dsa-87 seed derivation failed"))?;
         let public_bytes = kp.public_key().as_ref().to_vec();
@@ -145,7 +145,7 @@ impl MlDsa87Keypair {
     /// # Errors
     /// Fails if `agent_id` is invalid or `public_bytes.len() != 2592`.
     pub fn from_public_bytes(agent_id: &str, public_bytes: &[u8]) -> Result<Self> {
-        validate::validate_agent_id(agent_id)?;
+        validate::validate_agent_id_shape(agent_id)?;
         if public_bytes.len() != MLDSA87_PUBLIC_KEY_LEN {
             bail!(
                 "ml-dsa-87 public key must be {} bytes, got {}",
@@ -362,7 +362,7 @@ fn writing_mldsa87_key_context(path: &Path) -> String {
 /// Fails on invalid `agent_id`, insecure directory permissions, public-only
 /// keypair, or I/O error.
 pub fn save(kp: &MlDsa87Keypair, dir: &Path) -> Result<()> {
-    validate::validate_agent_id(&kp.agent_id)?;
+    validate::validate_agent_id_shape(&kp.agent_id)?;
     let priv_path = agent_mldsa87_priv_path(dir, &kp.agent_id);
     let pub_path = agent_mldsa87_pub_path(dir, &kp.agent_id);
     ensure_parent(&priv_path)?;
@@ -383,7 +383,7 @@ pub fn save(kp: &MlDsa87Keypair, dir: &Path) -> Result<()> {
 /// # Errors
 /// Fails on invalid `agent_id`, wrong key length, insecure dir, or I/O error.
 pub fn save_public_only(agent_id: &str, pubkey_bytes: &[u8], dir: &Path) -> Result<()> {
-    validate::validate_agent_id(agent_id)?;
+    validate::validate_agent_id_shape(agent_id)?;
     if pubkey_bytes.len() != MLDSA87_PUBLIC_KEY_LEN {
         bail!(
             "ml-dsa-87 public key must be {MLDSA87_PUBLIC_KEY_LEN} bytes, got {}",
@@ -486,7 +486,7 @@ fn read_mldsa87_private_file_fstat_guarded(path: &Path) -> Result<Vec<u8>> {
 /// # Errors
 /// Fails on invalid `agent_id`, missing/symlink/non-regular file, or wrong length.
 pub fn load_public(agent_id: &str, dir: &Path) -> Result<Vec<u8>> {
-    validate::validate_agent_id(agent_id)?;
+    validate::validate_agent_id_shape(agent_id)?;
     let pub_path = agent_mldsa87_pub_path(dir, agent_id);
     enforce_key_path_chain_secure(dir, &pub_path)?;
     let mut file = open_regular_no_symlink(&pub_path, MLDSA87_PUB_WHAT)?;
@@ -516,7 +516,7 @@ pub fn load_public(agent_id: &str, dir: &Path) -> Result<Vec<u8>> {
 /// Fails on invalid `agent_id`, insecure directory/file mode, symlink,
 /// malformed key bytes, or mismatched `.pub`/`.priv` halves.
 pub fn load(agent_id: &str, dir: &Path) -> Result<MlDsa87Keypair> {
-    validate::validate_agent_id(agent_id)?;
+    validate::validate_agent_id_shape(agent_id)?;
     let pub_bytes = load_public(agent_id, dir)?;
     let priv_path = agent_mldsa87_priv_path(dir, agent_id);
     if !priv_path.exists() {

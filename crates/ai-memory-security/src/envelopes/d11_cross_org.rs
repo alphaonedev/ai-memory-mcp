@@ -259,31 +259,73 @@ pub fn verify_cross_org_agreement_v1(
     enrolled: &[EnrolledOperator<'_>],
     now_epoch_secs: u64,
 ) -> Result<(), CrossOrgAgreementError> {
-    if r.agreement_id.trim().is_empty()
+    use ai_memory_core::trust_kernel::identity_spine::{
+        D11VerdictKind, evaluate_d11_cross_org_gate,
+    };
+    let any_field_blank = r.agreement_id.trim().is_empty()
         || r.origin_domain.trim().is_empty()
-        || r.recipient_domain.trim().is_empty()
-    {
-        return Err(CrossOrgAgreementError::InvalidAgreementField);
-    }
-    if r.origin_domain
+        || r.recipient_domain.trim().is_empty();
+    let same_org = r
+        .origin_domain
         .trim()
-        .eq_ignore_ascii_case(r.recipient_domain.trim())
-    {
-        return Err(CrossOrgAgreementError::SelfOrgAgreement);
-    }
-    if now_epoch_secs >= r.expires_at_epoch_secs {
-        return Err(CrossOrgAgreementError::Expired);
-    }
+        .eq_ignore_ascii_case(r.recipient_domain.trim());
+    let expired = now_epoch_secs >= r.expires_at_epoch_secs;
     if op1.pubkey.is_empty() || op2.pubkey.is_empty() {
         return Err(CrossOrgAgreementError::MalformedPublicKey);
     }
-    if op1.pubkey == op2.pubkey {
-        return Err(CrossOrgAgreementError::DuplicateOperatorKey);
+    let duplicate_operator_key = op1.pubkey == op2.pubkey;
+    let op1_enrolled = enrolled.iter().any(|e| e.pubkey == op1.pubkey);
+    let op2_enrolled = enrolled.iter().any(|e| e.pubkey == op2.pubkey);
+
+    let mut suite_ok = true;
+    let mut sig1_ok = true;
+    let mut sig2_ok = true;
+    let mut op_detail_err: Option<CrossOrgAgreementError> = None;
+
+    if !expired
+        && !any_field_blank
+        && !same_org
+        && !duplicate_operator_key
+        && op1_enrolled
+        && op2_enrolled
+    {
+        let preimage = canonical_cbor_cross_org_agreement_v1(r);
+        if let Err(e) = verify_one_operator(&preimage, r.suite_tag, op1, enrolled) {
+            if matches!(e, CrossOrgAgreementError::Suite(_)) {
+                suite_ok = false;
+            }
+            sig1_ok = false;
+            op_detail_err = Some(e);
+        } else if let Err(e) = verify_one_operator(&preimage, r.suite_tag, op2, enrolled) {
+            if matches!(e, CrossOrgAgreementError::Suite(_)) {
+                suite_ok = false;
+            }
+            sig2_ok = false;
+            op_detail_err = Some(e);
+        }
     }
-    let preimage = canonical_cbor_cross_org_agreement_v1(r);
-    verify_one_operator(&preimage, r.suite_tag, op1, enrolled)?;
-    verify_one_operator(&preimage, r.suite_tag, op2, enrolled)?;
-    Ok(())
+
+    match evaluate_d11_cross_org_gate(
+        expired,
+        any_field_blank,
+        same_org,
+        duplicate_operator_key,
+        op1_enrolled,
+        op2_enrolled,
+        suite_ok,
+        sig1_ok,
+        sig2_ok,
+    ) {
+        D11VerdictKind::Valid => Ok(()),
+        D11VerdictKind::Expired => Err(CrossOrgAgreementError::Expired),
+        D11VerdictKind::InvalidField => Err(CrossOrgAgreementError::InvalidAgreementField),
+        D11VerdictKind::SelfOrg => Err(CrossOrgAgreementError::SelfOrgAgreement),
+        D11VerdictKind::DuplicateOperatorKey => Err(CrossOrgAgreementError::DuplicateOperatorKey),
+        D11VerdictKind::OperatorNotEnrolled => Err(CrossOrgAgreementError::OperatorNotEnrolled),
+        D11VerdictKind::SuiteMismatch | D11VerdictKind::SignatureInvalid => {
+            Err(op_detail_err.unwrap_or(CrossOrgAgreementError::SignatureInvalid))
+        }
+    }
 }
 
 #[cfg(test)]

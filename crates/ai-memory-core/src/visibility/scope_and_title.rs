@@ -184,21 +184,22 @@ pub(crate) fn scope_arm_of(memory: &crate::models::Memory) -> ScopeArm {
 
 /// Classify `metadata.scope` into the arm [`is_visible_by_fields`] dispatches
 /// on. `id` / `namespace` are used only for the #2633 unrecognised-token WARN.
+///
+/// Delegates directly to the Kani/Lean-proved Trust Kernel classifier
+/// [`crate::trust_kernel::visibility_iso::classify_scope_bytes`].
 pub(super) fn classify_scope(id: &str, namespace: &str, metadata: &serde_json::Value) -> ScopeArm {
-    use crate::models::namespace::MemoryScope;
-    let scope_str = metadata
+    use crate::trust_kernel::visibility_iso::{VisScopeArm, classify_scope_bytes};
+    let Some(raw) = metadata
         .get(crate::META_KEY_SCOPE)
-        .and_then(serde_json::Value::as_str);
-    match scope_str.map(MemoryScope::from_str) {
-        // Field absent → default private (owner-keyed).
-        None => ScopeArm::OwnerPrivate,
-        // Present but not a `MemoryScope`: the closed legacy set is honoured
-        // broadly; every other token degrades to the absent-key default.
-        Some(None) => {
-            let raw = scope_str.unwrap_or_default();
-            if is_legacy_broad_scope(raw) {
-                ScopeArm::Broad
-            } else {
+        .and_then(serde_json::Value::as_str)
+    else {
+        return ScopeArm::OwnerPrivate;
+    };
+    match classify_scope_bytes(raw.as_bytes()) {
+        VisScopeArm::Broad => ScopeArm::Broad,
+        VisScopeArm::Subtree(idx) => ScopeArm::Subtree(usize::from(idx)),
+        VisScopeArm::OwnerPrivate => {
+            if raw != crate::models::namespace::MemoryScope::Private.as_str() {
                 tracing::warn!(
                     target: "visibility.unknown_scope",
                     memory_id = %id,
@@ -208,56 +209,39 @@ pub(super) fn classify_scope(id: &str, namespace: &str, metadata: &serde_json::V
                      Valid scopes: {}",
                     crate::models::namespace::VALID_SCOPES.join(", ")
                 );
-                ScopeArm::OwnerPrivate
             }
+            ScopeArm::OwnerPrivate
         }
-        Some(Some(MemoryScope::Private)) => ScopeArm::OwnerPrivate,
-        // Visible to every authenticated caller, regardless of namespace.
-        Some(Some(MemoryScope::Collective)) => ScopeArm::Broad,
-        // #1921 — subtree-restricted: the memory's namespace must fall
-        // within the caller's team / unit / org ancestor. `caller` is the
-        // agent id, which IS the agent's namespace prefix. A missing
-        // ancestor (the caller's namespace is too shallow, or `caller` is
-        // a synthetic `anonymous:req-…` id with no `/`) → deny.
-        Some(Some(MemoryScope::Team)) => ScopeArm::Subtree(1),
-        Some(Some(MemoryScope::Unit)) => ScopeArm::Subtree(2),
-        Some(Some(MemoryScope::Org)) => ScopeArm::Subtree(3),
     }
 }
 
 /// #8850 — the most restrictive scope among `rows`, for a row DERIVED from
 /// them (a curator reflection, a summary).
 ///
-/// Ranked through [`classify_scope`], so an absent key or an unrecognised
-/// token counts as `private` exactly as the read path treats it:
-/// `private` < `team` < `unit` < `org` < `collective` (and the closed legacy
-/// broad set). A derived row stamped with this scope is never readable by a
-/// principal who could not read every one of its sources in the same
-/// namespace. An empty slice yields `private`, the fail-closed default.
+/// Ranked through the Kani/Lean-proved [`VisScopeArm::meet`] lattice meet:
+/// `private` < `team` < `unit` < `org` < `collective` (and legacy `"shared"`).
+/// An empty slice yields `private`, the fail-closed default.
 #[must_use]
 pub fn narrowest_scope(rows: &[Memory]) -> crate::models::namespace::MemoryScope {
     use crate::models::namespace::MemoryScope;
-    /// Breadth rank of a classified arm; lower is narrower.
-    fn breadth(arm: ScopeArm) -> usize {
-        match arm {
-            ScopeArm::OwnerPrivate => 0,
-            ScopeArm::Subtree(ancestor_idx) => ancestor_idx,
-            ScopeArm::Broad => usize::MAX,
-        }
-    }
+    use crate::trust_kernel::visibility_iso::VisScopeArm;
     let narrowest = rows
         .iter()
-        .map(|m| classify_scope(&m.id, &m.namespace, &m.metadata))
-        .min_by_key(|arm| breadth(*arm));
-    match narrowest {
-        None | Some(ScopeArm::OwnerPrivate) => MemoryScope::Private,
-        Some(ScopeArm::Subtree(1)) => MemoryScope::Team,
-        Some(ScopeArm::Subtree(2)) => MemoryScope::Unit,
-        Some(ScopeArm::Subtree(3)) => MemoryScope::Org,
-        // `classify_scope` only yields subtree indexes 1..=3; any other
-        // index is treated as the fail-closed default.
-        Some(ScopeArm::Subtree(_)) => MemoryScope::Private,
-        Some(ScopeArm::Broad) => MemoryScope::Collective,
+        .map(|m| match classify_scope(&m.id, &m.namespace, &m.metadata) {
+            ScopeArm::OwnerPrivate => VisScopeArm::OwnerPrivate,
+            ScopeArm::Subtree(idx) => {
+                VisScopeArm::Subtree(u8::try_from(idx).unwrap_or(0)).canonical()
+            }
+            ScopeArm::Broad => VisScopeArm::Broad,
+        })
+        .reduce(VisScopeArm::meet);
+    match narrowest.map(VisScopeArm::canonical) {
+        None | Some(VisScopeArm::OwnerPrivate) => MemoryScope::Private,
+        Some(VisScopeArm::Subtree(1)) => MemoryScope::Team,
+        Some(VisScopeArm::Subtree(2)) => MemoryScope::Unit,
+        Some(VisScopeArm::Subtree(3)) => MemoryScope::Org,
+        Some(VisScopeArm::Subtree(_)) => MemoryScope::Private,
+        Some(VisScopeArm::Broad) => MemoryScope::Collective,
     }
 }
 
@@ -282,15 +266,17 @@ pub fn narrowest_scope(rows: &[Memory]) -> crate::models::namespace::MemoryScope
 /// alone.
 #[must_use]
 pub fn is_visible_to_scope_agent(mem: &Memory, as_agent: &str, caller: Option<&str>) -> bool {
-    match classify_scope(&mem.id, &mem.namespace, &mem.metadata) {
-        ScopeArm::OwnerPrivate => {
-            caller.is_some_and(|c| private_visible(&mem.namespace, &mem.metadata, c))
-        }
-        ScopeArm::Broad => true,
-        ScopeArm::Subtree(ancestor_idx) => {
-            scope_subtree_visible(&mem.namespace, as_agent, ancestor_idx)
-        }
-    }
+    use crate::trust_kernel::visibility_iso::{VisScopeArm, evaluate_scope_agent_visibility};
+    let (arm, subtree_ok) = match classify_scope(&mem.id, &mem.namespace, &mem.metadata) {
+        ScopeArm::OwnerPrivate => (VisScopeArm::OwnerPrivate, false),
+        ScopeArm::Broad => (VisScopeArm::Broad, false),
+        ScopeArm::Subtree(ancestor_idx) => (
+            VisScopeArm::Subtree(u8::try_from(ancestor_idx).unwrap_or(0)),
+            scope_subtree_visible(&mem.namespace, as_agent, ancestor_idx),
+        ),
+    };
+    let caller_priv_ok = caller.is_some_and(|c| private_visible(&mem.namespace, &mem.metadata, c));
+    evaluate_scope_agent_visibility(arm, caller.is_some(), caller_priv_ok, subtree_ok)
 }
 
 /// Owner / inbox-target check for a `scope=private` (or default) row.
@@ -304,29 +290,31 @@ pub fn is_visible_to_scope_agent(mem: &Memory, as_agent: &str, caller: Option<&s
 /// NULL and never equals `''`, so this aligns SQLite and the in-process
 /// re-checks with it.
 pub(super) fn private_visible(namespace: &str, metadata: &serde_json::Value, caller: &str) -> bool {
-    if caller.trim().is_empty() {
-        return false;
-    }
     let owner = metadata
         .get(crate::META_KEY_AGENT_ID)
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    if owner == caller {
-        return true;
-    }
     let target = metadata
         .get(crate::META_KEY_TARGET_AGENT_ID)
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    target == caller
-        || (namespace.strip_prefix(crate::LEGACY_INBOX_NAMESPACE_PREFIX) == Some(caller)
-            && !metadata
-                .as_object()
-                .is_some_and(|m| m.contains_key(crate::META_KEY_TARGET_AGENT_ID))
-            && metadata
-                .get(crate::META_KEY_RECIPIENT_AGENT_ID)
-                .and_then(serde_json::Value::as_str)
-                == Some(caller))
+    let legacy_inbox_ns =
+        namespace.strip_prefix(crate::LEGACY_INBOX_NAMESPACE_PREFIX) == Some(caller);
+    let has_target_key = metadata
+        .as_object()
+        .is_some_and(|m| m.contains_key(crate::META_KEY_TARGET_AGENT_ID));
+    let recipient_matches = metadata
+        .get(crate::META_KEY_RECIPIENT_AGENT_ID)
+        .and_then(serde_json::Value::as_str)
+        == Some(caller);
+    crate::trust_kernel::visibility_iso::evaluate_private_visible(
+        caller.trim().is_empty(),
+        owner == caller,
+        target == caller,
+        legacy_inbox_ns,
+        has_target_key,
+        recipient_matches,
+    )
 }
 
 /// #1921 — subtree gate for `team` / `unit` / `org` scope. `ancestor_idx`
@@ -356,7 +344,10 @@ pub(super) fn scope_subtree_visible(namespace: &str, caller: &str, ancestor_idx:
 /// replaces.
 #[must_use]
 pub fn namespace_subtree_contains(prefix: &str, namespace: &str) -> bool {
-    namespace == prefix || namespace.starts_with(&format!("{prefix}/"))
+    crate::trust_kernel::visibility_iso::namespace_subtree_contains_bytes(
+        prefix.as_bytes(),
+        namespace.as_bytes(),
+    )
 }
 
 /// v1.0.0 [#3505](https://github.com/alphaonedev/ai-memory-mcp/issues/3505) —

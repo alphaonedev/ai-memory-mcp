@@ -898,6 +898,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
+        file: "tests/it_sqlite_a2a_coord/a2a_full_spectrum_10881.rs",
+        site: "mod a2a_full_spectrum_10881::fn set_a2a_key_dir",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
         file: "tests/it_sqlite_a2a_coord/bench_verified_dispatch_1961.rs",
         site: "mod bench_verified_dispatch_1961::fn run_bench",
         op: Op::Child,
@@ -6257,7 +6263,7 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 471;
+const ALLOWED_SITES_COUNT: usize = 472;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 49;
 /// Rows of `NON_RUST`.

@@ -171,12 +171,37 @@ pub fn required_scope_refusal(
     agent_id: &str,
     namespace: &str,
 ) -> Option<GovernanceRefusal> {
-    let effective = payload
+    // Classify via the proved Trust Kernel `classify_scope_bytes` so legacy
+    // broad tokens like `"shared"` map to `Collective` (never silently coerced
+    // to `Private` on write while read as world-readable `Broad`, #10874 audit).
+    let effective = match payload
         .get("metadata")
         .and_then(|m| m.get("scope"))
         .and_then(serde_json::Value::as_str)
-        .and_then(crate::models::MemoryScope::from_str)
-        .unwrap_or(crate::models::MemoryScope::Private);
+    {
+        None => crate::models::MemoryScope::Private,
+        Some(raw) => {
+            match ai_memory_core::trust_kernel::visibility_iso::classify_scope_bytes(raw.as_bytes())
+            {
+                ai_memory_core::trust_kernel::visibility_iso::VisScopeArm::Broad => {
+                    crate::models::MemoryScope::Collective
+                }
+                ai_memory_core::trust_kernel::visibility_iso::VisScopeArm::Subtree(1) => {
+                    crate::models::MemoryScope::Team
+                }
+                ai_memory_core::trust_kernel::visibility_iso::VisScopeArm::Subtree(2) => {
+                    crate::models::MemoryScope::Unit
+                }
+                ai_memory_core::trust_kernel::visibility_iso::VisScopeArm::Subtree(3) => {
+                    crate::models::MemoryScope::Org
+                }
+                ai_memory_core::trust_kernel::visibility_iso::VisScopeArm::OwnerPrivate
+                | ai_memory_core::trust_kernel::visibility_iso::VisScopeArm::Subtree(_) => {
+                    crate::models::MemoryScope::Private
+                }
+            }
+        }
+    };
     if effective == required {
         return None;
     }

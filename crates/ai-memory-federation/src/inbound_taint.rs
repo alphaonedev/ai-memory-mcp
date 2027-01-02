@@ -101,24 +101,24 @@ pub fn collect_inline_parent_ids(mem: &Memory, batch_links: &[(&str, &str, &str)
 /// - For all other non-contaminated states, stamps `metadata.contamination`
 ///   and sets `LifecycleState::Contaminated`.
 pub fn mark_memory_contaminated(mem: &mut Memory, contaminated_from: &str) {
+    use ai_memory_core::trust_kernel::federation_authz::{
+        InboundTaintAction, TaintLifecycleKind, evaluate_inbound_taint_transition,
+    };
     let cur = mem.lifecycle_state;
-    if cur == LifecycleState::Tombstoned {
-        return;
-    }
     let already_has_marker = mem
         .metadata
         .get(CONTAMINATION_METADATA_KEY)
         .is_some_and(|v| !v.is_null());
-    if cur == LifecycleState::Contaminated && already_has_marker {
-        return;
-    }
-    if cur == LifecycleState::Quarantined && already_has_marker {
-        return;
-    }
-    let prior_state = if cur == LifecycleState::Quarantined {
-        LifecycleState::Open
-    } else {
-        cur
+    let cur_kind = match cur {
+        LifecycleState::Tombstoned => TaintLifecycleKind::Tombstoned,
+        LifecycleState::Quarantined => TaintLifecycleKind::Quarantined,
+        LifecycleState::Contaminated => TaintLifecycleKind::Contaminated,
+        _ => TaintLifecycleKind::Normal,
+    };
+    let prior_state = match evaluate_inbound_taint_transition(cur_kind, already_has_marker) {
+        InboundTaintAction::NoOp => return,
+        InboundTaintAction::KeepQuarantinedStampMarker => LifecycleState::Open,
+        InboundTaintAction::TransitionToContaminated => cur,
     };
     let now = chrono::Utc::now().to_rfc3339();
     let extra = [(

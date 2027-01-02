@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use ai_memory_a2a_grpc::lf::a2a::v1::a2a_service_client::A2aServiceClient;
 use ai_memory_a2a_grpc::lf::a2a::v1::{
-    AgentCard, GetExtendedAgentCardRequest, GetTaskRequest, SendMessageRequest,
-    SendMessageResponse, StreamResponse, SubscribeToTaskRequest, Task,
+    AgentCard, CancelTaskRequest, GetExtendedAgentCardRequest, GetTaskRequest, ListTasksRequest,
+    ListTasksResponse, SendMessageRequest, SendMessageResponse, StreamResponse,
+    SubscribeToTaskRequest, Task,
 };
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
@@ -220,6 +221,32 @@ impl A2aGrpcClient {
         });
         self.apply_auth(r.metadata_mut(), None)?;
         Ok(self.inner.get_task(r).await?.into_inner())
+    }
+
+    /// List caller-owned tasks via gRPC `ListTasks`.
+    ///
+    /// # Errors
+    ///
+    /// Returns any gRPC `Status` error.
+    pub async fn list_tasks(&mut self, req: ListTasksRequest) -> Result<ListTasksResponse, Status> {
+        let mut r = Request::new(req);
+        self.apply_auth(r.metadata_mut(), None)?;
+        Ok(self.inner.list_tasks(r).await?.into_inner())
+    }
+
+    /// Cancel a non-terminal caller-owned task via gRPC `CancelTask`.
+    ///
+    /// # Errors
+    ///
+    /// Returns any gRPC `Status` error.
+    pub async fn cancel_task(&mut self, id: String) -> Result<Task, Status> {
+        let mut r = Request::new(CancelTaskRequest {
+            tenant: String::new(),
+            id,
+            metadata: None,
+        });
+        self.apply_auth(r.metadata_mut(), None)?;
+        Ok(self.inner.cancel_task(r).await?.into_inner())
     }
 
     /// Subscribe to delivery updates via gRPC `SubscribeToTask`.

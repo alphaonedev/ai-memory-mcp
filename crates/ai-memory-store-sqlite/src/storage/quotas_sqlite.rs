@@ -108,7 +108,11 @@ pub fn check_quota(
             // ceiling fields themselves are bounded by
             // `DEFAULT_MAX_STORAGE_BYTES` (100 MB) — `i64::MAX` is
             // unambiguously over cap.
-            if memories_today.saturating_add(1) > row.max_memories_per_day {
+            if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+                memories_today,
+                1,
+                row.max_memories_per_day,
+            ) {
                 return Err(QuotaCheckError::Quota(QuotaError {
                     agent_id: agent_id.to_string(),
                     namespace: namespace.to_string(),
@@ -117,7 +121,11 @@ pub fn check_quota(
                     max: row.max_memories_per_day,
                 }));
             }
-            if row.current_storage_bytes.saturating_add(bytes) > row.max_storage_bytes {
+            if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+                row.current_storage_bytes,
+                bytes,
+                row.max_storage_bytes,
+            ) {
                 return Err(QuotaCheckError::Quota(QuotaError {
                     agent_id: agent_id.to_string(),
                     namespace: namespace.to_string(),
@@ -128,9 +136,11 @@ pub fn check_quota(
             }
         }
         QuotaOp::Link => {
-            // #1256 — same saturating-add safety net for the daily
-            // links counter.
-            if links_today.saturating_add(1) > row.max_links_per_day {
+            if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+                links_today,
+                1,
+                row.max_links_per_day,
+            ) {
                 return Err(QuotaCheckError::Quota(QuotaError {
                     agent_id: agent_id.to_string(),
                     namespace: namespace.to_string(),
@@ -298,7 +308,11 @@ pub fn record_memory_batch_in_tx(
         row.current_memories_today
     };
     if enforce_ceilings {
-        if memories_today.saturating_add(count) > row.max_memories_per_day {
+        if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+            memories_today,
+            count,
+            row.max_memories_per_day,
+        ) {
             return Err(QuotaCheckError::Quota(QuotaError {
                 agent_id: agent_id.to_string(),
                 namespace: namespace.to_string(),
@@ -307,7 +321,11 @@ pub fn record_memory_batch_in_tx(
                 max: row.max_memories_per_day,
             }));
         }
-        if row.current_storage_bytes.saturating_add(bytes) > row.max_storage_bytes {
+        if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+            row.current_storage_bytes,
+            bytes,
+            row.max_storage_bytes,
+        ) {
             return Err(QuotaCheckError::Quota(QuotaError {
                 agent_id: agent_id.to_string(),
                 namespace: namespace.to_string(),
@@ -404,11 +422,14 @@ pub fn check_and_record(
 
         match op {
             QuotaOp::Memory { bytes } => {
-                // #1256 (LOW, 2026-05-25) — saturating-add safety net
-                // on the in-transaction cap check too, matching the
-                // pre-transaction `check_quota` arm. See the comment
-                // there for the full threat-model rationale.
-                if memories_today.saturating_add(1) > row.max_memories_per_day {
+                // #1256 / #10874 — fail-closed Trust Kernel quota admission
+                // (`checked_add` overflow & negative-delta rejection) matching
+                // `check_quota` and the PostgreSQL twin.
+                if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+                    memories_today,
+                    1,
+                    row.max_memories_per_day,
+                ) {
                     return Err(QuotaCheckError::Quota(QuotaError {
                         agent_id: agent_id.to_string(),
                         namespace: namespace.to_string(),
@@ -417,7 +438,11 @@ pub fn check_and_record(
                         max: row.max_memories_per_day,
                     }));
                 }
-                if row.current_storage_bytes.saturating_add(bytes) > row.max_storage_bytes {
+                if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+                    row.current_storage_bytes,
+                    bytes,
+                    row.max_storage_bytes,
+                ) {
                     return Err(QuotaCheckError::Quota(QuotaError {
                         agent_id: agent_id.to_string(),
                         namespace: namespace.to_string(),
@@ -453,9 +478,13 @@ pub fn check_and_record(
                 }
             }
             QuotaOp::Link => {
-                // #1256 (LOW, 2026-05-25) — saturating-add safety net
+                // #1256 / #10874 — fail-closed Trust Kernel quota admission
                 // on the daily-link counter check.
-                if links_today.saturating_add(1) > row.max_links_per_day {
+                if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+                    links_today,
+                    1,
+                    row.max_links_per_day,
+                ) {
                     return Err(QuotaCheckError::Quota(QuotaError {
                         agent_id: agent_id.to_string(),
                         namespace: namespace.to_string(),
@@ -599,7 +628,11 @@ pub fn check_and_record_storage_only_in_transaction(
         )));
     }
     let row = ensure_row(conn, agent_id, namespace).map_err(QuotaCheckError::Sql)?;
-    if row.current_storage_bytes.saturating_add(bytes) > row.max_storage_bytes {
+    if !ai_memory_core::trust_kernel::replay_and_backoff::evaluate_quota_admission(
+        row.current_storage_bytes,
+        bytes,
+        row.max_storage_bytes,
+    ) {
         return Err(QuotaCheckError::Quota(QuotaError {
             agent_id: agent_id.to_string(),
             namespace: namespace.to_string(),

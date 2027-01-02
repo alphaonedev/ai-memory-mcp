@@ -116,27 +116,36 @@ impl TlsProfile {
         }
     }
 
+    const fn to_kernel_kind(self) -> ai_memory_core::trust_kernel::pqc_suite::TlsProfileKind {
+        use ai_memory_core::trust_kernel::pqc_suite::TlsProfileKind;
+        match self {
+            Self::Interop => TlsProfileKind::Interop,
+            Self::Cnsa2 => TlsProfileKind::Cnsa2,
+            Self::Classical => TlsProfileKind::Classical,
+        }
+    }
+
     /// True iff this profile is [`TlsProfile::Cnsa2`].
     #[must_use]
     pub const fn is_cnsa2(self) -> bool {
-        matches!(self, Self::Cnsa2)
+        ai_memory_core::trust_kernel::pqc_suite::tls_profile_requirements(self.to_kernel_kind())
+            .tls13_only
     }
 
     /// True iff this profile offers post-quantum key exchange (`X25519MLKEM768`
     /// or `MLKEM1024`).
     #[must_use]
     pub const fn pq_kx_enabled(self) -> bool {
-        match self {
-            Self::Interop | Self::Cnsa2 => true,
-            Self::Classical => false,
-        }
+        ai_memory_core::trust_kernel::pqc_suite::tls_profile_requirements(self.to_kernel_kind())
+            .pq_kx_enabled
     }
 
     /// True iff this profile requires SHA-384 certificate pins (rejecting
     /// SHA-256-only pins fail-closed).
     #[must_use]
     pub const fn requires_sha384_pins(self) -> bool {
-        matches!(self, Self::Cnsa2)
+        ai_memory_core::trust_kernel::pqc_suite::tls_profile_requirements(self.to_kernel_kind())
+            .requires_sha384_pins
     }
 
     /// Canonical name of the first-preference TLS key-exchange group for
@@ -283,29 +292,27 @@ pub const fn active_tls_crypto_backend() -> TlsCryptoBackend {
 ///   `secp384r1`) only; default TLS 1.3 + TLS 1.2 cipher suites.
 #[must_use]
 pub fn tls_crypto_provider_for_profile(profile: TlsProfile) -> rustls::crypto::CryptoProvider {
+    use ai_memory_core::trust_kernel::pqc_suite::tls_profile_requirements;
     use rustls::crypto::aws_lc_rs;
 
+    let reqs = tls_profile_requirements(profile.to_kernel_kind());
     let mut provider = aws_lc_rs::default_provider();
-    match profile {
-        TlsProfile::Interop => {
-            provider.kx_groups = vec![
-                aws_lc_rs::kx_group::X25519MLKEM768,
-                aws_lc_rs::kx_group::X25519,
-                aws_lc_rs::kx_group::SECP256R1,
-                aws_lc_rs::kx_group::SECP384R1,
-            ];
-        }
-        TlsProfile::Cnsa2 => {
-            provider.kx_groups = vec![aws_lc_rs::kx_group::MLKEM1024];
-            provider.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
-        }
-        TlsProfile::Classical => {
-            provider.kx_groups = vec![
-                aws_lc_rs::kx_group::X25519,
-                aws_lc_rs::kx_group::SECP256R1,
-                aws_lc_rs::kx_group::SECP384R1,
-            ];
-        }
+    if reqs.forbids_classical_kx_fallback && reqs.aes256_gcm_sha384_only {
+        provider.kx_groups = vec![aws_lc_rs::kx_group::MLKEM1024];
+        provider.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
+    } else if reqs.pq_kx_enabled {
+        provider.kx_groups = vec![
+            aws_lc_rs::kx_group::X25519MLKEM768,
+            aws_lc_rs::kx_group::X25519,
+            aws_lc_rs::kx_group::SECP256R1,
+            aws_lc_rs::kx_group::SECP384R1,
+        ];
+    } else {
+        provider.kx_groups = vec![
+            aws_lc_rs::kx_group::X25519,
+            aws_lc_rs::kx_group::SECP256R1,
+            aws_lc_rs::kx_group::SECP384R1,
+        ];
     }
     provider
 }

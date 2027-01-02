@@ -64,31 +64,33 @@ pub fn apply_capability_grant(
     token: Option<&CapabilityToken>,
     req: &CapRequest,
 ) -> (Decision, GrantOutcome) {
-    // Identity fast paths — emit no audit.
-    if matches!(base, Decision::Allow) || !cfg.enabled || !mode_is_enforce {
+    use ai_memory_core::trust_kernel::quorum_and_cap::{
+        BaseDecisionKind, CapGateTransition, evaluate_capability_gate,
+    };
+    let base_kind = match &base {
+        Decision::Allow => BaseDecisionKind::Allow,
+        Decision::Ask(_) => BaseDecisionKind::Ask,
+        Decision::Deny(_) => BaseDecisionKind::Deny,
+        Decision::Modify(_) => BaseDecisionKind::Modify,
+    };
+    // Structural pre-verify check via Kani/Lean-proved L0 kernel (#3111):
+    // `Deny`, `Modify`, `Allow`, disabled, non-Enforce, or absent token
+    // return `NoOp` BEFORE `verify` ever runs.
+    if matches!(
+        evaluate_capability_gate(
+            base_kind,
+            cfg.enabled,
+            mode_is_enforce,
+            token.is_some(),
+            true
+        ),
+        CapGateTransition::NoOp(_)
+    ) {
         return (base, GrantOutcome::NoOp);
     }
     let Some(tok) = token else {
         return (base, GrantOutcome::NoOp);
     };
-    // #3111 — an operator/rule-derived Deny is TERMINAL; only an `Ask`
-    // (a pending human court) base is flippable. Every `Deny` that reaches
-    // this joiner is an explicit refusal authored by the operator's
-    // permission surface — a `[permissions]` rule, a `HookDecision::Deny`,
-    // an Enforce-mode promotion of an unwired `Ask`, or a substrate
-    // `GovernanceRefusal` shadowed in via `apply_capability_grant_gov`.
-    // `verify` checks only the token's version / issuer / HMAC chain /
-    // caveats / issuer ceiling — it NEVER consults the permission rules that
-    // produced the Deny — so letting a covering token flip a Deny would let a
-    // delegated (possibly attenuated, AI-held) token silently bypass a
-    // standing operator refusal. Delegation-over-deny is not the trust model
-    // on the certified path: a token may satisfy a pending court, never
-    // override a Deny. Returning here BEFORE `verify` makes the property
-    // STRUCTURAL — no code path from a `Deny` (or `Modify`) base can reach
-    // `Decision::Allow`.
-    if !matches!(base, Decision::Ask(_)) {
-        return (base, GrantOutcome::NoOp);
-    }
     match verify(tok, cfg, req) {
         Ok(grant) => (
             Decision::Allow,

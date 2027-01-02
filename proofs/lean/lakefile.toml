@@ -1,0 +1,22 @@
+name = "ai_memory_trust_kernel"
+version = "1.1.0"
+defaultTargets = ["A2aTrustKernel", "diff_check", "EcosystemTrustKernel", "ecosystem_diff_check", "axiom_audit"]
+
+[[lean_lib]]
+name = "A2aTrustKernel"
+
+[[lean_exe]]
+name = "diff_check"
+root = "DiffCheck"
+
+[[lean_lib]]
+name = "EcosystemTrustKernel"
+
+[[lean_exe]]
+name = "ecosystem_diff_check"
+root = "EcosystemDiffCheck"
+
+[[lean_exe]]
+name = "axiom_audit"
+root = "AxiomAudit"
+supportInterpreter = true

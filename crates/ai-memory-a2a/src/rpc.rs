@@ -5,7 +5,7 @@
 
 use serde_json::{Map, Value};
 
-use super::error::{A2A_PROTOCOL_VERSION, A2aError, JSONRPC_VERSION, MAX_ID_LEN};
+use super::error::{A2aError, JSONRPC_VERSION, MAX_ID_LEN};
 use super::wire::{JsonRpcId, Message, PartContent, Role, SendMessageRequest, methods};
 
 /// A parsed JSON-RPC request.
@@ -97,9 +97,33 @@ pub fn parse_rpc(body: &[u8]) -> Result<RpcRequest, (JsonRpcId, A2aError)> {
 /// # Errors
 ///
 /// `-32009` for any version other than `1.0`.
+/// Trim leading/trailing 4-byte ASCII whitespace (`SP | HTAB | CR | LF`,
+/// excluding form-feed `0x0C` for exact parity with Lean 4 `String.trimAscii`
+/// and RFC 9110 header trimming).
+#[must_use]
+const fn trim_ascii_ws4(raw: &[u8]) -> &[u8] {
+    let mut s = 0;
+    let mut e = raw.len();
+    while s < e && matches!(raw[s], b' ' | b'\t' | b'\r' | b'\n') {
+        s += 1;
+    }
+    while e > s && matches!(raw[e - 1], b' ' | b'\t' | b'\r' | b'\n') {
+        e -= 1;
+    }
+    raw.split_at(e).0.split_at(s).1
+}
+
+/// Zero-allocation exact version-token matcher (`"1.0"`, verified symbolically
+/// by Kani `#10882`).
+#[must_use]
+pub(crate) const fn is_supported_version_bytes(raw: &[u8]) -> bool {
+    raw.len() == 3 && raw[0] == b'1' && raw[1] == b'.' && raw[2] == b'0'
+}
+
 pub fn check_version(header: Option<&str>) -> Result<(), A2aError> {
-    match header.map(str::trim) {
-        None | Some(A2A_PROTOCOL_VERSION) => Ok(()),
+    match header.map(|h| trim_ascii_ws4(h.as_bytes())) {
+        None => Ok(()),
+        Some(v) if is_supported_version_bytes(v) => Ok(()),
         Some(_) => Err(A2aError::version_not_supported()),
     }
 }
@@ -211,12 +235,11 @@ pub fn parse_send_message(params: &Value) -> Result<SendInput, A2aError> {
         }
     }
     let req: SendMessageRequest = parse_params(params)?;
-    if req
-        .configuration
-        .as_ref()
-        .is_some_and(|c| c.task_push_notification_config.is_some())
-    {
-        return Err(A2aError::push_not_supported());
+    if let Some(cfg) = req.configuration.as_ref() {
+        if cfg.task_push_notification_config.is_some() {
+            return Err(A2aError::push_not_supported());
+        }
+        let _ = history_length(cfg.history_length)?;
     }
     let message = req.message;
     if !valid_label(&message.message_id, MAX_ID_LEN) {

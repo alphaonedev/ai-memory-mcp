@@ -89,11 +89,23 @@ pub(super) fn persist_notify(
             metadata[k.as_str()] = v.clone();
         }
     }
-    // #10830 (`S3-P1-1`) — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
-    // `asi-hard` on `notify`/`a2a` (unless covered by the stdio session signer)
-    // and ALWAYS stamp `metadata.attest_level` so attestation censuses stay
-    // truthful on every inbox / A2A row.
-    if crate::identity::session_signer::covers(sender) {
+    // #10830 (`S3-P1-1`) + `#10881` — enforce `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1` /
+    // `asi-hard` on unsigned `notify`/`a2a` (unless covered by the stdio session
+    // signer OR already cryptographically verified via `X-A2A-Attestation` on the
+    // server-owned `system_metadata` stamp) and ALWAYS stamp `metadata.attest_level`.
+    let a2a_verified_attested = system_metadata.is_some_and(|stamp| {
+        stamp
+            .get(crate::models::field_names::A2A_ATTESTATION)
+            .and_then(|v| v.as_str())
+            == Some("attested")
+            && stamp
+                .get(crate::models::field_names::ATTEST_LEVEL)
+                .and_then(|v| v.as_str())
+                == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str())
+    });
+    if a2a_verified_attested {
+        // Server-verified A2A cryptographic attestation already stamped `agent_attested`.
+    } else if crate::identity::session_signer::covers(sender) {
         crate::identity::attest::stamp_claimed_if_absent(&mut metadata);
     } else {
         crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)

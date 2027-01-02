@@ -167,51 +167,56 @@ pub async fn require_key_bound_admin(
     let (snapshot, load_state) = app.enrolled_agent_keys.snapshot_with_state();
     let level =
         crate::handlers::identity_binding::resolve_auth_level_in(&snapshot, headers, caller);
-    let mut header_trust_admits = false;
-    let mut reason = CLAIMED_ADMIN_REASON;
-    if !level.is_key_bound() && admin_header_trust_enabled() {
-        // #8588 (CBC-04 exhaustive match): a failed boot load is UNKNOWN, never
-        // "known empty", so it MUST refuse fail-closed until an authoritative
-        // refresh transitions the registry to `Loaded`.
+    let header_trust_opt_in = admin_header_trust_enabled();
+    let (registry_readable, registry_has_keys) = if !level.is_key_bound() && header_trust_opt_in {
         match load_state {
             crate::handlers::identity_binding::RegistryLoadState::LoadFailed => {
-                reason = HEADER_TRUST_UNREADABLE_REASON;
                 tracing::warn!(
                     target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
                     "{ENV_ADMIN_HEADER_TRUST}: enrolled-key registry boot load failed and has \
                      not yet refreshed; credential route refused (#8588)"
                 );
+                (false, false)
             }
             crate::handlers::identity_binding::RegistryLoadState::Loaded => {
-                // #8574: the opt-in admits ONLY the arm where the registry is
-                // known empty, confirmed by an authoritative store read, never
-                // by the in-memory snapshot alone (a CLI or peer-daemon
-                // enrollment is not in it until a refresh). A store error is an
-                // unknown state and refuses (fail closed).
-                reason = HEADER_TRUST_REFUSED_REASON;
-                if snapshot.is_empty() {
+                if !snapshot.is_empty() {
+                    (true, true)
+                } else {
                     match crate::handlers::agent_api_key::load_enrolled(app).await {
-                        Ok(rows) if rows.is_empty() => header_trust_admits = true,
-                        // The store holds a key the snapshot has not seen: refuse.
-                        Ok(_) => {}
+                        Ok(rows) => (true, !rows.is_empty()),
                         Err(e) => {
-                            // Unknown registry state: refuse, and record the true
-                            // reason (not "enrolled") on the signed deny row.
-                            reason = HEADER_TRUST_UNREADABLE_REASON;
                             tracing::warn!(
                                 target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
                                 error = %e,
                                 "{ENV_ADMIN_HEADER_TRUST}: enrolled-key registry read failed; credential route refused (#8574)"
                             );
+                            (false, false)
                         }
                     }
                 }
             }
         }
-    }
-    if pubkey_bind_principal_admitted(level, header_trust_admits) {
-        return Ok(());
-    }
+    } else {
+        (true, false)
+    };
+    let outcome = ai_memory_core::trust_kernel::authority_rbac::evaluate_pubkey_bind_admission(
+        level.is_key_bound(),
+        header_trust_opt_in,
+        registry_readable,
+        registry_has_keys,
+    );
+    let reason = match outcome {
+        ai_memory_core::trust_kernel::authority_rbac::PubkeyBindOutcome::Admit => return Ok(()),
+        ai_memory_core::trust_kernel::authority_rbac::PubkeyBindOutcome::RefuseClaimedAdmin => {
+            CLAIMED_ADMIN_REASON
+        }
+        ai_memory_core::trust_kernel::authority_rbac::PubkeyBindOutcome::RefuseRegistryEnrolled => {
+            HEADER_TRUST_REFUSED_REASON
+        }
+        ai_memory_core::trust_kernel::authority_rbac::PubkeyBindOutcome::RefuseRegistryUnreadable => {
+            HEADER_TRUST_UNREADABLE_REASON
+        }
+    };
     crate::governance::audit::record_decision(
         caller,
         "deny",
